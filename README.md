@@ -79,13 +79,17 @@ cd ~/aubo_ros_ws
 source /opt/ros/humble/setup.bash
 rosdep install --from-paths src/aubo_ros2_driver/aubo_description src/auboi5_painting_moveit \
     --ignore-src -r -y --rosdistro humble
-# Upstream helper prepares description assets, including legacy mesh symlinks.
-python3 src/aubo_ros2_driver/scripts/prepare_description.py
-# Build ONLY the description and simulation, not the physical driver.
-colcon build --base-paths src/aubo_ros2_driver/aubo_description src/auboi5_painting_moveit \
-    --cmake-args -DBUILD_TESTING=OFF
+# Prepare description assets and build ONLY the description and simulation.
+bash scripts/build.sh
 source install/setup.bash
 ```
+
+The build script consistently uses an isolated symlink install and refreshes the
+CMake cache. If a previous copy-mode build left an ament Python staging
+directory, the script moves only the generated `auboi5_painting_moveit`
+build/install directories to a local `.aubo-build-backup.*` folder before
+rebuilding. No source files, TCP settings or trajectory files are removed.
+Close the application and stop the dedicated simulation before rebuilding.
 
 ## 4. Launch MoveIt with the sprayer
 

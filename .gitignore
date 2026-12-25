@@ -13,3 +13,6 @@ trajectories/*
 megapose6d_cpu/live_data/*
 megapose6d_cpu/roi_tracking/*
 aubo-painting-robot/integration_test_output/
+
+# Local backups of generated colcon files
+.aubo-build-backup.*/
