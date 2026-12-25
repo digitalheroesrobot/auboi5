@@ -58,6 +58,37 @@ class StartupTests(unittest.TestCase):
         n.peers=[("move_group","/robot3")]
         with self.assertRaisesRegex(RuntimeError,"scoped"):graph_state(n)
 
+    def test_humble_cli_daemon_does_not_occupy_domain(self):
+        n=Node()
+        daemon="_ros2cli_daemon_85_178f0abf9dad4b379aae49cc2945e9e0"
+        n.peers=[(daemon,"/")]
+        self.assertEqual(graph_state(n),"empty")
+        n.ready()
+        n.peers.append((daemon,"/"))
+        self.assertEqual(graph_state(n),"ready")
+
+    def test_daemon_filter_does_not_hide_real_conflicts(self):
+        n=Node()
+        daemon="_ros2cli_daemon_85_178f0abf9dad4b379aae49cc2945e9e0"
+        for peer in (("unrelated","/"),("controller_manager_sim","/"),
+                     ("_ros2cli_daemon_custom","/"),(daemon,"/other"),
+                     (daemon.replace("_85_","_84_"),"/")):
+            n.peers=[(daemon,"/"),peer]
+            self.assertEqual(graph_state(n),"occupied")
+        n.peers=[(daemon,"/"),("controller_manager","/")]
+        with self.assertRaisesRegex(RuntimeError,"Controller manager"):
+            graph_state(n)
+
+    def test_managed_launch_starts_with_humble_daemon_present(self):
+        n=Node()
+        daemon=("_ros2cli_daemon_85_178f0abf9dad4b379aae49cc2945e9e0","/")
+        n.peers=[daemon]
+        def spin(*args,**kwargs):
+            n.ready()
+            n.peers.append(daemon)
+        calls=self.exercise(n,spin,managed=True,allow_launch=True)
+        self.assertEqual(len(calls),1)
+
     def test_managed_worker_never_starts_detached_launch(self):
         n=Node()
         with patch.dict(os.environ,{"AUBO_MANAGED_SIMULATION":"1"}):

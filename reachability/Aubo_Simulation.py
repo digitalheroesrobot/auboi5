@@ -8,6 +8,7 @@ import fcntl
 import hashlib
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import sys
@@ -20,6 +21,9 @@ LAUNCH_FILE = (Path(__file__).resolve().parents[1]/
 REQUIRED = frozenset(("move_group", *PUBLISHERS))
 SERVICES = frozenset(("/move_group/get_parameters", "/get_planning_scene",
                       "/apply_planning_scene", "/check_state_validity"))
+# ROS 2 Humble's CLI daemon uses a domain-specific, random UUID suffix.
+# Keep the old exact name for compatibility; do not ignore arbitrary peers.
+CLI_DAEMON_NAME = re.compile(r"_ros2cli_daemon(?:_85(?:_[0-9a-fA-F]{32})?)?")
 
 
 def simulation_cache():
@@ -114,7 +118,8 @@ def graph_state(node):
     if any(n == "controller_manager" for n, _ in nodes):
         raise RuntimeError("Controller manager detected; blocked")
     # A ROS CLI daemon and this discovery probe do not own the simulation.
-    peers = [n for n in nodes if n != own and n != ("_ros2cli_daemon", "/")]
+    peers = [(name, ns) for name, ns in nodes if (name, ns) != own
+             and not (ns == "/" and CLI_DAEMON_NAME.fullmatch(name))]
     if REQUIRED.issubset({n for n, ns in peers if ns == "/"}):
         services = {name for name, _ in node.get_service_names_and_types()}
         if SERVICES.issubset(services):
