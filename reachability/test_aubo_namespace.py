@@ -28,8 +28,21 @@ class AuboNamespaceTests(unittest.TestCase):
                 self.assertEqual(env["AUBO_ANALYSIS_STATION"],station)
                 self.assertEqual(env["ROS_DOMAIN_ID"],"85")
                 self.assertEqual(env["ROS_LOCALHOST_ONLY"],"1")
-                self.assertEqual(env["AUBO_COMPUTE_BACKEND"],"cpu")
+                self.assertEqual(env["AUBO_COMPUTE_BACKEND"],"gpu")
                 self.assertNotIn("PYTHONPATH",env)
+
+    def test_all_modes_propagate_without_gui_venv(self):
+        from core.aubo_motion import environment
+        model=dict(joints=["j"+str(i) for i in range(6)],base="base_link",
+                   tip="sprayer_tcp",group="manipulator",sha256="a"*64)
+        for requested,expected in (("auto","auto"),("gpu","gpu"),("cpu","cpu"),("invalid","cpu")):
+            with patch("core.aubo_motion.selected_context",return_value=model), patch.dict(
+                    os.environ,{"AUBO_COMPUTE_BACKEND":requested,"VIRTUAL_ENV":"/tmp/gui"}):
+                interpreter,env=environment(ROOT/"reachability","robot1")
+                self.assertEqual(interpreter,"/usr/bin/python3")
+                self.assertEqual(env["AUBO_COMPUTE_BACKEND"],expected)
+                self.assertEqual(env["PYTHONNOUSERSITE"],"1")
+                self.assertNotIn("VIRTUAL_ENV",env)
 
     def test_both_entry_points_launch_aubo(self):
         source=(APP/"app/main.py").read_text()

@@ -47,9 +47,9 @@ class RankingTests(unittest.TestCase):
         self.assertGreater(gpu.gpu_calls,0)
         gpu=backend()
         original=__import__("Compute_Backend")._batch_fk_prepared
-        def broken(xp,*a):
+        def broken(xp,*a,**kw):
             if xp is not np: raise RuntimeError("Device unavailable")
-            return original(xp,*a)
+            return original(xp,*a,**kw)
         with patch("Compute_Backend._batch_fk_prepared",side_effect=broken):
             self.assertEqual(rank_positions(*args,gpu,budget_s=60.)[0],expected)
         self.assertEqual(gpu.name,"CPU")

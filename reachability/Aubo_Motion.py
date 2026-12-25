@@ -46,14 +46,21 @@ def main(stage,root):
             if (root/"stop").exists():raise RuntimeError("AUBO analysis cancelled")
         if stage not in ("stationary","at4","at5"):raise ValueError("Unknown AUBO analysis stage")
         probe(stop=stop)
-        if stage=="stationary":stationary(root,context)
-        elif stage=="at4":
-            from AT4_Simulation import run
-            run(root)
-        elif stage=="at5":
-            from AT5_Simulation import run
-            run(root)
-        else:raise ValueError("Unknown AUBO analysis stage")
+        from Compute_Backend import get_backend
+        backend=get_backend()  # Report the selected device before any stage dispatch.
+        try:
+            if stage=="stationary":stationary(root,context)
+            elif stage=="at4":
+                from AT4_Simulation import run
+                run(root)
+            elif stage=="at5":
+                from AT5_Simulation import run
+                run(root)
+            else:raise ValueError("Unknown AUBO analysis stage")
+        finally:
+            scope="stationary parent (child analysis reports separately)" if stage=="stationary" else stage
+            print(f"[COMPUTE] {scope}: active={backend.name}; GPU batches={backend.gpu_calls}; CPU batches={backend.cpu_calls}; {backend.reason}",flush=True)
+
 
 
 if __name__=="__main__":

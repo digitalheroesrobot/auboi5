@@ -2,7 +2,7 @@
 from Joint_Dimensions import joint_count
 import time
 import numpy as np
-from Compute_Backend import _batch_fk, damped_axial_proposals
+from Compute_Backend import _batch_fk, damped_axial_proposals, qualify_six_axis_backend
 
 
 def probe_indices(n, failed, limit=8):
@@ -23,8 +23,14 @@ def rank_positions(model, joints, positions, orientations, candidates, current, 
     """
     start=time.perf_counter()
     original=list(candidates)
-    if not original or stopped():
+    if not original or stopped() or budget_s<=0.:
         return original,dict(seconds=0.,ranked=0)
+    dof=joint_count()
+    if len(model.lower)!=dof or len(joints)!=dof:
+        raise ValueError("AT3 ranking joint width does not match the selected model")
+    # Ranking is heuristic only; every X is retained on CPU or CUDA.
+    use_gpu=qualify_six_axis_backend(model,backend)
+    width=dof+3
     indices=probe_indices(len(positions),failed)
     p=np.asarray(positions,dtype=float)[indices]
     a=np.asarray(orientations,dtype=float)[indices,:,2]
@@ -64,16 +70,16 @@ def rank_positions(model, joints, positions, orientations, candidates, current, 
             ea=xp.linalg.norm(d-rot[:,:,2],axis=1)
             margin=xp.min(xp.minimum(q-lo,hi-q)/(hi-lo),axis=1)
             return xp.concatenate((q,ep[:,None],ea[:,None],margin[:,None]),axis=1)
-        out=backend.run("AT3 X ranking",lambda:kernel(np),kernel,size=len(seeds),threshold=1,
-                        check=lambda z:z.shape==(len(seeds),10) and np.isfinite(z).all())
+        out=backend.run("AT3 X ranking",lambda:kernel(np),kernel,size=len(seeds) if use_gpu else 0,threshold=1,
+                        check=lambda z:z.shape==(len(seeds),width) and np.isfinite(z).all())
         if not np.isfinite(out).all():
             raise ValueError("Nonfinite AT3 rank output")
-        out=out.reshape(*shape,10)
-        err=out[...,joint_count()]+.25*out[...,8]
+        out=out.reshape(*shape,width)
+        err=out[...,dof]+.25*out[...,dof+1]
         best=err.argmin(axis=2)
         chosen=np.take_along_axis(out,best[:,:,None,None],axis=2)[:,:,0,:]
         for x,values in zip(xs,chosen):
-            ep,ea,margin=values[:,joint_count()],values[:,8],values[:,9]
+            ep,ea,margin=values[:,dof],values[:,dof+1],values[:,dof+2]
             quality=ep+.25*ea
             scores[x]=(-int(np.count_nonzero((ep<=.002)&(ea<=.02))),
                        float(np.max(quality)),float(np.mean(quality)),

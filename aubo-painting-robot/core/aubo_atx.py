@@ -35,6 +35,7 @@ def validate_profile(profile):
 
 
 def run_scan(request,vertices,faces,directory,cancel_event,progress_callback):
+    from core.compute_backend import configured_mode
     directory=Path(directory)
     workspace=directory.parent
     joints,digest=identity(workspace)
@@ -50,11 +51,12 @@ def run_scan(request,vertices,faces,directory,cancel_event,progress_callback):
         env=dict(os.environ)
         for key in ("PYTHONPATH","PYTHONHOME","VIRTUAL_ENV","CONDA_PREFIX"):env.pop(key,None)
         env.update(ROS_DOMAIN_ID="85",ROS_LOCALHOST_ONLY="1",PYTHONNOUSERSITE="1",
+                   AUBO_COMPUTE_BACKEND=configured_mode(),
                    OPENBLAS_NUM_THREADS="1",OMP_NUM_THREADS="1",MKL_NUM_THREADS="1")
         source="source /opt/ros/humble/setup.bash && source "+shlex.quote(str(workspace/"install/setup.bash"))
         args=shlex.join(["/usr/bin/python3","-u",str(directory/"Aubo_ATX.py"),str(req),str(mesh),str(output),str(stop)])
         command=["/bin/bash","-c",source+" && export ROS_DOMAIN_ID=85 ROS_LOCALHOST_ONLY=1 && exec "+args]
-        progress_callback("[AUBO ATX] Checking isolated MoveIt and six-axis TCP; CPU IK search.")
+        progress_callback("[AUBO ATX] Checking isolated MoveIt and six-axis TCP; optional CUDA proposals with CPU IK/collision verification.")
         with open(root/"log","w",encoding="utf-8") as log,open(root/"log","r",encoding="utf-8",errors="replace") as reader:
             proc=subprocess.Popen(command,stdout=log,stderr=subprocess.STDOUT,env=env)
             tail=[]

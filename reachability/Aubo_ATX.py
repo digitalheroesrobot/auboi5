@@ -15,7 +15,7 @@ from scipy.spatial.transform import Rotation
 from scipy.spatial import cKDTree
 from ATX_Pose_Feasibility import scan, collision_requests
 from Axial_IK import AxialIK
-from Compute_Backend import get_backend
+from Compute_Backend import get_backend, qualify_six_axis_backend
 from auboi5_painting_moveit.model import prepare_model, verify_limit_profile, expected_limit_parameters
 from auboi5_painting_moveit.tcp import assert_tcp_matches, load_tcp, model_identity
 
@@ -328,9 +328,11 @@ def main():
             model=AxialIK(m["urdf"],m["base"],m["tip"],m["joints"])
             scene.valid_many=lambda qs:collision_requests(node,scene,scene.valid_client,scene.request,qs,stop)
             # The existing solver, exact FK checks, pose ordering and grid are
-            # unchanged. CPU only until six-axis CUDA regression tests pass.
+            # unchanged. Qualify the actual live model/device before CUDA.
+            backend=get_backend()
+            qualify_six_axis_backend(model,backend,stop)
             result=scan(model,request["poses"],product,robot,request["lo"],request["hi"],request["step"],
-                scene,workers=request["workers"],backend=get_backend("cpu"),stop=stop,
+                scene,workers=request["workers"],backend=backend,stop=stop,
                 progress=lambda s:print(s,flush=True),budget_s=request["budget_s"],
                 hole_ik_only=request["hole_ik_only"],joint_names=m["joints"])
         finally:

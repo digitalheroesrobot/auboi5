@@ -1,4 +1,5 @@
-> AUBO live ATX–AT5 workers currently use CPU. The following describes shared offline numerical backend and benchmark capabilities, not an enabled GPU mode for live AUBO validation.
+> AUBO six-axis ATX–AT5 now honor the selected optional CUDA backend.
+> MoveIt remains CPU-based; GPU proposals are never motion certificates.
 
 # Optional CPU / NVIDIA CUDA planning acceleration
 
@@ -12,16 +13,61 @@ An optional environment override is `AUBO_COMPUTE_BACKEND=auto|cpu|gpu`.
 No change to required dependencies on CPU-only installations. Restart the
 application to retry a CUDA device disabled by a runtime failure.
 
-On a GPU workstation, install CuPy into the Python environment used by the
-painting application / analysis subprocess. For a compatible CUDA 12
-installation, for example:
+On a GPU workstation, install the matching CuPy distribution for the NVIDIA
+driver/CUDA runtime into the **system ROS Python** environment used by the
+analysis workers. The GUI virtualenv and ordinary user-site packages are
+intentionally isolated from ROS. For example, with a compatible CUDA 12
+driver/runtime, install optional packages into a dedicated per-Python-version
+directory (no sudo or system Python replacement):
 
-    python3 -m pip install cupy-cuda12x
+```bash
+nvidia-smi
+CUDA_PY_DIR="$HOME/.local/share/auboi5/cuda-python-$(/usr/bin/python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')"
+/usr/bin/python3 -m pip install --target "$CUDA_PY_DIR" cupy-cuda12x
+cd ~/aubo_ros_ws
+PYTHONNOUSERSITE=1 /usr/bin/python3 -c 'import sys; sys.path.insert(0,"reachability"); from Compute_Backend import get_backend; b=get_backend("gpu"); print(b.name,b.reason)'
+```
 
-Check the driver/runtime compatibility and choose the matching CuPy package.
-Install only one CuPy distribution. Verify with `nvidia-smi` and the benchmark.
-Do not change the ROS Python environment's existing NumPy/SciPy versions merely
-to install CUDA; use a compatible CuPy release.
+The worker appends that dedicated directory to its normal system Python path
+only when probing CUDA, so existing ROS, NumPy and SciPy imports keep
+precedence. Install only one matching CuPy distribution. CPU-only machines
+require no additional packages; missing imports, unavailable devices, failed
+model parity checks or kernel failures automatically use CPU. The exact
+six-axis chain (including the configured TCP) must pass device FK, axial and
+full-frame Jacobian, and both 24/64-iteration IK proposal parity checks before
+GPU kinematic kernels can run.
+
+### AUBO stage coverage and verification
+
+| Stage | Optional GPU numerical work | Unchanged CPU / MoveIt authority |
+| --- | --- | --- |
+| ATX | Batched independent axial IK proposals | Exact FK, joint bounds, live scene/collision admission (hole-only IK remains provisional) |
+| AT2 | Candidate FK/source matching, batched configuration optimizer, optional IK recovery | Exact pose, retiming, surface and collision certification |
+| AT3 | Six-axis World-X ranking and AT2 numerical kernels | Every candidate remains eligible; full stationary analysis required |
+| AT4 | Batched FK/full-frame Jacobians and moving-pose recovery hypotheses | Fixed clock, exact geometry, position/dynamics and moving collision gates |
+| AT5 | Batched withdrawal/approach IK recovery proposals if original CPU withdrawal search is insufficient | CPU IK refinement, fixed-clock LP/splines, preserved paint samples, exact dynamics and all collision samples |
+
+Not every job launches GPU kernels: small batches and already successful
+CPU-only transfer paths remain on CPU, including MoveIt/OMPL, collision
+services, LP solves and final certifications. Logs show the device probe,
+the six-axis model self-test, actual GPU batch counts (where available),
+and the reason for automatic fallback. Selecting GPU is a preference, not
+permission to bypass certification.
+
+Run the pinned-model regressions from the workspace (the vendor submodules
+must be initialized, or set AUBO_TEST_MODEL_DIR as described in the README).
+The default run emulates CUDA dispatch and tests the actual six-axis model;
+the optional required-device test is skipped when CUDA is absent.
+
+```bash
+cd ~/aubo_ros_ws/reachability
+PYTHONNOUSERSITE=1 PYTHONPATH=../src/auboi5_painting_moveit:../aubo-painting-robot \
+    /usr/bin/python3 -m unittest test_aubo_gpu -v
+# Fail (rather than skip) if actual CUDA cannot qualify on this workstation:
+AUBO_REQUIRE_CUDA=1 PYTHONNOUSERSITE=1 \
+    PYTHONPATH=../src/auboi5_painting_moveit:../aubo-painting-robot \
+    /usr/bin/python3 -m unittest test_aubo_gpu.VendorGPU.test_actual_cuda_on_vendor_model -v
+```
 
 ## Scope
 

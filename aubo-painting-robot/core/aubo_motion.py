@@ -20,12 +20,13 @@ def selected_context(workspace=None):
 
 def environment(directory,robot):
     if robot not in ("robot1","robot2","robot3"):raise ValueError("Unknown AUBO station")
+    from core.compute_backend import configured_mode
     context=selected_context(Path(directory).parent)
     env=dict(os.environ)
     for name in ("PYTHONPATH","PYTHONHOME","VIRTUAL_ENV","CONDA_PREFIX","LEGACY7_ANALYSIS_ROBOT"):env.pop(name,None)
     env.update(ROS_DOMAIN_ID="85",ROS_LOCALHOST_ONLY="1",PYTHONNOUSERSITE="1",
                AUBO_ANALYSIS_STATION=robot,AUBO_MOTION_CONTEXT=json.dumps(context),
-               AUBO_COMPUTE_BACKEND="cpu",OPENBLAS_NUM_THREADS="1",OMP_NUM_THREADS="1",MKL_NUM_THREADS="1")
+               AUBO_COMPUTE_BACKEND=configured_mode(),OPENBLAS_NUM_THREADS="1",OMP_NUM_THREADS="1",MKL_NUM_THREADS="1")
     return "/usr/bin/python3",env
 
 

@@ -153,10 +153,52 @@ def retreat_nodes(model, start, end, gap, stop):
     if not hasattr(model,"solve"):
         return
     p0,r0,*_=model.fk(start[0]); p1,r1,*_=model.fk(end[0])
+    failed=[]
     for distance in (.05,.10,.18,.25):
         stop()
-        a=model.solve(p0-distance*r0[:,2],r0,start[0])
-        b=model.solve(p1-distance*r1[:,2],r1,end[0])
+        targets=((p0-distance*r0[:,2],r0,start[0]),(p1-distance*r1[:,2],r1,end[0]))
+        a,b=(model.solve(*target) for target in targets)
+        if a is not None and b is not None:
+            yield a[0],b[0]
+        else:
+            failed.append((targets,[a,b]))
+    # Preserve all original CPU withdrawals and their order. CUDA is only
+    # additional recovery after they have been exhausted; every GPU seed is
+    # refined by the unchanged CPU IK and every proposed transfer still
+    # goes through the original exact dynamics and moving-scene checks.
+    if (not failed or joint_count()!=6 or not hasattr(model,"chain")
+            or not hasattr(model,"seeds")):
+        return
+    from Compute_Backend import get_backend, axial_gpu_seed_batch
+    backend=get_backend()
+    if backend.cp is None:return
+    seeds=[];positions=[];orientations=[];ranges=[]
+    for index,(targets,solutions) in enumerate(failed):
+        for side,((p,r,q),solution) in enumerate(zip(targets,solutions)):
+            if solution is not None:continue
+            stop()
+            begin=len(seeds)
+            local=list(model.seeds(q,8))
+            seeds.extend(local);positions.extend([p]*len(local));orientations.extend([r]*len(local))
+            ranges.append((index,side,begin,len(seeds)))
+    proposals=axial_gpu_seed_batch(model,positions,orientations,seeds,backend,stop)
+    if len(proposals)!=len(seeds):return
+    for index,side,begin,end_index in ranges:
+        p,r,_=failed[index][0][side]
+        for seed in proposals[begin:end_index]:
+            stop()
+            solution=model.solve(p,r,seed)
+            if solution is not None:
+                q=np.asarray(solution[0],float)
+                if (q.shape!=model.lower.shape or not np.isfinite(q).all()
+                        or np.any(q<model.lower) or np.any(q>model.upper)):
+                    continue
+                pos,rot,*_=model.fk(q)
+                if (np.isfinite(pos).all() and np.isfinite(rot).all()
+                        and np.linalg.norm(pos-p)<=1e-5 and np.linalg.norm(rot[:,2]-r[:,2])<=1e-4):
+                    failed[index][1][side]=solution
+                    break
+    for _,(a,b) in failed:
         if a is not None and b is not None:
             yield a[0],b[0]
 

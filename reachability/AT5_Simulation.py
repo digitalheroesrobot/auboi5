@@ -86,6 +86,9 @@ def run(directory):
         signature=model_signature(model)
         if context is not None and any(g.get("robot_model_sha256")!=context["sha256"] or g.get("model_signature")!=signature for g in request["groups"]):
             raise PlanRejected("AT4 painting samples belong to a different robot/TCP; reanalyse AT4")
+        if context is not None:
+            from Compute_Backend import get_backend, qualify_six_axis_backend
+            qualify_six_axis_backend(model,get_backend(),stop)
         validity=node.create_client(GetStateValidity,SERVICE_NAMESPACE+"/check_state_validity")
         motion=node.create_client(GetMotionPlan,SERVICE_NAMESPACE+"/plan_kinematic_path")
         def place(x):

@@ -3,11 +3,13 @@
 The CPU path requires only NumPy. CUDA is lazy, bounded and optional; the same
 application configuration is read by the GUI and its ROS analysis subprocess.
 """
+import hashlib
 import importlib
 import json
 import os
 from pathlib import Path
 import threading
+import sys
 
 import numpy as np
 
@@ -15,6 +17,23 @@ MODES=("auto","cpu","gpu")
 CONFIG=Path(__file__).resolve().parents[1]/"aubo-painting-robot/config/robot_settings.json"
 _LOCK=threading.Lock()
 _BACKENDS={}
+
+
+def cuda_package_directory():
+    """Optional packages for the current Python minor version, not a GUI venv.
+
+    ROS workers deliberately disable the user site and strip PYTHONPATH.
+    Append (never prepend) this dedicated directory so ROS/system NumPy and
+    SciPy keep precedence. No changes to the environment are needed on CPU.
+    """
+    return Path.home()/".local/share/auboi5"/f"cuda-python-{sys.version_info.major}.{sys.version_info.minor}"
+
+
+def _import_cuda(name):
+    directory = cuda_package_directory()
+    if directory.is_dir() and str(directory) not in sys.path:
+        sys.path.append(str(directory))
+    return importlib.import_module(name)
 
 
 def configured_mode():
@@ -29,7 +48,7 @@ def configured_mode():
 
 
 class ComputeBackend:
-    def __init__(self, mode="auto", *, log=print, importer=importlib.import_module):
+    def __init__(self, mode="auto", *, log=print, importer=None):
         if mode not in MODES:
             raise ValueError("Unknown compute backend")
         self.requested=mode
@@ -39,9 +58,11 @@ class ComputeBackend:
         self.reason="CPU explicitly selected"
         self.gpu_calls=0
         self.cpu_calls=0
+        self._qualified_models=set()
+        self._qualification_lock=threading.RLock()
         if mode!="cpu":
             try:
-                cp=importer("cupy")
+                cp=(importer or _import_cuda)("cupy")
                 if cp.cuda.runtime.getDeviceCount()<1:
                     raise RuntimeError("No CUDA device")
                 with cp.cuda.Device(0):
@@ -61,6 +82,12 @@ class ComputeBackend:
     def name(self):
         return "GPU" if self.cp is not None else "CPU"
 
+    def disable_cuda(self, reason):
+        self.cp=None
+        self.device="CPU"
+        self.reason=reason
+        self.log(f"[COMPUTE] GPU failed; CPU fallback: {reason}")
+
     def run(self, name, cpu, gpu, *, size, threshold=4096, check=None):
         """Only optional numerical kernels enter this exception boundary.
 
@@ -78,10 +105,7 @@ class ComputeBackend:
                 self.gpu_calls+=1
                 return out
             except Exception as exc:
-                self.cp=None
-                self.device="CPU"
-                self.reason=f"{name}: {type(exc).__name__}: {exc}"
-                self.log(f"[COMPUTE] GPU failed; CPU fallback: {self.reason}")
+                self.disable_cuda(f"{name}: {type(exc).__name__}: {exc}")
         self.cpu_calls+=1
         return cpu()
 
@@ -140,7 +164,7 @@ def _batch_fk_prepared(xp, chain, q, *, full_orientation=False):
     jp = xp.cross(axes, p[:, None, :] - origins).transpose(0, 2, 1)
     if full_orientation:
         # Angular derivative of each rotation-matrix column about the
-        # spatial joint axis. Flatten in row-major matrix order (9 x 7).
+        # spatial joint axis. Flatten in row-major matrix order (9 x joint count).
         ja=xp.cross(axes[:,:,None,:],r.transpose(0,2,1)[:,None,:,:]).transpose(0,3,2,1).reshape(n,9,q.shape[1])
     else:
         ja = xp.cross(axes, r[:, None, :, 2]).transpose(0, 2, 1)
@@ -148,7 +172,7 @@ def _batch_fk_prepared(xp, chain, q, *, full_orientation=False):
 
 
 def _batch_fk(xp, chain, q, *, full_orientation=False):
-    """Batched FK using the actual loaded seven-joint chain."""
+    """Batched FK using the actual loaded revolute-joint chain."""
     return _batch_fk_prepared(xp, _prepare_batch_chain(xp, chain), q, full_orientation=full_orientation)
 
 
@@ -180,6 +204,76 @@ def damped_axial_proposals(xp, model, seeds, goals, directions, *,
     return q
 
 
+def _native_chain(model):
+    from Axial_IK import AxialIK
+    return (type(model) is AxialIK and getattr(model.fk,"__func__",None) is AxialIK.fk
+            and hasattr(model,"chain"))
+
+
+def _chain_id(model):
+    digest=hashlib.sha256(json.dumps(model.names).encode())
+    for value in (model.lower,model.upper):
+        digest.update(np.asarray(value,dtype="<f8").tobytes())
+    for xyz, rotation, index, axis in model.chain:
+        digest.update(np.asarray([index if index is not None else -1],dtype="<i8").tobytes())
+        for value in (xyz,rotation,axis):
+            if value is not None:digest.update(np.asarray(value,dtype="<f8").tobytes())
+    return digest.hexdigest()
+
+
+def qualify_six_axis_backend(model, backend, stop=lambda:None):
+    """Prove actual device/model arithmetic before using six-axis CUDA kernels.
+
+    Only numerical hypotheses are qualified, not motion certificates. The
+    check is per exact kinematic chain and process; it never caches ROS state,
+    collision replies, or validation results. No device or qualification
+    failure leaves the existing CPU implementations available.
+    """
+    if backend.cp is None:return False
+    if len(model.lower)!=6:return True  # preserve the legacy seven-axis policy
+    if not _native_chain(model):return False
+    stop()
+    key=_chain_id(model)
+    with backend._qualification_lock:
+        if backend.cp is None:return False
+        if key in backend._qualified_models:return True
+        cp=backend.cp
+        try:
+            rng=np.random.default_rng(1485)
+            q=np.vstack((model.center,rng.uniform(model.lower+.15*model.span,
+                                                   model.upper-.15*model.span,(7,6))))
+            expected=tuple(np.asarray(v) for v in zip(*(model.fk(j) for j in q)))
+            full=np.stack([np.column_stack([
+                ((model.fk(j+d*1e-6)[1]-model.fk(j-d*1e-6)[1])/(2e-6)).ravel()
+                for d in np.eye(6)]) for j in q])
+            seeds=np.clip(q+.035*rng.normal(size=q.shape),model.lower,model.upper)
+            with cp.cuda.Device(0):
+                actual=tuple(cp.asnumpy(v) for v in _batch_fk(cp,model.chain,cp.asarray(q)))
+                orientation=cp.asnumpy(_batch_fk(cp,model.chain,cp.asarray(q),full_orientation=True)[3])
+                for value,ref in zip(actual,expected):
+                    if value.shape!=ref.shape or not np.isfinite(value).all() or not np.allclose(value,ref,rtol=1e-10,atol=1e-10):
+                        raise ValueError("six-axis FK or axial Jacobian parity")
+                if orientation.shape!=full.shape or not np.isfinite(orientation).all() or not np.allclose(orientation,full,rtol=1e-6,atol=2e-7):
+                    raise ValueError("six-axis full orientation Jacobian parity")
+                for iterations,clip in ((24,True),(64,False)):
+                    reference=damped_axial_proposals(np,model,seeds,expected[0],expected[1][:,:,2],
+                                                     iterations=iterations,clip_initial=clip)
+                    proposed=cp.asnumpy(damped_axial_proposals(cp,model,seeds,expected[0],expected[1][:,:,2],
+                                                              iterations=iterations,clip_initial=clip))
+                    if (proposed.shape!=reference.shape or not np.isfinite(proposed).all()
+                            or np.any(proposed<model.lower-1e-10) or np.any(proposed>model.upper+1e-10)
+                            or not np.allclose(proposed,reference,rtol=1e-7,atol=1e-7)):
+                        raise ValueError(f"six-axis {iterations}-iteration axial IK proposal parity")
+        except Exception as exc:
+            backend.disable_cuda(f"AUBO six-axis model self-test: {type(exc).__name__}: {exc}")
+            return False
+        backend._qualified_models.add(key)
+        backend.log(f"[COMPUTE] AUBO six-axis CUDA model self-test PASS ({key[:12]}); GPU proposals enabled, CPU/MoveIt certification unchanged.")
+    stop()
+    return True
+
+
+
 def candidate_fk_points(model, points, backend, stop=lambda:None):
     """FK seed matching only, never the authoritative collision/pose validator."""
     points=np.asarray(points,dtype=np.float64)
@@ -194,7 +288,8 @@ def candidate_fk_points(model, points, backend, stop=lambda:None):
                 stop()
                 values.append(model.fk(x)[0])
             return np.asarray(values)
-        if not hasattr(model,"chain"):
+        if not hasattr(model,"chain") or (len(getattr(model,"lower",()))==6 and (not _native_chain(model)
+                or (len(q)>=128 and backend.cp is not None and not qualify_six_axis_backend(model,backend,stop)))):
             result.append(cpu())
             continue
         result.append(backend.run("candidate FK",cpu,
@@ -219,7 +314,7 @@ def axial_gpu_seeds(model, position, orientation, seeds, backend, stop=lambda:No
 
 def axial_gpu_seed_batch(model, positions, orientations, seeds, backend, stop=lambda:None):
     """GPU seed proposals for independent targets; CPU validation is mandatory."""
-    if backend.cp is None:
+    if backend.cp is None or not qualify_six_axis_backend(model,backend,stop):
         return []
     seeds=np.asarray(seeds,dtype=np.float64)
     positions=np.asarray(positions,dtype=np.float64)
@@ -337,13 +432,11 @@ def optimizer_fk_batch(model, points, backend, stop=lambda:None, *, full_orienta
     or CUDA batches. Custom models retain their exact scalar implementation.
     All final FK, geometry, limits and collision validators remain scalar/live.
     """
-    from Axial_IK import AxialIK
     q=np.asarray(points,dtype=np.float64)
     if q.ndim!=2 or q.shape[1] not in (6,7):
         raise ValueError("Invalid optimizer joint batch")
     # Do not bypass custom or overridden FK implementations.
-    supported=(type(model) is AxialIK and getattr(model.fk,"__func__",None) is AxialIK.fk
-               and hasattr(model,"chain"))
+    supported=_native_chain(model)
     rows_orientation=9 if full_orientation else 3
     dof=q.shape[1]
     start_orientation=12+3*dof
@@ -374,8 +467,9 @@ def optimizer_fk_batch(model, points, backend, stop=lambda:None, *, full_orienta
                 # Preserve the original solver's scalar behavior on invalid
                 # intermediate arithmetic; never hide a failed evaluation.
                 return result if np.isfinite(result).all() else scalar()
+            can_gpu=backend.cp is not None and len(batch)>=256 and qualify_six_axis_backend(model,backend,stop)
             values=backend.run("optimizer FK/Jacobians",cpu,lambda cp:pack(cp,cp.asarray(batch)),
-                size=len(batch),threshold=256,
+                size=len(batch) if can_gpu else 0,threshold=256,
                 check=lambda a:a.shape==(len(batch),columns) and np.isfinite(a).all())
         out.append(values)
     data=np.concatenate(out,axis=0) if out else np.empty((0,columns))

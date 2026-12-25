@@ -167,6 +167,9 @@ def _run(directory,log,progress):
         original_limits=session.call(param,req).values
         initial_parameters=limit_snapshot(req.names,original_limits,ParameterType)
         limits,live_acceleration=simulation_limits(model,original_limits,ParameterType,session.runtime_mode)
+        if context is not None:
+            from Compute_Backend import get_backend, qualify_six_axis_backend
+            qualify_six_axis_backend(model,get_backend(),stop)
         initial_effective=effective_limit_snapshot(model,limits,live_acceleration)
         log("[AT4 LIMITS] SIMULATION ONLY; velocity uses 100% of live MoveIt limits; "
             f"acceleration rad/s²={limits[1].tolist()} "

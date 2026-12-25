@@ -218,7 +218,10 @@ not three independently running MoveIt sessions.
   optimizer. Saved AUBO ATX JSON is bound to the exact robot and TCP model;
   Catalogues from other robot models cannot be reused. Restart MoveIt after TCP edits.
 - ATX is pose feasibility only, not continuous motion certification.
-  GPU acceleration is not enabled for the AUBO adapter yet.
+  The configurable optional CUDA backend is enabled for six-axis AUBO
+  numerical proposals across ATX–AT5, with automatic CPU fallback and
+  unchanged exact CPU and live MoveIt certification. See
+  [GPU acceleration](reachability/GPU_ACCELERATION.md).
 - Apply the selected ATX groups and finish the spray path. Run **ANALYSE TRAJECTORY 2** for the fixed-X preflight, or **ANALYSE TRAJECTORY 3** to search candidate X stations. Then run **ANALYSE TRAJECTORY 4** for moving-conveyor painting validation and the matched compensated CSV/joint JSON.
 - Use **MERGE AT4 CSV** (optional) and **ANALYSE SPRAY-OFF TRANSFERS** (AT5) with matching AT4 pairs for the selected station. AT5 preserves the painting clock and validates inter-group spray-off motion; it exports a matched complete CSV and joint JSON.
 - AUBO 1, 2 and 3 share the same dedicated simulation, using each configured station transform. Analyses are serialized; simultaneous robot motion is not validated.
