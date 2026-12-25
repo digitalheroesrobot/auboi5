@@ -675,15 +675,16 @@ def _certify_at_speed(node,start,targets,result,method=None,*,optimize=True):
         # Whole-stroke branch selection before expensive nonlinear smoothing.
         # This does not change the selected TCP or spray axis.
         alternate_seed=None
-        if hasattr(model,"solve") and hasattr(node,"sampled_axial_stroke") and (speed==.15 or _adaptive_enabled(node)):
+        if hasattr(model,"solve") and hasattr(node,"sampled_axial_stroke") and (speed==.15 or _adaptive_enabled(node) or aubo_context() is not None):
             from Fixed_X_Continuity import continuous_paths
             selected=[replace(t,x=p[0],y=p[1],z=p[2],qx=p[3],qy=p[4],qz=p[5],qw=p[6])
                       for t,p in zip(targets,reference)]
             distance=np.array([np.linalg.norm(p[:3]-pose_geometry(t,constraints[t.row_index])[0])
                                if t.row_index in constraints else 0.
                                for t,p in zip(targets,reference)])
-            for path in continuous_paths(model,reference,seeds,v,a,seed_speed if internal or _adaptive_enabled(node) else adaptive_minimum(speed),
-                    node.args.orientation_limit_deg,node.MAX_CARTESIAN_JUMP_RAD,node.check_stop):
+            for path in continuous_paths(model,reference,seeds,v,a,seed_speed if internal or _adaptive_enabled(node) or aubo_context() is not None else adaptive_minimum(speed),
+                    node.args.orientation_limit_deg,node.MAX_CARTESIAN_JUMP_RAD,node.check_stop,
+                    **({"budget":18.} if aubo_context() is not None else {})):
                 try:
                     # Roll is limited relative to the ORIGINAL pose, not an
                     # already corrected reference (which would compound tilt/roll).

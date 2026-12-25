@@ -1,5 +1,5 @@
 """Bounded, whole-stroke redundant IK search; candidates are not certificates."""
-from Joint_Dimensions import joint_count
+from Joint_Dimensions import joint_count, aubo_context
 import time
 import numpy as np
 from scipy.spatial.transform import Rotation
@@ -23,6 +23,9 @@ def continuous_paths(model, poses, seeds, velocity, acceleration, speed,
             or any(x.shape!=(joint_count(),) or not np.isfinite(x).all() or np.any(x<=0)
                    for x in (velocity,acceleration))):
         return
+    aubo=aubo_context() is not None
+    if aubo:
+        from Aubo_Kinematics import nullspace_seeds, posture_penalty
     rotations=Rotation.from_quat(poses[:,3:]).as_matrix()
     dt=np.maximum(np.linalg.norm(np.diff(poses[:,:3],axis=0),axis=1)/speed,1e-4)
     span=np.maximum(model.upper-model.lower,1e-9)
@@ -49,6 +52,7 @@ def continuous_paths(model, poses, seeds, velocity, acceleration, speed,
                     initial=[previous]+([previous+last_v*step] if last_v is not None else [])+initial
                 else:
                     initial += list(model.seeds(seeds[i],3))
+                    if aubo:initial += nullspace_seeds(model,seeds[i])
                 for s in initial:
                     stop()
                     if time.monotonic()>=end:
@@ -71,6 +75,7 @@ def continuous_paths(model, poses, seeds, velocity, acceleration, speed,
                     ar=float(np.max(np.abs(v-last_v)/acceleration)/(.5*(step+previous_step))) if last_v is not None else 0.
                     margin=np.minimum(q-model.lower,model.upper-q)/span
                     penalty=.001*float(np.sum(1/(.02+margin)))
+                    if aubo:penalty+=posture_penalty(model,q)
                     # Same current joint state with a different incoming velocity
                     # is not necessarily the same dynamic hypothesis.
                     if any(np.max(np.abs(q-p[-1][0]))<1e-4 and

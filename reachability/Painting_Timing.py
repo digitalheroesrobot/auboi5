@@ -4,7 +4,7 @@ All joints use radians and TCP geometry uses metres. No ROS dependencies.
 Strict retime preserves requested cruise speed. The explicit adaptive policy
 may use a bounded 100–150 mm/s cruise profile, never relaxed joint limits.
 """
-from Joint_Dimensions import joint_count
+from Joint_Dimensions import joint_count, aubo_context
 import math
 import numpy as np
 from scipy.interpolate import CubicSpline, BPoly, PchipInterpolator
@@ -18,11 +18,15 @@ class PlanRejected(ValueError):
     pass
 
 
-def clean_positions(points):
+def clean_positions(points, model=None):
     q = np.asarray(points, dtype=float)
     if q.ndim != 2 or q.shape[1] != joint_count() or not len(q) or not np.isfinite(q).all():
         raise PlanRejected("Invalid robot joint path")
-    return q[np.r_[True,np.max(np.abs(np.diff(q,axis=0)),axis=1)>1e-10]]
+    q=q[np.r_[True,np.max(np.abs(np.diff(q,axis=0)),axis=1)>1e-10]]
+    if model is not None and aubo_context() is not None:
+        from Aubo_Kinematics import prune_numerical_knots
+        q=prune_numerical_knots(q,model)
+    return q
 
 
 def _profile(t, duration, ramp, speed):
@@ -198,7 +202,7 @@ def retime(points, model, velocity, acceleration, *, paint_speed=None, jerk=None
     and the reference poses separately. For spray-off transfers choose a slower
     duration if necessary. No claim of globally time-optimal motion.
     """
-    q = clean_positions(points)
+    q = clean_positions(points,model if paint_speed is not None else None)
     if len(q)<2:
         return None
     velocity, acceleration = np.asarray(velocity),np.asarray(acceleration)
@@ -402,7 +406,7 @@ def _adaptive_warp(base, model, velocity, acceleration, jerk, target, minimum):
 
 def _short_stroke_retime(points,model,velocity,acceleration,speed,jerk,geometry_check=None):
     """Retiming only: no extra paint points or unverified lead-in/out."""
-    q=clean_positions(points)
+    q=clean_positions(points,model)
     v,a=np.asarray(velocity),np.asarray(acceleration)
     if (len(q)<2 or any(x.shape!=(joint_count(),) or not np.isfinite(x).all() or np.any(x<=0) for x in (v,a))
             or not np.isfinite(q).all() or np.any(q<model.lower) or np.any(q>model.upper)
@@ -504,7 +508,7 @@ def retime_actual_tcp_arc(points,model,velocity,acceleration,*,paint_speed,jerk=
         jerk=np.asarray(jerk,float)
         if jerk.shape!=(joint_count(),) or np.isnan(jerk).any() or np.any(jerk<=0):
             raise PlanRejected("Invalid live jerk limits")
-    q=clean_positions(points)
+    q=clean_positions(points,model)
     xyz=np.asarray([model.fk(a)[0] for a in q])
     s=np.r_[0.,np.cumsum(np.linalg.norm(np.diff(xyz,axis=0),axis=1))]
     if len(q)<2 or np.any(np.diff(s)<1e-8):
@@ -543,7 +547,7 @@ def retime_side_window(points, model, velocity, acceleration, *, paint_speed, wi
     from easier intervals, never from a different group. Only the final
     Bernstein bounds and unchanged geometry/scene checks admit a candidate.
     """
-    q=clean_positions(points)
+    q=clean_positions(points,model)
     v,a=np.asarray(velocity,float),np.asarray(acceleration,float)
     j=None if jerk is None else np.asarray(jerk,float)
     if (len(q)<2 or len(q)>2048 or not callable(geometry_check)
@@ -649,7 +653,7 @@ def retime_exterior_window(points, model, velocity, acceleration, *, paint_speed
     joints while preserving the exact total ATX painting slot. Neither the
     source poses nor the controller limits are modified.
     """
-    q=clean_positions(points)
+    q=clean_positions(points,model)
     v,a=np.asarray(velocity,float),np.asarray(acceleration,float)
     j=None if jerk is None else np.asarray(jerk,float)
     if (not 2<=len(q)<=2048 or not callable(geometry_check)

@@ -96,6 +96,10 @@ class ModelTests(unittest.TestCase):
         self.assertEqual(m["group"],"manipulator_i5")
         self.assertEqual(m["tip"],"wrist3_Link")
         self.assertEqual(len(m["joints"]),6)
+        self.assertEqual(m["limit_profile"],"vendor_i5_95")
+        for i,j in enumerate(m["joints"]):
+            self.assertAlmostEqual(m["limits"][j]["max_velocity"],.95*(2.5964 if i<3 else 3.1105))
+            self.assertAlmostEqual(m["limits"][j]["max_acceleration"],.95*(3.15 if i<3 else 3.2))
         self.assertEqual(len(ET.fromstring(m["srdf"]).findall("disable_collisions")),9)
 
 

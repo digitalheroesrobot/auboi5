@@ -25,6 +25,14 @@ class AuboWindow(MainWindow):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
         self.product_file_settings = QSettings("DigitalHeroesRobot","AuboI5PaintingRobot")
+        # The live simulation profile already applies the requested 5% margin.
+        # Migrate the old AUBO defaults once; future explicit user settings
+        # remain authoritative. Do not modify any other application's settings.
+        motion=QSettings("DigitalHeroesRobot","AuboI5ControlStation")
+        if not motion.value("aubo_vendor_limit_profile_v1",False,type=bool):
+            motion.setValue("painting_motion/velocity_scale",1.)
+            motion.setValue("painting_motion/acceleration_scale",1.)
+            motion.setValue("aubo_vendor_limit_profile_v1",True)
         self.setWindowTitle("AUBO i5 PAINTING CONTROL SYSTEM — SIMULATION")
         for index in range(self.viewer.robot_selector.count()):
             self.viewer.robot_selector.setItemText(index,f"AUBO {index+1}")

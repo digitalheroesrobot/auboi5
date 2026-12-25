@@ -3,6 +3,16 @@ import math
 import xml.etree.ElementTree as ET
 
 
+# Pinned vendor aubo_ros2_driver af101dad9c83f5883f205ae451b07039d38d5bd0
+# aubo_moveit_config/config/joint_limits.yaml. These are planning values,
+# not a certified i5FB payload-dependent hardware acceleration envelope.
+I5_VENDOR_DYNAMICS = {j: (3.15, 3.15) for j in
+                      ("shoulder_joint", "upperArm_joint", "foreArm_joint")}
+I5_VENDOR_DYNAMICS.update({j: (3.2, 3.2) for j in
+                           ("wrist1_joint", "wrist2_joint", "wrist3_joint")})
+I5_SIM_MARGIN = .95
+
+
 def _check(condition, message):
     if not condition:
         raise ValueError(message)
@@ -93,11 +103,20 @@ def prepare_model(urdf, srdf, *, mesh_exists=None):
                "Meshes must use resolvable package:// URIs.")
         if mesh_exists is not None:
             _check(mesh_exists(uri), f"Missing robot mesh: {uri}")
-    # Conservative, simulation-only caps. Position and velocity are never
-    # widened relative to the supplied model. Acceleration is not an FB rating.
-    limits = {j: {"has_velocity_limits": True, "max_velocity": min(actuated[j][2], 0.5),
-                  "has_acceleration_limits": True, "max_acceleration": 0.5}
-              for j in ordered}
+    # Only the named standard i5 proxy receives the checked vendor profile.
+    # Unknown/custom robot models retain the conservative fallback; never
+    # infer hardware limits from joint names alone or widen URDF velocity.
+    vendor_profile = robot.get("name") == "aubo_i5" and set(ordered) == set(I5_VENDOR_DYNAMICS)
+    if vendor_profile:
+        limits = {j: {"has_velocity_limits": True,
+                      "max_velocity": I5_SIM_MARGIN*min(actuated[j][2], I5_VENDOR_DYNAMICS[j][0]),
+                      "has_acceleration_limits": True,
+                      "max_acceleration": I5_SIM_MARGIN*I5_VENDOR_DYNAMICS[j][1]}
+                  for j in ordered}
+    else:
+        limits = {j: {"has_velocity_limits": True, "max_velocity": min(actuated[j][2], 0.5),
+                      "has_acceleration_limits": True, "max_acceleration": 0.5}
+                  for j in ordered}
     # JSP default: zero if inside limits, otherwise the interval midpoint.
     initial = {j: 0.0 if actuated[j][0] <= 0. <= actuated[j][1]
                else (actuated[j][0]+actuated[j][1])/2 for j in ordered}
@@ -105,7 +124,7 @@ def prepare_model(urdf, srdf, *, mesh_exists=None):
             "srdf": ET.tostring(semantic, encoding="unicode"),
             "name": robot.get("name"), "root": root, "base": base, "tip": tip,
             "group": group.get("name"), "joints": ordered, "limits": limits,
-            "initial": initial}
+            "initial": initial, "limit_profile": "vendor_i5_95" if vendor_profile else "conservative_custom"}
 
 
 def planning_parameters(model):
@@ -118,7 +137,8 @@ def planning_parameters(model):
             "kinematics_solver_search_resolution": 0.005,
             "kinematics_solver_timeout": 0.1}},
         "robot_description_planning": {"joint_limits": model["limits"],
-            "default_velocity_scaling_factor": 0.2, "default_acceleration_scaling_factor": 0.2},
+            "default_velocity_scaling_factor": 1.0 if model.get("limit_profile")=="vendor_i5_95" else 0.2,
+            "default_acceleration_scaling_factor": 1.0 if model.get("limit_profile")=="vendor_i5_95" else 0.2},
         "planning_pipelines": ["ompl"],
         "default_planning_pipeline": "ompl",
         "ompl": {"planning_plugin": "ompl_interface/OMPLPlanner",

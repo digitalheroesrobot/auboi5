@@ -232,8 +232,24 @@ ros2 launch auboi5_painting_moveit painting_simulation.launch.py \
 ```
 
 The GUI preview currently uses the standard pinned model; custom-model GUI
-integration will require an explicit matching model adapter. The simulated
-velocity and acceleration caps are test values, not manufacturer specifications.
+integration will require an explicit matching model adapter.
+The standard i5 simulation uses 95% of the lower URDF/vendor MoveIt velocity
+limit and 95% of the vendor MoveIt acceleration settings. The pinned vendor
+source is [joint_limits.yaml](https://github.com/AuboRobot/aubo_ros2_driver/blob/af101dad9c83f5883f205ae451b07039d38d5bd0/aubo_moveit_config/config/joint_limits.yaml).
+The URDF supplies 2.5964 rad/s for J1–J3 and 3.1105 rad/s for J4–J6; the
+effective simulation caps are 2.46658 and 2.954975 rad/s. The acceleration
+settings are 2.9925 and 3.04 rad/s², respectively. These are vendor planning
+configuration values, not certified hardware or i5FB acceleration ratings.
+Unknown custom models keep the conservative 0.5 rad/s and 0.5 rad/s² caps.
+The AUBO app initializes its motion scales to 1.0 once; the live limits
+already include the margin. Future user-selected lower scales are respected.
+Restart MoveIt after rebuilding; the live model, TCP and limit profile must
+match before analysis. Numerical near-duplicate paint knots are removed
+only when position, full orientation and joint displacement agree to very
+tight tolerances; all original source pose checks and painting timing remain.
+Six-axis continuity searches additionally consider axial null-space and
+singularity-aware seed ranking; AT4's diverse recovery includes a predictive
+joint continuation candidate. None of these hypotheses bypass validation.
 
 Run the AUBO GUI via `bash run.sh` or `python -m app.main` from the application directory. AT2–AT5 and matched six-joint CSV/JSON export use the AUBO six-axis adapter. Standard reachability-driven waypoint generation and legacy executable plan export remain deliberately gated. All AUBO dynamics checks use the live configured simulation limits, not historical seven-axis hypothetical acceleration envelopes. Other robot-model
 ATX JSON is rejected; new AUBO ATX JSON is supported. Custom i5FB models

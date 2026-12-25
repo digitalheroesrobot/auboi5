@@ -1,5 +1,5 @@
 """Simulation-only moving-product scheduling, separate from stationary AT2/AT3."""
-from Joint_Dimensions import joint_count
+from Joint_Dimensions import joint_count, aubo_context
 import csv
 import math
 import os
@@ -426,6 +426,10 @@ def moving_axial_seeds(model,targets,stationary,ts,limits,stop,log,reverse,*,div
     p,r=targets[first]
     seen=[]
     initial=[stationary[first]]
+    aubo_diverse=diverse and aubo_context() is not None
+    if aubo_diverse:
+        from Aubo_Kinematics import nullspace_seeds, predictive_solution
+        initial.extend(nullspace_seeds(model,stationary[first]))
     if diverse and callable(getattr(model,"seeds",None)):
         initial.extend(model.seeds(stationary[first],80))
     solutions=[]
@@ -439,12 +443,19 @@ def moving_axial_seeds(model,targets,stationary,ts,limits,stop,log,reverse,*,div
     solutions.sort(key=lambda x:np.linalg.norm(x-stationary[first]))
     for start in solutions[:8]:
         q=np.empty_like(stationary); q[first]=start; previous=start
+        prior=None; previous_dt=None; previous_i=first
         for i in (indices if diverse else indices[1:]):
             stop()
             p,r=targets[i]
             sol=model.solve(p,r,previous)
+            dt=abs(float(ts[i]-ts[previous_i]))
+            if aubo_diverse and prior is not None:
+                sol=predictive_solution(model,(p,r),previous,prior,dt,previous_dt,limits,sol)
             if sol is None:
                 break
+            if i!=previous_i:
+                prior=previous; previous_dt=dt
+            previous_i=i
             previous=q[i]=sol[0]
         else:
             ratio=float(np.max(np.abs(np.diff(q,axis=0))/(np.diff(ts)[:,None]*limits[0])))

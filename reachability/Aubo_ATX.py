@@ -144,6 +144,19 @@ class Scene:
         model=prepare_model(values[0].string_value,values[1].string_value)
         assert_tcp_matches(model,self.tcp_settings)
         if model_identity(model)!=self.expected:raise RuntimeError("Live AUBO model/TCP differs from the selected model. Restart MoveIt.")
+        # The old 0.5 rad/s profile has the same URDF hash. Check the
+        # explicit live planning limits too, so stale launches cannot silently
+        # use the previous profile or wider unverified bounds.
+        limit_request=GetParameters.Request()
+        expected_limits=[(f"robot_description_planning.joint_limits.{j}.{key}",value)
+                         for j in model["joints"] for key,value in model["limits"][j].items()]
+        limit_request.names=[name for name,_ in expected_limits]
+        live=self.call(self.parameters,limit_request).values
+        if len(live)!=len(expected_limits) or any(
+                (v.type!=1 or v.bool_value!=expected) if isinstance(expected,bool)
+                else (v.type!=3 or not np.isclose(v.double_value,expected,rtol=0,atol=1e-9))
+                for v,(_,expected) in zip(live,expected_limits)):
+            raise RuntimeError("Live AUBO joint-limit profile differs from current configuration. Restart the dedicated simulation.")
         # Validate the fixed base alias; do not silently assume world==base.
         import xml.etree.ElementTree as ET
         identity={model["base"]}
