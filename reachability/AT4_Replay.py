@@ -2,12 +2,41 @@
 """Replay failed AT4 paint-only numerical proposals, never scene or execution."""
 import argparse
 import json
+import os
+from contextlib import contextmanager
 import zipfile
 
 import numpy as np
 
 from AT4_Planner import prepare, paint_candidate, PlanRejected, full_pose_ik
 from Axial_IK import AxialIK
+
+
+@contextmanager
+def replay_dimensions(request, model_data):
+    """Select the archived six-axis context locally, never ROS or execution."""
+    names=model_data["joint_names"]
+    if len(names)!=6:
+        yield
+        return
+    from Aubo_Axial_Analytic import NAMES
+    if tuple(names)!=NAMES or model_data["tcp_link"]!="sprayer_tcp":
+        raise ValueError("Unsupported six-axis diagnostic joint order or TCP")
+    station=request["robot_name"]
+    if station not in ("robot1","robot2","robot3"):
+        raise ValueError("Unsupported AUBO diagnostic station")
+    context=dict(joints=names,base=model_data["frame"],tip=model_data["tcp_link"],
+                 group="offline_replay",sha256="0"*64)
+    values=dict(AUBO_ANALYSIS_STATION=station,ROS_DOMAIN_ID="85",
+                ROS_LOCALHOST_ONLY="1",AUBO_MOTION_CONTEXT=json.dumps(context))
+    previous={key:os.environ.get(key) for key in values}
+    try:
+        os.environ.update(values)
+        yield
+    finally:
+        for key,value in previous.items():
+            if value is None:os.environ.pop(key,None)
+            else:os.environ[key]=value
 
 
 def replay(archive, log=print):
@@ -23,6 +52,11 @@ def replay(archive, log=print):
         raise ValueError("Diagnostic model limits do not match URDF")
     limits=tuple(np.array([np.inf if x is None else x for x in model_data[key]],float)
                  for key in ("velocity","acceleration","jerk"))
+    with replay_dimensions(request,model_data):
+        return replay_groups(request,model,limits,log)
+
+
+def replay_groups(request,model,limits,log):
     settings=request["settings"]
     stop=lambda:None
     groups=prepare(request["groups"],model,limits,settings,stop,log)

@@ -14,7 +14,7 @@ from scipy.interpolate import BPoly, CubicSpline
 from scipy.ndimage import gaussian_filter1d
 from scipy.optimize import brentq, LinearConstraint, minimize
 from scipy.spatial.transform import Rotation, Slerp
-from AT4_Side_Timing import clock_bounds, project_clock, dynamic_demand
+from AT4_Side_Timing import clock_bounds, project_clock, dynamic_demand, global_path_clock, feasible_clock
 from Waypoint_Alternatives import axial_roll_deg
 from Painting_Timing import PlanRejected
 
@@ -269,7 +269,7 @@ def _correct_guide_roll(model,poses,t,u,q,full_pose_solver,stop):
 def geometry_guided_candidates(model,poses,clock,seed,limits,velocity,offset,cap,corridor,
                               surface,stop,log,deadline,*,rounds=75,full_pose_solver=None,axial_roll_free=False):
     """Alternating geometry defect correction and constrained clock proposals."""
-    if surface is None or not hasattr(model,"solve") or not 4<=len(clock)<=320:
+    if surface is None or not hasattr(model,"solve") or not 4<=len(clock)<=512:
         return
     poses=np.asarray(poses,float);clock=np.asarray(clock,float);seed=np.asarray(seed,float)
     hits,dist=map(lambda a:np.asarray(a,float),surface)
@@ -277,6 +277,8 @@ def geometry_guided_candidates(model,poses,clock,seed,limits,velocity,offset,cap
         return
     velocity,offset=np.asarray(velocity,float),np.asarray(offset,float)
     duration=clock[-1]
+    # Keep bounded headroom for intermediate guides even on longer source paths.
+    max_knots=max(350,len(poses)+64)
     t=clock.copy();q=seed.copy();guide=poses.copy();u=np.arange(len(poses),dtype=float)
     reference=Rotation.from_quat(poses[:,3:]) if axial_roll_free else _revised(poses,model,q)
     # Interior IK margin avoids active-joint cubic overshoot; never changes
@@ -289,6 +291,11 @@ def geometry_guided_candidates(model,poses,clock,seed,limits,velocity,offset,cap
         stop()
         if time.monotonic()>=deadline:raise TimeoutError("side geometry guide proposal budget")
     def project(clock,seeds):
+        if axial_roll_free:
+            from Aubo_Axial_Analytic import track_branch
+            analytical=track_branch(model,guide[:,:3]+offset+clock[:,None]*velocity,
+                                    Rotation.from_quat(guide[:,3:]).as_matrix(),seeds,check)
+            if analytical is not None:return analytical
         out=[]
         for i,(p,r) in enumerate(zip(guide[:,:3]+offset+clock[:,None]*velocity,
                                      Rotation.from_quat(guide[:,3:]).as_matrix())):
@@ -361,12 +368,12 @@ def geometry_guided_candidates(model,poses,clock,seed,limits,velocity,offset,cap
                                                 log("[AT4 SIDE GEOMETRY] inward baseline planning margin; original strict corridor unchanged")
                                                 continue
                 candidates,worst=_insertion_candidates(curve,t,u,poses,reference,hits,dist,
-                                    velocity,offset,model,check,min(15,350-len(t)),axial_roll_free=axial_roll_free)
+                                    velocity,offset,model,check,max(0,min(15,max_knots-len(t))),axial_roll_free=axial_roll_free)
                 # The coarse source-edge samples can miss narrow local
                 # defects after a guide insertion. Inspect subintervals too.
                 if not candidates or worst<2.:
                     dense_candidates,dense_worst=_insertion_candidates(curve,t,u,poses,reference,hits,dist,
-                        velocity,offset,model,check,min(15,350-len(t)),dense=True,axial_roll_free=axial_roll_free)
+                        velocity,offset,model,check,max(0,min(15,max_knots-len(t))),dense=True,axial_roll_free=axial_roll_free)
                     if dense_candidates:candidates=dense_candidates
                     worst=max(worst,dense_worst)
                 if not axial_roll_free and not candidates and roll_repairs<3 and worst>.95:
@@ -401,6 +408,22 @@ def geometry_guided_candidates(model,poses,clock,seed,limits,velocity,offset,cap
                     else: score=peak
                     if score<peak-1e-5:continue
             if peak<=1.00001:return
+            # Inserting a guide changes adjacent acceleration simultaneously.
+            # Try a global phase-speed allocation before the local fallback.
+            if axial_roll_free and len(t)>len(poses):
+                proposed=global_path_clock(guide,q,limits,cap,floor,deadline=deadline)
+                if proposed is not None:
+                    changed=feasible_clock(proposed/proposed[-1]*duration,bounds)
+                    if changed is not None:
+                        trial=.6*changed+.4*t
+                        joints=project(trial,q)
+                        if joints is not None:
+                            score=float(np.max(dynamic_demand(
+                                BPoly.from_power_basis(CubicSpline(trial,joints,axis=0)),limits)))
+                            if score<peak-1e-4:
+                                t,q=trial,joints
+                                log(f"[AT4 SIDE GEOMETRY] global guide timing repair {peak:.3f} → {score:.3f}")
+                                continue
             dt=np.diff(t)
             # Retiming still respects the original corridor/time and speed
             # lower bound. Do not independently clip neighboring times.

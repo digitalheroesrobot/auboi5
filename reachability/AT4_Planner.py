@@ -626,9 +626,21 @@ def paint_candidate(ref, poses, check, model, limits, offset, velocity, stop, ik
             except PlanRejected as exc:
                 errors.append(str(exc))
                 log(f"[AT4 MOVING SIDE] Initial seed spline rejected: {exc}")
+        # Explain source-time bottlenecks before spline fitting. This is a
+        # description of the original clock, not evidence of infeasibility.
+        relative_poses=np.asarray(poses,float)
+        axes=Rotation.from_quat(relative_poses[:,3:]).as_matrix()[:,:,2]
+        angle=np.arctan2(np.linalg.norm(np.cross(axes[:-1],axes[1:]),axis=1),
+                         np.sum(axes[:-1]*axes[1:],axis=1))
+        source_dt=np.diff(ts)
+        if len(angle):
+            i=int(np.argmax(angle/source_dt))
+            log(f"[AT4 SIDE SOURCE] strongest original spray-axis rate: rows {i+1}→{i+2}, "
+                f"{np.degrees(angle[i]):.3f} deg in {source_dt[i]*1000:.3f} ms, "
+                f"{np.linalg.norm(relative_poses[i+1,:3]-relative_poses[i,:3])*1000:.3f} mm TCP chord")
         # The moving side clock is an adaptive profile, not a constant-speed
         # cruise. Allocate local time before attempting expensive spline fits.
-        from AT4_Side_Timing import adaptive_clock_candidates
+        from AT4_Side_Timing import adaptive_clock_candidates, global_axial_clock_candidates
         from AT4_Side_Geometry import geometry_guided_candidates
         from AT4_Constrained_Recovery import constrained_spline_candidates
         best=[(float("inf"),ts,stationary)]
@@ -644,9 +656,16 @@ def paint_candidate(ref, poses, check, model, limits, offset, velocity, stop, ik
                 errors.append(str(exc))
                 log(f"[AT4 SIDE CLOCK] candidate rejected: {exc}")
                 return None
-        for clock,q,score in adaptive_clock_candidates(model,poses,ts,stationary,
+        def clock_proposals():
+            if side_roll_free:
+                yield from global_axial_clock_candidates(model,poses,ts,stationary,
+                    limits,velocity,offset,ref["side_max_speed"],ref.get("side_corridor"),
+                    stop,log,min(deadline,time.monotonic()+25.))
+            # Preserve the existing clock search as an independent fallback.
+            yield from adaptive_clock_candidates(model,poses,ts,stationary,
                 limits,velocity,offset,ref["side_max_speed"],ref.get("side_corridor"),
-                stop,log,deadline):
+                stop,log,deadline,axial_roll_free=side_roll_free)
+        for clock,q,score in clock_proposals():
             best.append((score,clock,q))
             best.sort(key=lambda entry:entry[0])
             best=best[:2]
@@ -692,8 +711,13 @@ def paint_candidate(ref, poses, check, model, limits, offset, velocity, stop, ik
                     warm_start=warm):
                 plan=certify_side(spline,clock)
                 if plan is not None:return plan
+        best_ratio=best[0][0]
+        ratio_text=f"{best_ratio:.3f}" if math.isfinite(best_ratio) else "unavailable"
         raise PlanRejected("Moving side adaptive search could not certify every source witness "
-            "inside the selected window: "+"; ".join(dict.fromkeys(errors[-8:])))
+            f"inside the selected {ref['duration']:.3f}s window "
+            f"(best proposed dynamic hull ratio {ratio_text}; not a feasibility proof). "
+            "Keep all source rows; reconsider conveyor speed or regenerate the side route "
+            "if dynamic limits remain incompatible: "+"; ".join(dict.fromkeys(errors[-8:])))
     for reverse in (False,True):
         optimization_deadline=None
         previous=None; old=None; q=np.empty_like(stationary)

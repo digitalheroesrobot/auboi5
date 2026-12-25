@@ -56,6 +56,14 @@ def project_clock(proposed,previous,bounds,stop=lambda:None):
     """
     lo,hi,floor=bounds
     n=len(previous);duration=previous[-1]
+    # The desired clock is already the exact minimizer if feasible.
+    proposed=np.asarray(proposed,float)
+    if (np.isfinite(proposed).all() and abs(proposed[0])<1e-9
+            and abs(proposed[-1]-duration)<1e-9 and np.all(proposed>=lo-1e-9)
+            and np.all(proposed<=hi+1e-9) and np.all(np.diff(proposed)>=floor-1e-9)):
+        stop()
+        trial=proposed.copy();trial[0]=0.;trial[-1]=duration
+        return trial
     D=np.diff(np.eye(n),axis=0)
     desired=np.diff(proposed)
     weights=1/np.maximum(desired,.01)**2
@@ -86,7 +94,7 @@ def dynamic_demand(curve,limits):
 
 
 def adaptive_clock_candidates(model,poses,clock,seed,limits,velocity,offset,cap,corridor,
-                              stop,log,deadline,*,rounds=14):
+                              stop,log,deadline,*,rounds=14,axial_roll_free=False):
     """Predict local dynamic demand, reallocate time, reproject exact IK.
 
     Try an interior joint-bound margin as a numerical hypothesis only. The
@@ -113,6 +121,10 @@ def adaptive_clock_candidates(model,poses,clock,seed,limits,velocity,offset,cap,
         if time.monotonic()>=deadline:raise TimeoutError("side adaptive clock proposal budget")
     def project(at,guides,solver):
         points=poses[:,:3]+offset+at[:,None]*velocity
+        if axial_roll_free:
+            from Aubo_Axial_Analytic import track_branch
+            exact=track_branch(solver,points,rotation,guides,check)
+            if exact is not None:return exact
         out=[]
         for i,(p,r) in enumerate(zip(points,rotation)):
             check()
@@ -160,5 +172,111 @@ def adaptive_clock_candidates(model,poses,clock,seed,limits,velocity,offset,cap,
             smoothed[[0,-1]]=q[[0,-1]]
             better=project(t,smoothed,interior)
             if better is not None:q=better
+    except TimeoutError:
+        return
+
+
+def global_path_clock(poses,q,limits,cap,floor,*,deadline):
+    """Propose a clock using the whole path's joint acceleration constraints.
+
+    Discretized path-speed LP in squared phase speed, not a certificate or
+    a lower bound on the time of the moving robot. Its geometry is frozen
+    only for this proposal; IK must be recomputed at the proposed arrivals.
+    """
+    from scipy.optimize import linprog
+    from scipy.sparse import coo_matrix,vstack
+    v,a,_=limits
+    ds=np.maximum(np.max(np.abs(np.diff(q,axis=0))/v,axis=1),floor)
+    u=np.r_[0.,np.cumsum(ds)]
+    curve=CubicSpline(u,q,axis=0,bc_type="natural")
+    grid=np.sort(np.r_[u,(u[:-1]+u[1:])/2])
+    dx=np.diff(grid);mid=(grid[:-1]+grid[1:])/2
+    first,second=curve(mid,1),curve(mid,2)
+    left=(second-first/dx[:,None])/2
+    right=(second+first/dx[:,None])/2
+    rows=np.arange(left.size);cols=np.repeat(np.arange(len(dx)),q.shape[1])
+    mat=coo_matrix((np.r_[left.ravel(),right.ravel()],
+        (np.tile(rows,2),np.r_[cols,cols+1])),shape=(left.size,len(grid))).tocsr()
+    tcp=CubicSpline(u,poses[:,:3],axis=0,bc_type="natural")
+    upper=np.minimum(np.min((v/np.maximum(abs(curve(grid,1)),1e-12))**2,axis=1),
+        (cap/np.maximum(np.linalg.norm(tcp(grid,1),axis=1),1e-12))**2)
+    remaining=deadline-time.monotonic()
+    if remaining<=0:return None
+    result=linprog(-np.ones(len(grid)),A_ub=vstack([mat,-mat]),
+        b_ub=np.tile(a,2*len(dx)),bounds=list(zip(np.zeros(len(grid)),upper)),
+        method="highs",options={"time_limit":min(5.,remaining)})
+    if not result.success or not np.isfinite(result.x).all():return None
+    speed=np.sqrt(np.maximum(result.x,0.))
+    denom=speed[:-1]+speed[1:]
+    if np.any(denom<=1e-10):return None
+    clock=np.r_[0.,np.cumsum(2*dx/denom)][::2]
+    return clock if np.isfinite(clock).all() else None
+
+
+def feasible_clock(proposed,bounds):
+    """Fast feasible projection in cumulative slack coordinates."""
+    lo,hi,floor=bounds
+    base=np.r_[0.,np.cumsum(floor)]
+    slack=hi[-1]-base[-1]
+    if slack<=0:return None
+    weights=np.maximum(np.diff(proposed)-floor,0.)
+    if weights.sum()<=0:weights=np.ones_like(weights)
+    desired=np.r_[0.,np.cumsum(slack*weights/weights.sum())]
+    trial=base+np.maximum.accumulate(np.clip(desired,lo-base,hi-base))
+    trial[0]=0.;trial[-1]=hi[-1]
+    if (not np.isfinite(trial).all() or np.any(trial<lo-1e-9)
+            or np.any(trial>hi+1e-9) or np.any(np.diff(trial)<floor-1e-9)):
+        return None
+    return trial
+
+
+def global_axial_clock_candidates(model,poses,clock,seed,limits,velocity,offset,cap,corridor,
+                                  stop,log,deadline,*,rounds=8):
+    """Fast AUBO-specific alternative before the existing generic recovery.
+
+    Try exact axial branches and global acceleration-aware clock proposals.
+    All source rows are retained; never modify the reserved interval. The
+    estimated frozen-path duration is diagnostic only, not an infeasibility
+    proof, and every yielded spline needs ordinary independent validation.
+    """
+    from Aubo_Axial_Analytic import dimensions, candidates, track_branch
+    if dimensions(model) is None or not 4<=len(clock)<=512:return
+    poses=np.asarray(poses,float);clock=np.asarray(clock,float)
+    bounds=clock_bounds(poses,clock,velocity,offset,corridor,cap)
+    if bounds is None:return
+    rotation=Rotation.from_quat(poses[:,3:]).as_matrix()
+    def check():
+        stop()
+        if time.monotonic()>=deadline:raise TimeoutError("global side clock budget")
+    moving=poses.copy();moving[:,:3]+=offset+clock[:,None]*velocity
+    try:
+        # Include the collision-checked AT2 branch first; other numerical
+        # branches are only proposals and must undergo the same live checks.
+        seeds=[np.asarray(seed,float)]
+        for path in candidates(model,moving,clock,seed[0],limits[0],.26,180.,check,max_paths=4):
+            q=np.asarray([entry[0] for entry in path])
+            if not any(np.max(np.abs((q-old+np.pi)%(2*np.pi)-np.pi))<1e-7 for old in seeds):
+                seeds.append(q)
+        for initial in seeds:
+            t=clock.copy();q=initial.copy()
+            for iteration in range(rounds):
+                check()
+                proposed=global_path_clock(poses,q,limits,cap,bounds[2],deadline=deadline)
+                if proposed is None:break
+                estimate=proposed[-1]
+                projected=feasible_clock(proposed/proposed[-1]*clock[-1],bounds)
+                if projected is None:break
+                next_t=.6*projected+.4*t
+                if np.max(abs(next_t-t))<1e-6:break
+                next_q=track_branch(model,poses[:,:3]+offset+next_t[:,None]*velocity,
+                                    rotation,q,check)
+                if next_q is None:break
+                t,q=next_t,next_q
+                curve=BPoly.from_power_basis(CubicSpline(t,q,axis=0))
+                score=float(np.max(dynamic_demand(curve,limits)))
+                log(f"[AT4 GLOBAL CLOCK] trial {iteration+1}: peak dynamic hull ratio {score:.3f}; "
+                    f"frozen-path timing estimate {estimate:.3f}s (not a feasibility bound); "
+                    f"window {clock[-1]:.6f}s unchanged")
+                yield t.copy(),q.copy(),score
     except TimeoutError:
         return

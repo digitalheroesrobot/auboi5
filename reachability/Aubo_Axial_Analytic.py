@@ -143,3 +143,46 @@ def candidates(model,poses,times,initial,velocity,jump_limit,roll_limit,stop,*,m
         if diagnostics is not None:diagnostics["analytic_branches"]=len(emitted)
         yield path
         if len(emitted)>=max_paths:return
+
+
+def track_branch(model,positions,rotations,guide,stop):
+    """Vectorized exact branch continuation for a changed moving clock.
+
+    Match the previous shoulder, elbow and wrist branches, then verify all
+    rows using actual FK. Singular or unreachable proposals fail closed.
+    """
+    geom=dimensions(model)
+    if geom is None:return None
+    d1,d2,a2,a3,d4,d5,tool=geom
+    guide=np.asarray(guide,float);positions=np.asarray(positions,float)
+    rotations=np.asarray(rotations,float)
+    n=len(guide)
+    if (guide.shape!=(n,6) or positions.shape!=(n,3) or rotations.shape!=(n,3,3)
+            or not all(np.isfinite(x).all() for x in (guide,positions,rotations))):return None
+    axis=rotations[:,:,2];p5=positions-(d5+tool)*axis
+    radius=np.linalg.norm(p5[:,:2],axis=1)
+    if np.any(radius<d2):return None
+    alpha=np.arctan2(p5[:,1],p5[:,0]);theta=np.arcsin(d2/radius)
+    options=np.stack([alpha+theta,alpha+np.pi-theta],axis=1)
+    options+=TURN*np.rint((guide[:,0,None]-options)/TURN)
+    q1=options[np.arange(n),np.argmin(abs(options-guide[:,0,None]),axis=1)]
+    radial=np.c_[np.cos(q1),np.sin(q1),np.zeros(n)]
+    tangent=np.c_[np.sin(q1),-np.cos(q1),np.zeros(n)]
+    q5=np.copysign(np.arccos(np.clip(np.sum(axis*tangent,axis=1),-1,1)),np.sin(guide[:,4]))
+    if np.any(abs(np.sin(q5))<1e-9):return None
+    beta=np.arctan2(axis[:,2]/np.sin(q5),np.sum(axis*radial,axis=1)/np.sin(q5))
+    p4=p5-d4*(-np.sin(beta)[:,None]*radial+np.cos(beta)[:,None]*[0,0,1])
+    u=np.sum(p4*radial,axis=1);z=p4[:,2]-d1
+    c=(u*u+z*z-a2*a2-a3*a3)/(2*a2*a3)
+    if np.any(abs(c)>1.):return None
+    q3=np.copysign(np.arccos(c),np.sin(guide[:,2]))
+    q2=np.arctan2(-u,z)-np.arctan2(-a3*np.sin(q3),a2+a3*np.cos(q3))
+    q=np.c_[q1,q2,q3,beta-q2+q3,q5,guide[:,5]]
+    q+=TURN*np.rint((guide-q)/TURN)
+    if np.any(q<model.lower) or np.any(q>model.upper):return None
+    for j,p,r in zip(q,positions,rotations):
+        stop()
+        actual,orientation,*_=model.fk(j)
+        if np.linalg.norm(actual-p)>1e-5 or np.linalg.norm(orientation[:,2]-r[:,2])>1e-4:
+            return None
+    return q

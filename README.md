@@ -223,6 +223,13 @@ not three independently running MoveIt sessions.
   unchanged exact CPU and live MoveIt certification. See
   [GPU acceleration](reachability/GPU_ACCELERATION.md).
 - Apply the selected ATX groups and finish the spray path. Run **ANALYSE TRAJECTORY 2** for the fixed-X preflight, or **ANALYSE TRAJECTORY 3** to search candidate X stations. Then run **ANALYSE TRAJECTORY 4** for moving-conveyor painting validation and the matched compensated CSV/joint JSON.
+- On baseline-first moving side strokes, AT4 tries a global acceleration-aware
+  phase clock for the verified six-axis coaxial AUBO model before the generic
+  adaptive clock search. Each new arrival requires fresh exact moving IK.
+  Frozen-path timing estimates are proposals only, not feasibility bounds.
+  If the fixed window is too demanding, AT4 still rejects instead of exporting
+  a partial or dynamically invalid job. Revise conveyor speed or regenerate
+  the side route and rerun ATX/AT2/AT4; no limits or windows are silently changed.
 - Use **MERGE AT4 CSV** (optional) and **ANALYSE SPRAY-OFF TRANSFERS** (AT5) with matching AT4 pairs for the selected station. AT5 preserves the painting clock and validates inter-group spray-off motion; it exports a matched complete CSV and joint JSON.
 - AUBO 1, 2 and 3 share the same dedicated simulation, using each configured station transform. Analyses are serialized; simultaneous robot motion is not validated.
 
