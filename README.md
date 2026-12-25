@@ -226,6 +226,32 @@ not three independently running MoveIt sessions.
 - Use **MERGE AT4 CSV** (optional) and **ANALYSE SPRAY-OFF TRANSFERS** (AT5) with matching AT4 pairs for the selected station. AT5 preserves the painting clock and validates inter-group spray-off motion; it exports a matched complete CSV and joint JSON.
 - AUBO 1, 2 and 3 share the same dedicated simulation, using each configured station transform. Analyses are serialized; simultaneous robot motion is not validated.
 
+### Three-robot AT4 CSV simulation
+
+Open **3-ROBOT CSV SIMULATION** in the painting app. The three six-axis
+AUBO i5 models use the current Robot Settings station poses and the loaded
+CAD product (if available). The replay does not start another MoveIt process
+or publish ROS commands.
+
+1. Select **Load AT4 CSV** for the corresponding ROBOT1, ROBOT2 or ROBOT3.
+   Keep its original `<filename>.csv.joints.json` alongside it. One, two or
+   all three stations may be loaded; the analysis CSV is not the replay CSV.
+2. Set the same conveyor speed used for AT4 in Robot Settings before opening
+   the dialog. Import checks each sample's time, World X, six joint values,
+   model/TCP signature and FK against the CSV; station mismatches are rejected.
+3. Press **Play**, pause, seek or reset the shared timeline. Different local
+   CSV start times are aligned by absolute conveyor World X, not file order.
+   The product advances along World X. The sprayer arrow marks painting.
+4. Faded arms show the nominal preview pose when no validated painting
+   sample exists (including gaps, before approach and after departure).
+   Interpolation is visual only within an AT4 group; no gap motion is invented.
+
+This is a kinematic sample replay, not a physics or collision test. It does not
+certify interpolated motion, multi-robot clearance or hardware execution.
+AT5 is still needed for validated inter-group transfers; this first replay
+version accepts compensated AT4 pairs only.
+
+
 The TCP configuration is shared using
 `~/.config/digitalheroesrobot/auboi5/sprayer_tcp.json` (or the corresponding
 `XDG_CONFIG_HOME` path). The GUI writes this file atomically; if missing,

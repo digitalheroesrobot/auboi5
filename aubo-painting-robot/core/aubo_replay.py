@@ -1,0 +1,190 @@
+"""Offline, three-station AT4 sample playback; never sends robot commands."""
+from dataclasses import dataclass
+import csv
+import hashlib
+import xml.etree.ElementTree as ET
+import json
+from pathlib import Path
+import numpy as np
+from scipy.spatial.transform import Rotation
+from auboi5_painting_moveit.tcp import model_identity
+from core.aubo_preview import joint_bounds, origin_matrix
+from core.trajectory_4 import AT4_WAYPOINT_COLUMNS
+
+STATIONS = ("robot1", "robot2", "robot3")
+CLOCK_TOL = 3e-9
+
+
+@dataclass(frozen=True)
+class PaintGroup:
+    name: str
+    time: np.ndarray
+    world_x: np.ndarray
+    joints: np.ndarray
+
+
+@dataclass(frozen=True)
+class Track:
+    station: str
+    path: Path
+    groups: tuple
+    speed: float
+
+    @property
+    def start(self):
+        return float(self.groups[0].world_x[0])
+
+    @property
+    def end(self):
+        return float(self.groups[-1].world_x[-1])
+
+    def sample(self, x):
+        """Return a display pose and state. Never animate an unknown transfer."""
+        for group in self.groups:
+            if group.world_x[0]-1e-12 <= x <= group.world_x[-1]+1e-12:
+                q = np.array([np.interp(x, group.world_x, col) for col in group.joints.T])
+                return q, "PAINT / " + group.name, x < group.world_x[-1]-1e-12
+        if x < self.start:
+            return None, "Waiting / no approach", False
+        if x > self.end:
+            return None, "Finished / no departure", False
+        return None, "Transfer not validated", False
+
+
+def _finite(value, shape, field):
+    a = np.asarray(value, dtype=float)
+    if a.shape != shape or not np.isfinite(a).all():
+        raise ValueError(f"Invalid {field}: expected finite shape {shape}")
+    return a
+
+
+def _chain(model):
+    """Same base-to-TCP chain and signature as the AT4 worker."""
+    by_child = {j.find("child").get("link"): j for j in ET.fromstring(model["urdf"]).findall("joint")}
+    names = list(model["joints"])
+    chain = []
+    link = model["tip"]
+    while link != model["base"]:
+        j = by_child[link]
+        mat = origin_matrix(j.find("origin"))
+        index = axis = None
+        if j.get("type") == "revolute":
+            index = names.index(j.get("name"))
+            a = j.find("axis")
+            axis = np.array([float(v) for v in (a.get("xyz", "1 0 0") if a is not None else "1 0 0").split()])
+            axis /= np.linalg.norm(axis)
+        elif j.get("type") != "fixed":
+            raise ValueError("Unsupported TCP chain")
+        chain.append((mat[:3,3], mat[:3,:3], index, axis))
+        link = j.find("parent").get("link")
+    chain.reverse()
+    bounds = np.asarray(joint_bounds(model))
+    payload = dict(names=names, lower=bounds[:,0].tolist(), upper=bounds[:,1].tolist(),
+                   chain=[[p.tolist(), r.tolist(), i, None if a is None else a.tolist()] for p,r,i,a in chain])
+    return chain, hashlib.sha256(json.dumps(payload, sort_keys=True, allow_nan=False).encode()).hexdigest()
+
+
+def _fk_batch(chain, q):
+    p = np.zeros((len(q),3))
+    r = np.broadcast_to(np.eye(3),(len(q),3,3)).copy()
+    for xyz, rot, i, axis in chain:
+        p += r @ xyz
+        r = r @ rot
+        if i is not None:
+            r = r @ Rotation.from_rotvec(q[:,i,None]*axis).as_matrix()
+    return p, r
+
+
+def load_track(path, station, model, conveyor_mm_s):
+    """Check both files against installed model/TCP and every exported sample."""
+    if station not in STATIONS:
+        raise ValueError("Unknown robot station")
+    speed = float(conveyor_mm_s)/1000
+    if not np.isfinite(speed) or speed <= 0:
+        raise ValueError("Set a positive conveyor speed in Robot Settings.")
+    path = Path(path)
+    if path.suffix.lower() != ".csv":
+        raise ValueError("Select the compensated AT4 CSV.")
+    companion = Path(str(path)+".joints.json")
+    if not companion.is_file():
+        raise ValueError(f"Missing {companion.name}. Keep the matching AT4 joint JSON beside the CSV.")
+    with path.open(encoding="utf-8-sig", newline="") as f:
+        reader = csv.DictReader(f)
+        if tuple(reader.fieldnames or ()) != AT4_WAYPOINT_COLUMNS:
+            raise ValueError("Expected compensated AT4 CSV, not the analysis CSV or AT5 CSV.")
+        rows = list(reader)
+    groups = json.loads(companion.read_text(encoding="utf-8"))
+    if not rows or not isinstance(groups, list) or not groups:
+        raise ValueError("Empty AT4 export.")
+    batches = {}
+    previous = None
+    for row in rows:
+        if None in row or any(v is None for v in row.values()):
+            raise ValueError("Malformed CSV row.")
+        name = row["group_id"]
+        if not name or (name != previous and name in batches):
+            raise ValueError("Invalid or repeated group order.")
+        batches.setdefault(name, []).append(row)
+        previous = name
+    if any(not isinstance(g, dict) for g in groups) or list(batches) != [str(g.get("group_id")) for g in groups]:
+        raise ValueError("CSV and JSON group order mismatch.")
+    expected_digest = model_identity(model)
+    bounds = np.asarray(joint_bounds(model))
+    result = []
+    origin = None
+    prev_t = prev_x = -np.inf
+    chain, signature = _chain(model)
+    for (name, batch), group in zip(batches.items(), groups):
+        n = len(batch)
+        if (group.get("robot_name") != station or group.get("joint_names") != list(model["joints"])
+                or group.get("robot_family") != "aubo_i5_proxy"
+                or group.get("robot_model_sha256") != expected_digest):
+            raise ValueError(f"Group {name}: wrong station or AUBO model/TCP; rerun AT4 if TCP changed.")
+        if (group.get("validation_scope") != "PAINT_ONLY_SIMULATION"
+                or group.get("execution_preflight_required") is not True
+                or group.get("executable") is not False
+                or group.get("model_signature") != signature):
+            raise ValueError(f"Group {name}: invalid AT4 validation metadata.")
+        velocity = float(group["velocity"])
+        if not 0 < velocity <= .35 or n < 2:
+            raise ValueError(f"Group {name}: invalid painting speed or sample count.")
+        data = _finite([[r[k] for k in AT4_WAYPOINT_COLUMNS[:-1]] for r in batch], (n,9), "CSV samples")
+        ts, xs, poses = data[:,0], data[:,1], data[:,2:]
+        q = _finite(group.get("joints"), (n,6), "six-axis joints")
+        jt = _finite(group.get("time_s"), (n,), "joint times")
+        jx = _finite(group.get("world_x_m"), (n,), "joint World X")
+        if origin is None:
+            origin = xs[0]-speed*ts[0]
+        if (ts[0] < 0 or ts[0] <= prev_t or xs[0] <= prev_x
+                or np.any(np.diff(ts) <= 0) or np.any(np.diff(xs) <= 0)
+                or not np.allclose(xs-speed*ts, origin, atol=CLOCK_TOL, rtol=0)
+                or not np.allclose(ts, jt, atol=1e-9, rtol=0)
+                or not np.allclose(xs, jx, atol=2e-9, rtol=0)):
+            raise ValueError(f"Group {name}: timing mismatch, overlapping windows, or incorrect conveyor speed.")
+        if (np.any(q < bounds[:,0]-1e-9) or np.any(q > bounds[:,1]+1e-9)
+                or not np.allclose(np.linalg.norm(poses[:,3:],axis=1),1,atol=1e-7,rtol=0)):
+            raise ValueError(f"Group {name}: joint limits or quaternion invalid.")
+        for start in range(0, n, 8192):
+            stop = start+8192
+            p, r = _fk_batch(chain, q[start:stop])
+            pose = poses[start:stop]
+            angle = (Rotation.from_matrix(r).inv()*Rotation.from_quat(pose[:,3:])).magnitude()
+            bad = np.flatnonzero((np.linalg.norm(p-pose[:,:3],axis=1)>1e-6) | (angle>1e-6))
+            if len(bad):
+                raise ValueError(f"Group {name}, sample {start+bad[0]+1}: CSV TCP disagrees with joint FK.")
+        for a in (ts, xs, q):
+            a.setflags(write=False)
+        result.append(PaintGroup(name, ts, xs, q))
+        prev_t, prev_x = ts[-1], xs[-1]
+    return Track(station, path, tuple(result), speed)
+
+
+def clock(tracks):
+    """Use absolute conveyor X to align exports with different local t=0."""
+    tracks = tuple(tracks)
+    if not tracks:
+        return 0., 0., 0.
+    if len({t.station for t in tracks}) != len(tracks) or any(abs(t.speed-tracks[0].speed)>1e-12 for t in tracks):
+        raise ValueError("Tracks must use distinct stations and a common conveyor speed.")
+    start, end = min(t.start for t in tracks), max(t.end for t in tracks)
+    return start, (end-start)/tracks[0].speed, tracks[0].speed

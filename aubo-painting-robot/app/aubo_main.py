@@ -68,7 +68,25 @@ class AuboWindow(MainWindow):
         self.aubo_tcp_button.setObjectName("PrimaryButton")
         self.aubo_tcp_button.clicked.connect(self.open_robot_preview)
         panel.layout().insertWidget(panel.layout().indexOf(self.world_robot_settings_button)+1,self.aubo_tcp_button)
+        self.aubo_replay_button = QPushButton("3-ROBOT CSV SIMULATION")
+        self.aubo_replay_button.setObjectName("PrimaryButton")
+        self.aubo_replay_button.clicked.connect(self.open_csv_simulation)
+        panel.layout().insertWidget(panel.layout().indexOf(self.aubo_tcp_button)+1,self.aubo_replay_button)
         return panel
+
+    def open_csv_simulation(self):
+        if self._operation_running:
+            QMessageBox.information(self,"CSV simulation","Wait for the current analysis to finish.")
+            return
+        try:
+            from ui.aubo_replay_dialog import AuboReplayDialog
+            product = None
+            if self.current_mesh is not None and self._source_unit_ready():
+                vertices=np.asarray(self.current_mesh.vertices,float)*MM_PER_UNIT[self.coordinate_unit]/1000.
+                product=(vertices,np.asarray(self.current_mesh.faces,int).copy(),self._product_world_transform_m())
+            AuboReplayDialog(WORKSPACE,self.world_robot_settings,self,product).exec()
+        except Exception as exc:
+            QMessageBox.warning(self,"Three-robot CSV simulation",str(exc))
 
     def open_robot_preview(self):
         if self._operation_running:
