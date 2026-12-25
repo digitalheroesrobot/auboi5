@@ -1,205 +1,170 @@
-"""Three AUBO stations in one world; sample animation only, no ROS publishers."""
-import time
-import xml.etree.ElementTree as ET
+"""Control a real ROS 2/RViz three-station replay session."""
+import json
+from pathlib import Path
+import shlex
+import tempfile
 
 import numpy as np
-import pyvista as pv
-from pyvistaqt import QtInteractor
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt, QProcess, QProcessEnvironment
 from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QLabel,
                                 QPushButton, QFileDialog, QSlider, QMessageBox)
-from core.aubo_preview import load_model, link_transforms, origin_matrix
-from core.aubo_replay import STATIONS, load_track, clock
-from ui.world_robot_settings import _pose_matrix
-
-COLORS = ("#65c8ff", "#69e4b9", "#eab86c")
+from auboi5_painting_moveit.tcp import model_identity
+from core.aubo_preview import load_model
+from core.aubo_replay import STATIONS
+from core.aubo_rviz import DOMAIN, base_matrix
 
 
 class AuboReplayDialog(QDialog):
     def __init__(self, workspace, settings, parent, product=None):
         super().__init__(parent)
-        self.setWindowTitle("AUBO i5 — Three-robot AT4 simulation replay")
-        self.resize(1280, 820)
-        self.model, mesh_path = load_model(workspace)
-        self.speed_mm_s = float(settings["workspace_conveyor_speed_mm_s"])
-        self.bases = {station: _pose_matrix(settings["robots"][station]) for station in STATIONS}
-        if any(not np.isfinite(t).all() for t in self.bases.values()):
-            raise ValueError("Invalid station poses in Robot Settings.")
-        self.tracks, self.actors, self.labels = {}, {}, {}
-        self.elapsed = self.duration = self.origin = self.speed = 0.
-        self.started = None
-        self.closed = False
-        layout = QVBoxLayout(self)
-        note = QLabel("Simulation replay only · AT4 validates painting samples, not approaches, transfers, "
-                      "stopping or robot-to-robot collisions. Arms are faded at their nominal pose outside "
-                      "painting windows; no transfer is invented. Sprayer arrow turns orange while painting.")
+        self.setWindowTitle("AUBO i5 — Three-robot ROS 2 / RViz replay")
+        self.resize(950, 360)
+        self.ready = self.playing = self.closed = False
+        self.duration = 0.
+        self.output = self.tail = ""
+        self.temp = tempfile.TemporaryDirectory(prefix="aubo-rviz-")
+        directory = Path(self.temp.name)
+        workspace = Path(workspace)
+        model,_ = load_model(workspace)
+        for station in STATIONS:
+            base_matrix(settings["robots"][station])
+        config=dict(robots=settings["robots"],
+                    workspace_conveyor_speed_mm_s=float(settings["workspace_conveyor_speed_mm_s"]),
+                    model_sha256=model_identity(model),product_matrix=None)
+        if product is not None:
+            import trimesh
+            vertices,faces,matrix = product
+            mesh=trimesh.Trimesh(vertices=np.asarray(vertices,float),faces=np.asarray(faces,int),process=False)
+            mesh.export(str(directory/"product.stl"))
+            config["product_matrix"]=np.asarray(matrix,float).tolist()
+        (directory/"settings.json").write_text(json.dumps(config,allow_nan=False))
+        layout=QVBoxLayout(self)
+        note=QLabel("Real ROS 2 robot state and TF replay in RViz, isolated from MoveIt. AT4 does not "
+                    "validate approach, transfer, final stopping or robot-to-robot collisions. In gaps "
+                    "the robot holds an endpoint until the next painting group; no transfer is simulated.")
         note.setWordWrap(True)
         layout.addWidget(note)
-        for station, color in zip(STATIONS, COLORS):
-            row = QHBoxLayout()
-            title = QLabel(station.upper())
-            title.setStyleSheet(f"color:{color};font-weight:bold")
-            row.addWidget(title)
-            load = QPushButton("Load AT4 CSV")
-            load.clicked.connect(lambda checked=False, s=station: self.load(s))
-            row.addWidget(load)
-            clear = QPushButton("Clear")
-            clear.clicked.connect(lambda checked=False, s=station: self.clear(s))
-            row.addWidget(clear)
-            self.labels[station] = QLabel("No CSV loaded")
+        self.status=QLabel("Starting ROS 2 and verifying all three robot TF trees…")
+        self.status.setWordWrap(True)
+        layout.addWidget(self.status)
+        self.labels={}
+        self.file_buttons=[]
+        for station in STATIONS:
+            row=QHBoxLayout()
+            row.addWidget(QLabel(station.upper()))
+            load=QPushButton("Load AT4 CSV")
+            load.clicked.connect(lambda checked=False,s=station:self.load(s))
+            clear=QPushButton("Clear")
+            clear.clicked.connect(lambda checked=False,s=station:self.send("clear",station=s))
+            self.file_buttons.extend((load,clear))
+            row.addWidget(load);row.addWidget(clear)
+            self.labels[station]=QLabel("Waiting for ROS")
             row.addWidget(self.labels[station],1)
             layout.addLayout(row)
-        self.plotter = QtInteractor(self)
-        layout.addWidget(self.plotter.interactor,1)
-        self.plotter.set_background("#142331",top="#253d4e")
-        self.nominal = [self.model["initial"][j] for j in self.model["joints"]]
-        shapes = []
-        cache = {}
-        for link in ET.fromstring(self.model["urdf"]).findall("link"):
-            for shape in link.findall("collision"):
-                geo = shape.find("geometry")
-                m, c = geo.find("mesh"), geo.find("cylinder")
-                if m is not None:
-                    path = mesh_path(m.get("filename"))
-                    if path not in cache:
-                        cache[path] = pv.read(str(path))
-                    mesh = cache[path].copy()
-                    if m.get("scale"):
-                        mesh.points = mesh.points*np.asarray([float(x) for x in m.get("scale").split()])
-                elif c is not None:
-                    mesh = pv.Cylinder(direction=(0,0,1),radius=float(c.get("radius")),height=float(c.get("length")))
-                else:
-                    raise ValueError("Unsupported collision geometry in AUBO model.")
-                shapes.append((link.get("name"), mesh, origin_matrix(shape.find("origin"))))
-        for station, color in zip(STATIONS, COLORS):
-            self.actors[station] = [(name, self.plotter.add_mesh(mesh.copy(),color=color,smooth_shading=True), mat)
-                                    for name,mesh,mat in shapes]
-            arrow = pv.Arrow(start=(0,0,0),direction=(0,0,1),scale=.12)
-            self.arrows = getattr(self,"arrows",{})
-            self.arrows[station] = self.plotter.add_mesh(arrow,color="#ffbc65")
-            base = self.bases[station][:3,3]
-            self.plotter.add_point_labels([base+[0,0,.08]],[station.upper()],point_size=0,
-                                          font_size=14,text_color=color,always_visible=True)
-        self.product_actor = None
-        if product is not None:
-            vertices, faces, matrix = product
-            cells = np.c_[np.full(len(faces),3),faces].astype(np.int64).ravel()
-            self.product_actor = self.plotter.add_mesh(pv.PolyData(vertices,cells),color="#b5c3cc",opacity=.65)
-            self.product_matrix = np.asarray(matrix,float).copy()
-            self.product_actor.user_matrix = self.product_matrix
-        else:
+        if product is None:
             layout.addWidget(QLabel("No CAD product loaded — robot replay only."))
-        self.plotter.add_axes()
-        controls = QHBoxLayout()
-        self.play = QPushButton("Play")
-        self.play.clicked.connect(self.toggle)
-        controls.addWidget(self.play)
-        stop = QPushButton("Stop / reset")
-        stop.clicked.connect(self.reset)
-        controls.addWidget(stop)
-        self.slider = QSlider(Qt.Orientation.Horizontal)
+        controls=QHBoxLayout()
+        self.play=QPushButton("Play")
+        self.play.clicked.connect(lambda:self.send("pause" if self.playing else "play"))
+        self.stop=QPushButton("Stop / reset")
+        self.stop.clicked.connect(lambda:self.send("reset"))
+        controls.addWidget(self.play);controls.addWidget(self.stop)
+        self.slider=QSlider(Qt.Orientation.Horizontal)
         self.slider.setRange(0,100000)
-        self.slider.valueChanged.connect(self.seek)
+        self.slider.sliderReleased.connect(lambda:self.send("seek",fraction=self.slider.value()/self.slider.maximum()))
         controls.addWidget(self.slider,1)
-        self.time_label = QLabel()
+        self.time_label=QLabel("0.00 s")
         controls.addWidget(self.time_label)
         layout.addLayout(controls)
-        close = QPushButton("Close")
+        close=QPushButton("Close RViz session")
         close.clicked.connect(self.accept)
         layout.addWidget(close)
-        self.timer = QTimer(self)
-        self.timer.setInterval(33)
-        self.timer.timeout.connect(self.tick)
-        self.render_frame()
-        self.plotter.reset_camera()
+        self.update_controls()
+        self.process=QProcess(self)
+        self.process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+        self.process.readyReadStandardOutput.connect(self.read_output)
+        self.process.finished.connect(self.finished)
+        self.process.errorOccurred.connect(self.process_error)
+        env=QProcessEnvironment.systemEnvironment()
+        for key in ("PYTHONPATH","PYTHONHOME","VIRTUAL_ENV","CONDA_PREFIX"):
+            env.remove(key)
+        env.insert("PYTHONNOUSERSITE","1")
+        self.process.setProcessEnvironment(env)
+        command=("source /opt/ros/humble/setup.bash && source "+shlex.quote(str(workspace/"install/setup.bash"))+
+                 f" && export ROS_DOMAIN_ID={DOMAIN} ROS_LOCALHOST_ONLY=1 && exec "+
+                 shlex.join(["/usr/bin/python3","-u",str(workspace/"reachability/Aubo_RViz_Replay.py"),str(directory)]))
+        self.process.start("/bin/bash",["-c",command])
+
+    def update_controls(self):
+        for button in self.file_buttons:button.setEnabled(self.ready)
+        for widget in (self.play,self.stop,self.slider):widget.setEnabled(self.ready and self.duration>0)
+
+    def send(self, action, **data):
+        if self.ready and not self.closed:
+            self.process.write((json.dumps(dict(action=action,**data))+"\n").encode())
 
     def load(self, station):
-        self.pause()
-        path, _ = QFileDialog.getOpenFileName(self, f"Load {station.upper()} AT4 CSV", "", "AT4 CSV (*.csv)")
-        if not path:
-            return
-        try:
-            track = load_track(path,station,self.model,self.speed_mm_s)
-            candidate = {**self.tracks,station:track}
-            clock(candidate.values())
-            self.tracks = candidate
-            self.rebuild_clock()
-        except Exception as exc:
-            QMessageBox.warning(self,"CSV rejected",str(exc))
+        self.send("pause")
+        path,_=QFileDialog.getOpenFileName(self,f"Load {station.upper()} AT4 CSV","","AT4 CSV (*.csv)")
+        if path:self.send("load",station=station,path=path)
 
-    def clear(self, station):
-        self.pause()
-        self.tracks.pop(station,None)
-        self.rebuild_clock()
+    def read_output(self):
+        self.output+=bytes(self.process.readAllStandardOutput()).decode("utf-8",errors="replace")
+        while "\n" in self.output:
+            line,self.output=self.output.split("\n",1)
+            self.tail=(self.tail+line+"\n")[-6000:]
+            if not line.startswith("AUBO_REPLAY "):continue
+            try:msg=json.loads(line[len("AUBO_REPLAY "):])
+            except ValueError:continue
+            if self.closed:continue
+            kind=msg["kind"]
+            if kind=="ready":
+                self.ready=True
+                self.status.setText(f"ROS domain {DOMAIN} · three live TF trees verified · RViz launched")
+            elif kind=="state":
+                self.duration=msg["duration"];self.playing=msg["playing"]
+                self.status.setText(f"ROS domain {DOMAIN} · three TF trees verified · live TCP checks: {msg['verified_frames']}")
+                self.play.setText("Pause" if self.playing else "Play")
+                if not self.slider.isSliderDown():
+                    self.slider.setValue(round(self.slider.maximum()*msg["elapsed"]/self.duration) if self.duration else 0)
+                self.time_label.setText(f"{msg['elapsed']:.2f} / {self.duration:.2f} s  |  X {msg['x']:.3f} m")
+                for station,state in msg["stations"].items():
+                    self.labels[station].setText((state["path"]+" — " if state["path"] else "")+state["state"])
+            elif kind in ("error","fatal"):
+                if kind=="fatal":
+                    self.ready=False
+                    self.status.setText(msg["message"])
+                QMessageBox.warning(self,"RViz replay",msg["message"])
+            elif kind=="closed":
+                self.ready=False
+                self.status.setText("RViz closed.")
+            self.update_controls()
 
-    def rebuild_clock(self):
-        self.origin,self.duration,self.speed = clock(self.tracks.values())
-        self.reset()
-        self.plotter.reset_camera()
-
-    def pause(self):
-        self.timer.stop()
-        self.started = None
-        self.play.setText("Play")
-
-    def toggle(self):
-        if self.started is not None:
-            self.pause()
-        elif self.duration > 0:
-            if self.elapsed >= self.duration:
-                self.elapsed = 0.
-            self.started = time.monotonic()-self.elapsed
-            self.play.setText("Pause")
-            self.timer.start()
-
-    def reset(self):
-        self.pause()
-        self.elapsed = 0.
-        self.render_frame()
-
-    def seek(self, value):
-        self.elapsed = self.duration*value/self.slider.maximum()
-        if self.started is not None:
-            self.started = time.monotonic()-self.elapsed
-        self.render_frame()
-
-    def tick(self):
-        if self.started is None:
-            return
-        self.elapsed = min(self.duration,time.monotonic()-self.started)
-        if self.elapsed >= self.duration:
-            self.pause()
-        self.render_frame()
-
-    def render_frame(self):
-        x = self.origin + self.elapsed*self.speed
-        for station in STATIONS:
-            track = self.tracks.get(station)
-            q,state,spray = track.sample(x) if track else (None,"No CSV loaded",False)
-            transforms = link_transforms(self.model,self.nominal if q is None else q)
-            for name,actor,mat in self.actors[station]:
-                actor.user_matrix = self.bases[station] @ transforms[name] @ mat
-                actor.prop.opacity = .23 if q is None else 1.
-            arrow = self.arrows[station]
-            arrow.user_matrix = self.bases[station] @ transforms[self.model["tip"]]
-            arrow.visibility = bool(spray)
-            self.labels[station].setText(f"{track.path.name} — {state}" if track else state)
-        if self.product_actor is not None:
-            matrix = self.product_matrix.copy()
-            if self.tracks:
-                matrix[0,3] = x
-            self.product_actor.user_matrix = matrix
-        self.slider.blockSignals(True)
-        self.slider.setValue(round(self.slider.maximum()*self.elapsed/self.duration) if self.duration else 0)
-        self.slider.blockSignals(False)
-        self.slider.setEnabled(bool(self.duration))
-        self.play.setEnabled(bool(self.duration))
-        self.time_label.setText(f"{self.elapsed:.2f} / {self.duration:.2f} s   |   World X: {x:.3f} m")
-        self.plotter.render()
-
-    def done(self, result):
+    def process_error(self,_error):
         if not self.closed:
-            self.pause()
-            self.plotter.close()
-            self.closed = True
+            self.ready=False
+            self.status.setText("ROS replay error: "+self.process.errorString())
+            self.update_controls()
+
+    def finished(self,exit_code,_status):
+        self.read_output()
+        if not self.closed:
+            self.ready=False
+            self.update_controls()
+            if exit_code:
+                self.status.setText("ROS replay stopped with an error. "+self.tail[-1000:])
+            else:self.status.setText("ROS replay closed. Close this dialog to start another session.")
+
+    def done(self,result):
+        if not self.closed:
+            self.closed=True
+            if self.process.state()!=QProcess.ProcessState.NotRunning:
+                self.process.write(b'{"action":"close"}\n')
+                self.process.closeWriteChannel()
+                if not self.process.waitForFinished(12000):
+                    self.process.terminate()
+                    if not self.process.waitForFinished(12000):
+                        self.process.kill()
+                        self.process.waitForFinished(3000)
+            self.temp.cleanup()
         super().done(result)

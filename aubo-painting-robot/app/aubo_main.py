@@ -68,7 +68,7 @@ class AuboWindow(MainWindow):
         self.aubo_tcp_button.setObjectName("PrimaryButton")
         self.aubo_tcp_button.clicked.connect(self.open_robot_preview)
         panel.layout().insertWidget(panel.layout().indexOf(self.world_robot_settings_button)+1,self.aubo_tcp_button)
-        self.aubo_replay_button = QPushButton("3-ROBOT CSV SIMULATION")
+        self.aubo_replay_button = QPushButton("3-ROBOT RVIZ SIMULATION")
         self.aubo_replay_button.setObjectName("PrimaryButton")
         self.aubo_replay_button.clicked.connect(self.open_csv_simulation)
         panel.layout().insertWidget(panel.layout().indexOf(self.aubo_tcp_button)+1,self.aubo_replay_button)

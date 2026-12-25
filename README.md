@@ -226,31 +226,51 @@ not three independently running MoveIt sessions.
 - Use **MERGE AT4 CSV** (optional) and **ANALYSE SPRAY-OFF TRANSFERS** (AT5) with matching AT4 pairs for the selected station. AT5 preserves the painting clock and validates inter-group spray-off motion; it exports a matched complete CSV and joint JSON.
 - AUBO 1, 2 and 3 share the same dedicated simulation, using each configured station transform. Analyses are serialized; simultaneous robot motion is not validated.
 
-### Three-robot AT4 CSV simulation
+### Three-robot AT4 CSV replay in RViz
 
-Open **3-ROBOT CSV SIMULATION** in the painting app. The three six-axis
-AUBO i5 models use the current Robot Settings station poses and the loaded
-CAD product (if available). The replay does not start another MoveIt process
-or publish ROS commands.
+Open **3-ROBOT RVIZ SIMULATION** in the painting app. The control dialog
+launches a real ROS 2 Humble RViz session on localhost-only domain **86**,
+separate from the app-owned MoveIt planning domain 85. It starts three
+independently namespaced robot_state_publisher nodes, each with the actual
+verified six-axis vendor URDF and configured sprayer TCP. Their prefixed
+TF link trees share the same `world` frame and Robot Settings station
+poses. The loaded CAD product is published as an RViz mesh marker.
 
-1. Select **Load AT4 CSV** for the corresponding ROBOT1, ROBOT2 or ROBOT3.
-   Keep its original `<filename>.csv.joints.json` alongside it. One, two or
-   all three stations may be loaded; the analysis CSV is not the replay CSV.
-2. Set the same conveyor speed used for AT4 in Robot Settings before opening
-   the dialog. Import checks each sample's time, World X, six joint values,
-   model/TCP signature and FK against the CSV; station mismatches are rejected.
-3. Press **Play**, pause, seek or reset the shared timeline. Different local
-   CSV start times are aligned by absolute conveyor World X, not file order.
-   The product advances along World X. The sprayer arrow marks painting.
-4. Faded arms show the nominal preview pose when no validated painting
-   sample exists (including gaps, before approach and after departure).
-   Interpolation is visual only within an AT4 group; no gap motion is invented.
+1. Wait for the live TF verification and RViz startup message. The worker
+   checks each robot's actual TCP transform against its model and confirms
+   RViz subscribes to all three robot descriptions before enabling controls.
+2. Select **Load AT4 CSV** for ROBOT1, ROBOT2 or ROBOT3. Keep its original
+   `<filename>.csv.joints.json` alongside it. One, two or three stations
+   may be loaded. The diagnostic analysis CSV is not the replay CSV.
+3. Set the conveyor speed used for AT4 in Robot Settings before opening.
+   Import checks time, World X, six joint values, URDF/TCP signature and
+   FK against the CSV; station mismatches are rejected.
+4. Press **Play**, pause, seek or reset in the control dialog while watching
+   RViz. The three `/robotN/joint_states` topics drive the actual
+   robot_state_publisher transforms. Absolute conveyor World X aligns
+   different CSV start times; the CAD product moves on this shared clock.
+5. The RViz labels distinguish painting, waiting, and unvalidated transfer
+   gaps. During gaps the robot holds a known endpoint with spray off and
+   jumps directly to the next painting group; no fictitious transfer is
+   generated. Close the dialog or RViz to shut down the owned ROS nodes.
 
-This is a kinematic sample replay, not a physics or collision test. It does not
-certify interpolated motion, multi-robot clearance or hardware execution.
-AT5 is still needed for validated inter-group transfers; this first replay
-version accepts compensated AT4 pairs only.
+To inspect the live ROS graph from another terminal while replay is open:
 
+```bash
+source /opt/ros/humble/setup.bash
+source ~/aubo_ros_ws/install/setup.bash
+export ROS_DOMAIN_ID=86 ROS_LOCALHOST_ONLY=1
+ros2 node list
+ros2 topic echo /robot1/joint_states --once
+ros2 topic echo /robot2/joint_states --once
+ros2 topic echo /robot3/joint_states --once
+ros2 run tf2_ros tf2_echo world robot1_sprayer_tcp
+```
+
+RViz displays actual ROS joint states and URDF transforms, not physics or a
+new collision certificate. No physical driver or trajectory action is started.
+AT4 does not certify approaches, stops, transfers or inter-robot collisions;
+continuous validated transfers still require AT5. This replay accepts AT4 pairs.
 
 The TCP configuration is shared using
 `~/.config/digitalheroesrobot/auboi5/sprayer_tcp.json` (or the corresponding
