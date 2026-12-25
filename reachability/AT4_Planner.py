@@ -658,9 +658,19 @@ def paint_candidate(ref, poses, check, model, limits, offset, velocity, stop, ik
                 return None
         def clock_proposals():
             if side_roll_free:
-                yield from global_axial_clock_candidates(model,poses,ts,stationary,
+                seed_best=None
+                for proposal in global_axial_clock_candidates(model,poses,ts,stationary,
                     limits,velocity,offset,ref["side_max_speed"],ref.get("side_corridor"),
-                    stop,log,min(deadline,time.monotonic()+25.))
+                    stop,log,min(deadline,time.monotonic()+25.)):
+                    if seed_best is None or proposal[2]<seed_best[2]:seed_best=proposal
+                    yield proposal
+                if seed_best is not None:
+                    from AT4_Joint_Clock import joint_clock_candidates
+                    clock,seed,_=seed_best
+                    yield from joint_clock_candidates(model,poses,clock,seed,
+                        limits,velocity,offset,ref["side_max_speed"],ref.get("side_corridor"),
+                        getattr(check,"at4_surface_fit",None),stop,log,
+                        min(deadline,time.monotonic()+50.))
             # Preserve the existing clock search as an independent fallback.
             yield from adaptive_clock_candidates(model,poses,ts,stationary,
                 limits,velocity,offset,ref["side_max_speed"],ref.get("side_corridor"),

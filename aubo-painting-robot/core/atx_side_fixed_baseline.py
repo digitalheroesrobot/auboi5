@@ -7,7 +7,7 @@ computed from the *same* arc-length conveyor clock used by AT2/AT4.
 import math
 import numpy as np
 from scipy.optimize import brentq
-from scipy.spatial.transform import Rotation
+from scipy.spatial.transform import Rotation, Slerp
 
 from core.atx_side_continuous import _arc, verify_chain
 
@@ -183,6 +183,52 @@ def baseline_risk(part):
     return tuple(part.get("fixed_baseline",{}).get("anchor_reach_risk",(0,0,0.)))
 
 
+def rephase_gap_connectors(source,local):
+    """Redistribute only synthetic gap orientation along actual projected arc.
+
+    The original CAD anchors and dense picked surface rows are immutable.
+    Gap rows have no source IDs or physical CAD target. Their virtual aim and
+    clearance must be generated and rechecked after this proposal. Applying
+    the clock after projection avoids uniform-angle increments on near-zero
+    TCP chords. Keep intermediate row count and all XYZ coordinates.
+    """
+    local=np.asarray(local,float)
+    if local.shape!=(len(source),3) or not np.isfinite(local).all():return None
+    gaps=np.asarray([p.get("connector_only") is True and
+        p.get("side_gap_connector") is True and not p.get("atx_pose_ids") for p in source])
+    if not gaps.any():return None
+    rotations=Rotation.from_quat([p["quat_xyzw"] for p in source])
+    edges=np.flatnonzero(np.diff(np.r_[False,gaps,False]))
+    updated=[dict(p) for p in source]
+    changed=False
+    for a,b in zip(edges[::2],edges[1::2]):
+        if a==0 or b==len(source):continue
+        ds=np.linalg.norm(np.diff(local[a-1:b+1],axis=0),axis=1)
+        if np.any(ds<=1e-8):continue
+        arc=np.r_[0.,np.cumsum(ds)];u=arc/arc[-1]
+        interp=Slerp([0.,1.],rotations[[a-1,b]])
+        old=rotations[a-1:b+1].as_matrix()[:,:,2]
+        def rate(axes):
+            angle=np.arctan2(np.linalg.norm(np.cross(axes[:-1],axes[1:]),axis=1),
+                             np.sum(axes[:-1]*axes[1:],axis=1))
+            return float(np.max(angle/ds))
+        # Smoothstep gives zero angular phase rate at both boundaries.
+        candidate=interp(u*u*(3.-2.*u))
+        if rate(candidate.as_matrix()[:,:,2])>=rate(old)-1e-9:continue
+        for j,quat in zip(range(a,b),candidate.as_quat()[1:-1]):
+            updated[j]["quat_xyzw"]=quat.tolist()
+            # The gap has a virtual target, not an immutable CAD impact.
+            # Keep its original standoff and recompute that virtual ray.
+            if "surface_mm" in source[j] and "nozzle_mm" in source[j]:
+                nozzle=np.asarray(source[j]["nozzle_mm"],float)
+                distance=np.linalg.norm(np.asarray(source[j]["surface_mm"],float)-nozzle)
+                axis=Rotation.from_quat(quat).as_matrix()[:,2]
+                updated[j]["surface_mm"]=(nozzle+distance*axis).tolist()
+                updated[j]["surface_normal"]=(-axis).tolist()
+        changed=True
+    return updated if changed else None
+
+
 def fit_fixed_baseline(part, points, search, profile, product, conveyor, maximum, corridor_mm, stop, *, compression_values=None):
     """Choose strongest feasible compression, then minimum actual deviation.
 
@@ -232,51 +278,54 @@ def fit_fixed_baseline(part, points, search, profile, product, conveyor, maximum
     proposals.sort(key=lambda p:(p[0],round(p[1],7),*p[2:5]))
     for risk,deviation,shift,negative_alpha,center,local,length,speed in proposals:
         stop()
-        result=dict(part,length_mm=length,speed_mm_s=speed,window_s=duration,painting_time_s=duration,
-                    fixed_baseline=dict(world_x_m=center/1000.,half_width_mm=float(corridor_mm),
-                        max_deviation_mm=deviation,max_tcp_shift_mm=shift,compression=-negative_alpha,
-                        product_rotation=rotation.tolist(),anchor_reach_risk=list(risk)),
-                    fixed_baseline_source_points=source)
-        # Original anchor availability still describes the old poses; validate
-        # their new arrival clock, and leave shifted TCP IK to fresh AT2/AT4.
-        try:
-            shifted=[];references=[]
-            for ref,point in zip(source,local):
-                stop()
-                gap=ref.get("side_gap_connector") is True
-                w=(search.gap_witness(point,ref["quat_xyzw"]) if gap
-                   else search.witness(point,ref["quat_xyzw"]))
-                connector=ref.get("connector_only") is True
-                if gap and (not connector or ref.get("atx_pose_ids")):break
-                if w is None or (not connector and not target_covered(ref,point,w,search,profile)):break
-                # Synthetic turn controls never masquerade as original CAD
-                # targets. Preserve the actual checked hit for export/audit.
-                references.append(dict(w,**ref) if connector else ref)
-                shifted.append(dict(w,nozzle_mm=point.tolist(),quat_xyzw=list(ref["quat_xyzw"]),
-                                    atx_pose_ids=list(ref.get("atx_pose_ids",[]))))
-            else:
-                result["connected_points"]=shifted
-                result["fixed_baseline_source_points"]=references
-                if part.get("endpoint_first"):
-                    brackets=part["source_anchor_brackets"]
-                    arc=_arc(shifted)
-                    checked=[]
-                    for i,point in enumerate(shifted):
-                        x=start+conveyor*arc[i]/speed
-                        moved=np.linalg.norm(local[i]-xyz[i])>1e-6
-                        for k in point.get("atx_pose_ids",[]):
-                            br=next((b for b in brackets[k] if b[0]-1e-9<=x<=b[1]+1e-9),None)
-                            if br is None and not moved:
-                                raise ValueError("Unchanged anchor outside checked arrival window")
-                            checked.append(dict(index=i,pose_id=k,bracket_x_m=list(br or brackets[k][0]),
-                                                arrival_deferred=br is None))
-                    result["continuous_anchor_windows"]=checked
-                    result["deferred_arrival_count"]=sum(w["arrival_deferred"] for w in checked)
-                    result.pop("source_anchor_brackets",None)
-                result["baseline_first"]=True
-                if shift>1e-6:result["stationary_start_checked"]=False
-                audit_fixed_baseline(result,shifted,search,profile,product,conveyor,stop)
-                return result
-        except ValueError:
-            continue
+        regularized=rephase_gap_connectors(source,local) if part.get("endpoint_first") else None
+        variants=[regularized,source] if regularized is not None else [source]
+        for trial_source in variants:
+            result=dict(part,length_mm=length,speed_mm_s=speed,window_s=duration,painting_time_s=duration,
+                        fixed_baseline=dict(world_x_m=center/1000.,half_width_mm=float(corridor_mm),
+                            max_deviation_mm=deviation,max_tcp_shift_mm=shift,compression=-negative_alpha,
+                            product_rotation=rotation.tolist(),anchor_reach_risk=list(risk)),
+                        fixed_baseline_source_points=trial_source)
+            # Original anchor availability still describes the old poses; validate
+            # their new arrival clock, and leave shifted TCP IK to fresh AT2/AT4.
+            try:
+                shifted=[];references=[]
+                for ref,point in zip(trial_source,local):
+                    stop()
+                    gap=ref.get("side_gap_connector") is True
+                    w=(search.gap_witness(point,ref["quat_xyzw"]) if gap
+                       else search.witness(point,ref["quat_xyzw"]))
+                    connector=ref.get("connector_only") is True
+                    if gap and (not connector or ref.get("atx_pose_ids")):break
+                    if w is None or (not connector and not target_covered(ref,point,w,search,profile)):break
+                    # Synthetic turn controls never masquerade as original CAD
+                    # targets. Preserve the actual checked hit for export/audit.
+                    references.append(dict(w,**ref) if connector else ref)
+                    shifted.append(dict(w,nozzle_mm=point.tolist(),quat_xyzw=list(ref["quat_xyzw"]),
+                                        atx_pose_ids=list(ref.get("atx_pose_ids",[]))))
+                else:
+                    result["connected_points"]=shifted
+                    result["fixed_baseline_source_points"]=references
+                    if part.get("endpoint_first"):
+                        brackets=part["source_anchor_brackets"]
+                        arc=_arc(shifted)
+                        checked=[]
+                        for i,point in enumerate(shifted):
+                            x=start+conveyor*arc[i]/speed
+                            moved=np.linalg.norm(local[i]-xyz[i])>1e-6
+                            for k in point.get("atx_pose_ids",[]):
+                                br=next((b for b in brackets[k] if b[0]-1e-9<=x<=b[1]+1e-9),None)
+                                if br is None and not moved:
+                                    raise ValueError("Unchanged anchor outside checked arrival window")
+                                checked.append(dict(index=i,pose_id=k,bracket_x_m=list(br or brackets[k][0]),
+                                                    arrival_deferred=br is None))
+                        result["continuous_anchor_windows"]=checked
+                        result["deferred_arrival_count"]=sum(w["arrival_deferred"] for w in checked)
+                        result.pop("source_anchor_brackets",None)
+                    result["baseline_first"]=True
+                    if shift>1e-6:result["stationary_start_checked"]=False
+                    audit_fixed_baseline(result,shifted,search,profile,product,conveyor,stop)
+                    return result
+            except ValueError:
+                continue
     return None

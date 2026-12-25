@@ -207,8 +207,10 @@ def constrained_spline_candidates(ts, targets, seed, model, limits, velocity,
     rot_scale[[0,-1]]=.00005
     if spatial_side:
         source_grid=np.searchsorted(grid,anchors)
-        pos_scale[source_grid]=.00002
-        rot_scale[source_grid]=.0002
+        # Optimization boxes, not admission tolerances. Allow the existing
+        # geometric tolerance to resolve unnecessary exact-knot acceleration.
+        pos_scale[source_grid]=.00025
+        rot_scale[source_grid]=.004
         pos_scale[[0,-1]]=.000002
         rot_scale[[0,-1]]=.00005
     if adaptive_speed_cap is not None and len(ts)<=512:

@@ -230,6 +230,20 @@ not three independently running MoveIt sessions.
   If the fixed window is too demanding, AT4 still rejects instead of exporting
   a partial or dynamically invalid job. Revise conveyor speed or regenerate
   the side route and rerun ATX/AT2/AT4; no limits or windows are silently changed.
+
+- Generated side spray-on gap connectors can now redistribute their orientation
+  along the actual projected TCP arc with a smooth endpoint phase. This is
+  done only during ATX route generation; all picked CAD rows, source IDs,
+  positions and the selected window remain unchanged. Every modified connector
+  is CAD-checked again or the original is retained. Regenerate the side route
+  (ATX/Finish) before AT2 and AT4 to use this improvement.
+- AT4 also attempts sparse joint-and-arrival-clock co-optimization inside
+  the existing pose/aim acceptance envelope. It does not rewrite the source
+  witnesses or raise live joint limits; the original dense polynomial,
+  geometry, speed and MoveIt collision validation is still mandatory.
+  The method is inspired by [reachability-based time parameterization](https://doi.org/10.1109/TRO.2018.2819195)
+  and [joint/time minimum-jerk optimization](https://doi.org/10.1016/j.robot.2025.105049),
+  not an implementation of those papers or a guaranteed feasible solver.
 - Use **MERGE AT4 CSV** (optional) and **ANALYSE SPRAY-OFF TRANSFERS** (AT5) with matching AT4 pairs for the selected station. AT5 preserves the painting clock and validates inter-group spray-off motion; it exports a matched complete CSV and joint JSON.
 - AUBO 1, 2 and 3 share the same dedicated simulation, using each configured station transform. Analyses are serialized; simultaneous robot motion is not validated.
 
