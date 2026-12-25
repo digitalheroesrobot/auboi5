@@ -66,6 +66,33 @@ def pose_matrix(p):
     return rigid(t)
 
 
+def verify_limit_profile(expected_limits, live):
+    """Reject stale or malformed live dynamics, reporting the actual mismatch."""
+    if len(live) != len(expected_limits):
+        raise RuntimeError(
+            f"Live AUBO joint-limit profile incomplete: {len(live)}/{len(expected_limits)} "
+            "parameters returned. Restart the dedicated simulation.")
+    mismatches=[]
+    for v,(name,expected) in zip(live,expected_limits):
+        if isinstance(expected,bool):
+            valid=v.type==1 and v.bool_value==expected
+            actual=v.bool_value if v.type==1 else None
+        else:
+            # ROS parameters can represent an exact numeric value as either
+            # an integer or a double. Neither changes the approved limit.
+            actual=(v.double_value if v.type==3 else
+                    v.integer_value if v.type==2 else None)
+            valid=actual is not None and np.isclose(actual,expected,rtol=0,atol=1e-9)
+        if not valid:
+            actual_text=repr(actual) if actual is not None else f"<missing or invalid ROS type {v.type}>"
+            mismatches.append(f"{name}: live {actual_text}, expected {expected!r}")
+    if mismatches:
+        raise RuntimeError(
+            "Live AUBO joint-limit profile differs from current configuration. "
+            "Restart the dedicated simulation (ROS domain 85). "
+            + "; ".join(mismatches))
+
+
 class DiscoveryPending(RuntimeError):
     pass
 
@@ -152,11 +179,7 @@ class Scene:
                          for j in model["joints"] for key,value in model["limits"][j].items()]
         limit_request.names=[name for name,_ in expected_limits]
         live=self.call(self.parameters,limit_request).values
-        if len(live)!=len(expected_limits) or any(
-                (v.type!=1 or v.bool_value!=expected) if isinstance(expected,bool)
-                else (v.type!=3 or not np.isclose(v.double_value,expected,rtol=0,atol=1e-9))
-                for v,(_,expected) in zip(live,expected_limits)):
-            raise RuntimeError("Live AUBO joint-limit profile differs from current configuration. Restart the dedicated simulation.")
+        verify_limit_profile(expected_limits,live)
         # Validate the fixed base alias; do not silently assume world==base.
         import xml.etree.ElementTree as ET
         identity={model["base"]}

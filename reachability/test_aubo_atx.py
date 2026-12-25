@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import unittest
+from types import SimpleNamespace
 import numpy as np
 from scipy.spatial.transform import Rotation
 from auboi5_painting_moveit.model import prepare_model
@@ -9,7 +10,7 @@ from auboi5_painting_moveit.tcp import attach_tcp, DEFAULT_TCP, model_identity
 from Axial_IK import AxialIK
 from Compute_Backend import get_backend
 from ATX_Pose_Feasibility import scan
-from Aubo_ATX import geometry_matches, rigid, validate_geometry
+from Aubo_ATX import geometry_matches, rigid, validate_geometry, verify_limit_profile
 
 
 class FakeScene:
@@ -24,6 +25,21 @@ class FakeScene:
 
 
 class AuboTests(unittest.TestCase):
+    def test_live_limit_profile_reports_mismatch(self):
+        expected=[("joint.max_velocity",2.46658),("joint.has_velocity_limits",True)]
+        correct=[SimpleNamespace(type=3,double_value=2.46658),
+                 SimpleNamespace(type=1,bool_value=True)]
+        verify_limit_profile(expected,correct)
+        with self.assertRaisesRegex(RuntimeError,r"joint.max_velocity: live 0.5, expected 2.46658"):
+            verify_limit_profile(expected,[SimpleNamespace(type=3,double_value=.5),correct[1]])
+        with self.assertRaisesRegex(RuntimeError,"missing or invalid ROS type 0"):
+            verify_limit_profile(expected,[SimpleNamespace(type=0),correct[1]])
+        with self.assertRaisesRegex(RuntimeError,"incomplete"):
+            verify_limit_profile(expected,correct[:1])
+        with self.assertRaisesRegex(RuntimeError,"joint.has_velocity_limits"):
+            verify_limit_profile(expected,[correct[0],SimpleNamespace(type=1,bool_value=False)])
+        verify_limit_profile([("joint.max_velocity",2.)],[SimpleNamespace(type=2,integer_value=2)])
+
     def test_mesh_identity(self):
         v=np.array([[0,0,0],[1,0,0],[0,1,0],[0,0,1.]])
         f=np.array([[0,1,2],[0,1,3]])

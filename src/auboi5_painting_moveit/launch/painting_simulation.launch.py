@@ -58,6 +58,9 @@ def setup(context):
                             "User-supplied static model — not certified for hardware execution")
                            + f" | {model['name']} | {model['group']} | six joints | planning only"),
                LogInfo(msg=f"Model root={model['root']}, base={model['base']}, tip={model['tip']}; domain={domain}")]
+    actions.append(LogInfo(msg=f"Joint-limit profile: {model['limit_profile']} | " +
+        "; ".join(f"{j}: v={model['limits'][j]['max_velocity']:.7g} rad/s, "
+                  f"a={model['limits'][j]['max_acceleration']:.7g} rad/s²" for j in model["joints"])))
     for node in nodes:
         actions.append(RegisterEventHandler(OnProcessExit(target_action=node,
             on_exit=[EmitEvent(event=Shutdown(reason="Required AUBO simulation node exited"))])))

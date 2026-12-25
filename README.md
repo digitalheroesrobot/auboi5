@@ -116,6 +116,25 @@ ps -C move_group -o pid,ppid,args
 ros2 pkg prefix auboi5_painting_moveit
 ```
 
+If ATX reports **Live AUBO joint-limit profile differs**, discovery succeeded
+but the running planner does not match the approved configuration. Check the
+live parameters and identify the dedicated launch process:
+
+```bash
+export ROS_DOMAIN_ID=85 ROS_LOCALHOST_ONLY=1
+ros2 param get /move_group robot_description_planning.joint_limits.shoulder_joint.max_velocity
+ros2 param get /move_group robot_description_planning.joint_limits.shoulder_joint.max_acceleration
+ps -eo pid,ppid,args | grep '[p]ainting_simulation.launch.py'
+```
+
+For the pinned standard i5 proxy the expected values are 2.46658 rad/s and
+2.9925 rad/s². If an old launch is running, close the GUI and stop that
+dedicated launch in its original terminal (Ctrl+C), or send SIGINT to its
+verified launcher PID. Do not terminate unrelated ROS processes. Rebuild,
+source the workspace in a fresh terminal and run the GUI again. The new
+launch logs its joint-limit profile; ATX reports the exact mismatched
+parameters rather than accepting a stale or unverified planning envelope.
+
 One /move_group is required. The distinctly named MoveIt helper is expected;
 do not relax duplicate-node or controller checks. For
 manual RViz startup, stop any existing instance first, then run:
