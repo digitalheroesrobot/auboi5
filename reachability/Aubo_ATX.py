@@ -19,7 +19,7 @@ from Compute_Backend import get_backend
 from auboi5_painting_moveit.model import prepare_model
 from auboi5_painting_moveit.tcp import assert_tcp_matches, load_tcp, model_identity
 
-PUBLISHERS = ("auboi5_sim_joint_state_publisher", "auboi5_sim_robot_state_publisher")
+from Aubo_Simulation import PUBLISHERS, ensure_simulation
 
 
 def rigid(t):
@@ -72,7 +72,7 @@ class DiscoveryPending(RuntimeError):
 
 class Scene:
     """Own one unique CAD object in an otherwise empty isolated planning scene."""
-    def __init__(self,node,vertices,faces,expected):
+    def __init__(self,node,vertices,faces,expected,*,stop=lambda: None):
         from moveit_msgs.srv import GetPlanningScene,ApplyPlanningScene,GetStateValidity
         from rcl_interfaces.srv import GetParameters
         self.node=node
@@ -85,12 +85,14 @@ class Scene:
         self.valid_client=node.create_client(GetStateValidity,"/check_state_validity")
         self.parameters=node.create_client(GetParameters,"/move_group/get_parameters")
         import rclpy
+        ensure_simulation(node, stop=stop)
         deadline=time.monotonic()+10.
         while True:
             try:
                 self.model=self.verify_runtime()
                 break
             except DiscoveryPending:
+                stop()
                 if time.monotonic()>=deadline:raise
                 rclpy.spin_once(node,timeout_sec=.2)
         self.original=self.read()
@@ -313,7 +315,7 @@ def main():
         scene=None
         try:
             with np.load(args.mesh,allow_pickle=False) as mesh:
-                scene=Scene(node,mesh["vertices"]/1000.,mesh["faces"],request["model_sha256"])
+                scene=Scene(node,mesh["vertices"]/1000.,mesh["faces"],request["model_sha256"],stop=stop)
             m=scene.model
             model=AxialIK(m["urdf"],m["base"],m["tip"],m["joints"])
             scene.valid_many=lambda qs:collision_requests(node,scene,scene.valid_client,scene.request,qs,stop)

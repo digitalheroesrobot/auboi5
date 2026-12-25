@@ -30,7 +30,7 @@ class AuboWindow(MainWindow):
             self.viewer.robot_selector.setItemText(index,f"AUBO {index+1}")
         self.viewer.robot_selector.setToolTip("Select the logical installation station; preview uses the standard i5 proxy.")
         self.runtime_recovery_requested.connect(self._aubo_recovery_requested)
-        self.runtime_retry_button.setText("CHECK")
+        self.runtime_retry_button.setText("START / CHECK")
         self.runtime_retry_button.clicked.connect(self.check_moveit)
         self._check = QProcess(self)
         self._check.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
@@ -171,6 +171,7 @@ class AuboWindow(MainWindow):
         command=("source /opt/ros/humble/setup.bash && source "+
                  shlex.quote(str(WORKSPACE/"install/setup.bash"))+
                  " && export ROS_DOMAIN_ID=85 ROS_LOCALHOST_ONLY=1"
+                 " && /usr/bin/python3 -u "+shlex.quote(str(WORKSPACE/"reachability/Aubo_Simulation.py"))+
                  " && timeout 60s ros2 run auboi5_painting_moveit check_simulation.py --require-sprayer")
         self._check.start("/bin/bash",["-c",command])
 

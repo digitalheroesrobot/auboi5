@@ -82,7 +82,17 @@ source install/setup.bash
 
 ## 4. Launch MoveIt with the sprayer
 
-Stop any previous instance of the AUBO simulation in its own terminal first.
+ATX and AT2–AT5 automatically discover the dedicated planning-only MoveIt
+simulation on localhost domain 85. If the domain is empty, they start it
+headless with the configured sprayer; startup is separate from trajectory
+analysis. The GUI **START / CHECK** button also starts or discovers it and
+then runs the smoke test. A partially discovered or unrelated graph is not
+overwritten. The app never kills existing ROS processes.
+
+The automatically launched simulation remains running between analyses.
+Its startup log is `~/.cache/auboi5/simulation/moveit.log`. If startup fails,
+inspect that log and verify that the workspace was built and sourced. For
+manual RViz startup, stop any existing instance first, then run:
 
 ```bash
 cd ~/aubo_ros_ws
@@ -145,10 +155,10 @@ not three independently running MoveIt sessions.
   visualization, not motion planning or execution.
 - Click **SAVE TCP CONFIGURATION**.
 - Restart the MoveIt simulation in its terminal to apply the same settings.
-- On the simulation stage, **CHECK** runs the read-only AUBO smoke test on
+- On the simulation stage, **START / CHECK** discovers or starts the dedicated simulation and runs the read-only AUBO smoke test on
   domain 85; it does not start the original seven-axis analysis.
 - Run **ANALYSE TRAJECTORY X** using the original manual or automatic
-  painting workflow. Launch the dedicated MoveIt simulation before ATX.
+  painting workflow. ATX discovers or starts the dedicated simulation.
   The six-axis ATX worker uses clean ROS system Python, the live AUBO
   sprayer TCP, collision scene and the existing numerical pose search.
 - ATX uses one isolated simulation session, serializes scene ownership,

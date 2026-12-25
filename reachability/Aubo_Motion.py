@@ -41,6 +41,11 @@ def main(stage,root):
     with lockpath.open("a") as lock:
         try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         except BlockingIOError:raise RuntimeError("Another AUBO analysis owns the planning scene")
+        from Aubo_Simulation import probe
+        def stop():
+            if (root/"stop").exists():raise RuntimeError("AUBO analysis cancelled")
+        if stage not in ("stationary","at4","at5"):raise ValueError("Unknown AUBO analysis stage")
+        probe(stop=stop)
         if stage=="stationary":stationary(root,context)
         elif stage=="at4":
             from AT4_Simulation import run
