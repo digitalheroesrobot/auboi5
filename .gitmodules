@@ -1,0 +1,3 @@
+[submodule "src/aubo_ros2_driver"]
+    path = src/aubo_ros2_driver
+    url = https://github.com/AuboRobot/aubo_ros2_driver.git

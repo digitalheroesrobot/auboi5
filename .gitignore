@@ -1,0 +1,15 @@
+build/
+install/
+log/
+.venv/
+venv/
+.vscode/
+__pycache__/
+*.pyc
+live_data/
+roi_tracking/*
+openarmx-painting-robot/results/*
+trajectories/*
+megapose6d_cpu/live_data/*
+megapose6d_cpu/roi_tracking/*
+/.openarmx_ros_network.json
