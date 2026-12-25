@@ -16,7 +16,7 @@ from scipy.spatial import cKDTree
 from ATX_Pose_Feasibility import scan, collision_requests
 from Axial_IK import AxialIK
 from Compute_Backend import get_backend
-from auboi5_painting_moveit.model import prepare_model
+from auboi5_painting_moveit.model import prepare_model, verify_limit_profile, expected_limit_parameters
 from auboi5_painting_moveit.tcp import assert_tcp_matches, load_tcp, model_identity
 
 from Aubo_Simulation import PUBLISHERS, ensure_simulation
@@ -64,33 +64,6 @@ def pose_matrix(p):
     t[:3,3]=[p.position.x,p.position.y,p.position.z]
     t[:3,:3]=Rotation.from_quat([p.orientation.x,p.orientation.y,p.orientation.z,p.orientation.w]).as_matrix()
     return rigid(t)
-
-
-def verify_limit_profile(expected_limits, live):
-    """Reject stale or malformed live dynamics, reporting the actual mismatch."""
-    if len(live) != len(expected_limits):
-        raise RuntimeError(
-            f"Live AUBO joint-limit profile incomplete: {len(live)}/{len(expected_limits)} "
-            "parameters returned. Restart the dedicated simulation.")
-    mismatches=[]
-    for v,(name,expected) in zip(live,expected_limits):
-        if isinstance(expected,bool):
-            valid=v.type==1 and v.bool_value==expected
-            actual=v.bool_value if v.type==1 else None
-        else:
-            # ROS parameters can represent an exact numeric value as either
-            # an integer or a double. Neither changes the approved limit.
-            actual=(v.double_value if v.type==3 else
-                    v.integer_value if v.type==2 else None)
-            valid=actual is not None and np.isclose(actual,expected,rtol=0,atol=1e-9)
-        if not valid:
-            actual_text=repr(actual) if actual is not None else f"<missing or invalid ROS type {v.type}>"
-            mismatches.append(f"{name}: live {actual_text}, expected {expected!r}")
-    if mismatches:
-        raise RuntimeError(
-            "Live AUBO joint-limit profile differs from current configuration. "
-            "Restart the dedicated simulation (ROS domain 85). "
-            + "; ".join(mismatches))
 
 
 class DiscoveryPending(RuntimeError):
@@ -175,8 +148,7 @@ class Scene:
         # explicit live planning limits too, so stale launches cannot silently
         # use the previous profile or wider unverified bounds.
         limit_request=GetParameters.Request()
-        expected_limits=[(f"robot_description_planning.joint_limits.{j}.{key}",value)
-                         for j in model["joints"] for key,value in model["limits"][j].items()]
+        expected_limits=expected_limit_parameters(model)
         limit_request.names=[name for name,_ in expected_limits]
         live=self.call(self.parameters,limit_request).values
         verify_limit_profile(expected_limits,live)

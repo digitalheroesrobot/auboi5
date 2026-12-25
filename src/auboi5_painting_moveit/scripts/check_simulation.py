@@ -7,7 +7,7 @@ import sys
 import time
 import copy
 
-from auboi5_painting_moveit.model import prepare_model
+from auboi5_painting_moveit.model import prepare_model, expected_limit_parameters, verify_limit_profile
 from auboi5_painting_moveit.tcp import assert_tcp_matches, load_tcp
 
 
@@ -56,6 +56,11 @@ def run(args):
         if args.require_sprayer:
             assert_tcp_matches(model, load_tcp(args.tcp_config or None))
             print("PASS: configured nozzle-exit TCP and collision envelope", flush=True)
+        expected=expected_limit_parameters(model)
+        req=GetParameters.Request()
+        req.names=[key for key,_ in expected]
+        verify_limit_profile(expected,call("/move_group/get_parameters",GetParameters,req).values)
+        print("PASS: live joint-limit profile:",model["limit_profile"],flush=True)
         group, joints = model["group"], model["joints"]
         scene = GetPlanningScene.Request()
         scene.components.components = PlanningSceneComponents.ROBOT_STATE

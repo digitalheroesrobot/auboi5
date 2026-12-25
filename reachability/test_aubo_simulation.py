@@ -3,12 +3,14 @@ import ast
 import os
 from pathlib import Path
 import sys
+import signal
+import subprocess
 import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch, Mock
 
-from Aubo_Simulation import REQUIRED, SERVICES, LAUNCH_FILE, graph_state, ensure_simulation
+from Aubo_Simulation import REQUIRED, SERVICES, LAUNCH_FILE, graph_state, ensure_simulation, stop_owned_launch, supervise
 
 
 class Node:
@@ -53,6 +55,59 @@ class StartupTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError,"Controller manager"):graph_state(n)
         n.peers=[("move_group","/robot3")]
         with self.assertRaisesRegex(RuntimeError,"scoped"):graph_state(n)
+
+    def test_managed_worker_never_starts_detached_launch(self):
+        n=Node()
+        with patch.dict(os.environ,{"AUBO_MANAGED_SIMULATION":"1"}):
+            calls=self.exercise(n,lambda *a,**k:n.ready())
+        self.assertEqual(calls,[])
+
+    def test_managed_startup_cancellation_cleans_owned_launch(self):
+        n=Node()
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ,
+                {"ROS_DOMAIN_ID":"85","ROS_LOCALHOST_ONLY":"1"}), patch.dict(sys.modules,
+                {"rclpy":SimpleNamespace(spin_once=Mock())}), patch("Aubo_Simulation.Path.home",
+                return_value=Path(tmp)), patch("Aubo_Simulation.shutil.which",return_value="/opt/ros/humble/bin/ros2"), patch(
+                "Aubo_Simulation.subprocess.Popen") as popen, patch("Aubo_Simulation.stop_owned_launch") as shutdown:
+            popen.return_value.poll.return_value=None
+            with self.assertRaises(InterruptedError):
+                ensure_simulation(n,discovery_grace=0.,managed=True,allow_launch=True,
+                    stop=Mock(side_effect=[None,InterruptedError("closed")]))
+            shutdown.assert_called_once_with(popen.return_value)
+
+    def test_stop_owned_launch_graceful_signal(self):
+        launch=Mock()
+        launch.poll.return_value=None
+        stop_owned_launch(launch)
+        launch.send_signal.assert_called_once_with(signal.SIGINT)
+        launch.wait.assert_called_once_with(timeout=12.)
+        launch.terminate.assert_not_called()
+
+    def test_stop_owned_real_subprocess(self):
+        # Real private process group; no ROS installation required.
+        with subprocess.Popen([sys.executable,"-c",
+                "import signal,time; signal.signal(signal.SIGINT,lambda *_:exit(0)); print('ready',flush=True); time.sleep(60)"],
+                stdout=subprocess.PIPE,start_new_session=True,text=True) as child:
+            self.assertEqual(child.stdout.readline().strip(),"ready")
+            stop_owned_launch(child)
+            self.assertEqual(child.returncode,0)
+
+    def test_supervisor_parent_exit_owned_and_external(self):
+        for owned in (True,False):
+            node=Mock()
+            launch=Mock() if owned else None
+            if owned:launch.poll.return_value=None
+            ros=SimpleNamespace(init=Mock(),create_node=Mock(return_value=node),shutdown=Mock())
+            options=SimpleNamespace(SignalHandlerOptions=SimpleNamespace(NO=0))
+            with patch.dict(sys.modules,{"rclpy":ros,"rclpy.signals":options}), patch(
+                    "Aubo_Simulation.os.getppid",side_effect=[99,100]), patch(
+                    "Aubo_Simulation.signal.signal"), patch(
+                    "Aubo_Simulation.ensure_simulation",return_value=launch), patch(
+                    "Aubo_Simulation.stop_owned_launch") as shutdown:
+                supervise(99)
+                node.destroy_node.assert_called_once()
+                if owned:shutdown.assert_called_once_with(launch)
+                else:shutdown.assert_not_called()
 
     def exercise(self,n,spin,**opts):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ,

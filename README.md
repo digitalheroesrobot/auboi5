@@ -93,14 +93,21 @@ Close the application and stop the dedicated simulation before rebuilding.
 
 ## 4. Launch MoveIt with the sprayer
 
-ATX and AT2–AT5 automatically discover the dedicated planning-only MoveIt
-simulation on localhost domain 85. If the domain is empty, they start it
-headless with the configured sprayer; startup is separate from trajectory
-analysis. The GUI **START / CHECK** button also starts or discovers it and
-then runs the smoke test. A partially discovered or unrelated graph is not
-overwritten. The app never kills existing ROS processes.
+Opening the AUBO painting application automatically starts a background
+supervisor on localhost domain 85. It launches the dedicated planning-only
+MoveIt simulation headless if the domain is empty, then performs the smoke
+test (including the live joint-limit profile). No separate START click is
+needed. Analysis workers discover that simulation and do not start detached
+copies. The GUI **START / CHECK** button is available for retry.
 
-The automatically launched simulation remains running between analyses.
+When the application closes, it first cancels active analysis and allows
+scene restoration, then stops the MoveIt launch that its supervisor owns.
+The supervisor also watches for its GUI parent exiting unexpectedly.
+Independently launched MoveIt processes are never stopped by the GUI;
+a partially discovered or unrelated graph is not overwritten. An already
+running orphan from a previous application version is not adopted: stop
+that older launch once, then future app-owned launches close automatically.
+
 Its startup log is `~/.cache/auboi5/simulation/moveit.log`. If startup fails,
 inspect that log and verify that the workspace was built and sourced. If an older launch reports duplicate `move_group` nodes, rebuild
 `auboi5_painting_moveit` after pulling updates and restart only that dedicated

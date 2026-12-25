@@ -10,7 +10,7 @@ WORKSPACE = PROJECT_ROOT.parent
 # The shared TCP definition is pure Python and also works with the GUI venv.
 sys.path.insert(0, str(WORKSPACE/"src/auboi5_painting_moveit"))
 
-from PySide6.QtCore import QProcess, QSettings
+from PySide6.QtCore import QProcess, QProcessEnvironment, QSettings, QTimer
 from PySide6.QtWidgets import QApplication, QPushButton, QMessageBox
 from app.main_window import MainWindow, MM_PER_UNIT
 from ui.hud import load_local_fonts, apply_hud_style
@@ -40,13 +40,25 @@ class AuboWindow(MainWindow):
         self.runtime_recovery_requested.connect(self._aubo_recovery_requested)
         self.runtime_retry_button.setText("START / CHECK")
         self.runtime_retry_button.clicked.connect(self.check_moveit)
+        self._closing = False
+        self._simulation_starting = False
+        self._supervisor_ready = False
+        self._supervisor_lines = ""
+        self._supervisor_tail = ""
+        self._check_popup = False
+        self._supervisor = QProcess(self)
+        self._supervisor.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+        self._supervisor.readyReadStandardOutput.connect(self._supervisor_output)
+        self._supervisor.finished.connect(self._supervisor_finished)
+        self._supervisor.errorOccurred.connect(self._supervisor_error)
         self._check = QProcess(self)
         self._check.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
         self._check.finished.connect(self._check_finished)
-        self._check.errorOccurred.connect(lambda _: self.runtime_readiness_label.setText("AUBO CHECK: process error"))
+        self._check.errorOccurred.connect(self._check_error)
         self.runtime_readiness_label.setText("AUBO i5 proxy · MoveIt not checked\n"+REASON)
         self.runtime_readiness_label.setWordWrap(True)
         self._gate()
+        QTimer.singleShot(0, self._start_supervisor)
 
     def _build_left_panel(self):
         panel = super()._build_left_panel()
@@ -88,6 +100,12 @@ class AuboWindow(MainWindow):
             if button is not None:
                 button.setEnabled(False)
                 button.setToolTip(REASON)
+        if getattr(self,"_simulation_starting",False):
+            for name in ("atx_button","analyse_trajectory_2_button","analyse_trajectory_3_button",
+                         "analyse_trajectory_4_button","analyse_trajectory_5_button","runtime_retry_button"):
+                button=getattr(self,name,None)
+                if button is not None:
+                    button.setEnabled(False)
 
     def _refresh_workflow_ui(self):
         super()._refresh_workflow_ui()
@@ -170,41 +188,141 @@ class AuboWindow(MainWindow):
             return self._export_confirmed_x_jobs(**kwargs)
         return self._export_current_route_csv("Geometric route only; run ATX–AT4 for compensated export.")
 
-    def check_moveit(self):
-        if self._operation_running or self._check.state()!=QProcess.ProcessState.NotRunning:
+    def _ros_process(self, process, command):
+        # Do not leak the GUI virtualenv into ROS. The current source
+        # package takes precedence over any stale installed Python copy.
+        env=QProcessEnvironment.systemEnvironment()
+        for key in ("PYTHONPATH","PYTHONHOME","VIRTUAL_ENV","CONDA_PREFIX"):
+            env.remove(key)
+        env.insert("PYTHONNOUSERSITE","1")
+        process.setProcessEnvironment(env)
+        setup=("source /opt/ros/humble/setup.bash && source "+
+               shlex.quote(str(WORKSPACE/"install/setup.bash"))+
+               " && export ROS_DOMAIN_ID=85 ROS_LOCALHOST_ONLY=1"+
+               " && export PYTHONPATH="+shlex.quote(str(WORKSPACE/"src/auboi5_painting_moveit"))+
+               ':"${PYTHONPATH:-}" && exec ')
+        process.start("/bin/bash",["-c",setup+command])
+
+    def _start_supervisor(self):
+        if self._closing or self._supervisor.state()!=QProcess.ProcessState.NotRunning:
             return
+        self._simulation_starting=True
+        self._supervisor_ready=False
+        self._supervisor_lines=""
+        self._supervisor_tail=""
+        self._trajectory_runtime_ready=False
+        self.runtime_readiness_label.setText("Starting dedicated AUBO MoveIt automatically…")
+        self._refresh_workflow_ui()
+        self._ros_process(self._supervisor,shlex.join(
+            ["/usr/bin/python3","-u",str(WORKSPACE/"reachability/Aubo_Simulation.py"),
+             "--supervise",str(os.getpid())]))
+
+    def _supervisor_output(self):
+        output=bytes(self._supervisor.readAllStandardOutput()).decode("utf-8","replace")
+        self._supervisor_tail=(self._supervisor_tail+output)[-4000:]
+        lines=(self._supervisor_lines+output).split("\n")
+        self._supervisor_lines=lines.pop()
+        for line in lines:
+            if (line.startswith("AUBO_SUPERVISOR_READY ") and not self._closing
+                    and self._supervisor.state()!=QProcess.ProcessState.NotRunning):
+                self._supervisor_ready=True
+                self._simulation_owned=line.endswith("OWNED")
+                self._run_moveit_check()
+
+    def _supervisor_error(self,_):
+        if self._closing:return
+        if self._supervisor.state()==QProcess.ProcessState.NotRunning:
+            self._supervisor_finished(-1,None)
+
+    def _supervisor_finished(self,code,_):
+        self._supervisor_output()
+        self._supervisor_ready=False
+        self._simulation_starting=False
+        self._trajectory_runtime_ready=False
+        if self._closing:return
+        self._refresh_workflow_ui()
+        self.runtime_readiness_label.setText("AUBO MoveIt stopped or startup failed · START / CHECK")
+        self.runtime_readiness_label.setToolTip(self._supervisor_tail or f"Exit code {code}")
+
+    def check_moveit(self):
+        if self._closing or self._operation_running or self._simulation_starting:
+            return
+        self._check_popup=True
+        if not self._supervisor_ready:
+            self._start_supervisor()
+        elif not getattr(self,"_simulation_owned",False):
+            # Refresh discovery on explicit retry: the external launch may
+            # have been closed since startup. Never signal the external launch.
+            self._supervisor.terminate()
+            if self._supervisor.waitForFinished(2000):
+                self._start_supervisor()
+        else:
+            self._run_moveit_check()
+
+    def _run_moveit_check(self):
+        if self._closing or self._check.state()!=QProcess.ProcessState.NotRunning:
+            return
+        self._simulation_starting=True
         self.runtime_readiness_label.setText("Checking AUBO MoveIt on local domain 85…")
-        # System ROS Python, not the GUI virtual environment. Never launch
-        # a legacy seven-axis node or a physical AUBO driver.
-        command=("source /opt/ros/humble/setup.bash && source "+
-                 shlex.quote(str(WORKSPACE/"install/setup.bash"))+
-                 " && export ROS_DOMAIN_ID=85 ROS_LOCALHOST_ONLY=1"
-                 " && /usr/bin/python3 -u "+shlex.quote(str(WORKSPACE/"reachability/Aubo_Simulation.py"))+
-                 " && timeout 60s ros2 run auboi5_painting_moveit check_simulation.py --require-sprayer")
-        self._check.start("/bin/bash",["-c",command])
+        self._refresh_workflow_ui()
+        self._ros_process(self._check,
+            "timeout 60s ros2 run auboi5_painting_moveit check_simulation.py --require-sprayer")
+
+    def _check_error(self,_):
+        if self._closing:return
+        if self._check.state()==QProcess.ProcessState.NotRunning:
+            self._check_finished(-1,None)
 
     def _check_finished(self,code,_):
         result=bytes(self._check.readAllStandardOutput()).decode("utf-8","replace")
-        self._trajectory_runtime_ready=(code==0)
-        self._refresh_analysis_buttons()
+        self._simulation_starting=False
+        self._trajectory_runtime_ready=(code==0 and self._supervisor_ready)
+        if self._closing:return
+        self._refresh_workflow_ui()
+        owner="owned by app" if getattr(self,"_simulation_owned",False) else "external simulation"
         self.runtime_readiness_label.setText(
-            ("AUBO simulation smoke test PASSED" if code==0 else "AUBO simulation check FAILED")+"\n"+REASON)
-        QMessageBox.information(self,"AUBO MoveIt check",result[-4000:] or f"Exit code {code}. Start the simulation first.")
+            (f"AUBO simulation READY · {owner}" if self._trajectory_runtime_ready else
+             "AUBO simulation check FAILED · START / CHECK")+"\n"+REASON)
+        self.runtime_readiness_label.setToolTip(result[-4000:])
+        if self._check_popup:
+            QMessageBox.information(self,"AUBO MoveIt check",result[-4000:] or f"Exit code {code}")
+        self._check_popup=False
+
+    def _shutdown_simulation(self):
+        self._closing=True
+        if self._check.state()!=QProcess.ProcessState.NotRunning:
+            self._check.terminate()
+            if not self._check.waitForFinished(1500):
+                self._check.kill()
+                self._check.waitForFinished(1000)
+        if self._supervisor.state()!=QProcess.ProcessState.NotRunning:
+            # The supervisor catches SIGTERM, cleans up its private ROS launch,
+            # and exits. Never kill it first, which could orphan MoveIt.
+            self._supervisor.terminate()
+            self._supervisor.waitForFinished(26000)
 
     def closeEvent(self,event):
-        if hasattr(self,"_check") and self._check.state()!=QProcess.ProcessState.NotRunning:
-            self._check.kill()
-            self._check.waitForFinished(1000)
+        self._closing=True
+        # Existing cancellation and scene-restoration logic must run before
+        # shutting down the planner the active worker may still be using.
+        stop=getattr(self,"_reachability_stop_event",None)
+        if stop is not None:stop.set()
         super().closeEvent(event)
+        if event.isAccepted():
+            self._shutdown_simulation()
+        else:
+            self._closing=False
 
 
 def main():
     os.environ["AUBO_PAINTING_MODE"]="1"
+    os.environ["AUBO_MANAGED_SIMULATION"]="1"
     app=QApplication(sys.argv)
     app.setApplicationName("AUBO i5 Painting Control System")
     fonts=load_local_fonts(PROJECT_ROOT)
     apply_hud_style(app,fonts)
     window=AuboWindow(project_root=PROJECT_ROOT,fonts=fonts)
+    app.aboutToQuit.connect(window._shutdown_simulation)
     window.show()
     return app.exec()
 
