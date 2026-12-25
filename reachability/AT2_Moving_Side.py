@@ -37,7 +37,7 @@ def eligible(rows):
         and len({(r.get("group_id"),r.get("stroke_id")) for r in rows})==1)
 
 def solve_moving(model,poses,clock,axis,conveyor,initial,velocity,acceleration,
-                 roll,stop,valid,*,budget=65.):
+                 roll,stop,valid,*,budget=None,start_x=None):
     poses=np.asarray(poses,float);clock=np.asarray(clock,float)
     moving=poses.copy();moving[:,:3]+=clock[:,None]*conveyor*np.asarray(axis)
     targets=[SimpleNamespace(row_index=i+1,**dict(zip("x y z qx qy qz qw".split(),p)))
@@ -46,16 +46,51 @@ def solve_moving(model,poses,clock,axis,conveyor,initial,velocity,acceleration,
     # remains in product coordinates; no timing is changed by the IK search.
     world_length=np.linalg.norm(np.diff(moving[:,:3],axis=0),axis=1).sum()
     search_speed=max(world_length/clock[-1],1e-6)
-    hypotheses=list(exact_side_candidates(model,targets,None,initial,velocity,acceleration,
-            search_speed,roll,.26,stop,budget=budget,source_times=clock))
+    six_axis=len(initial)==6
+    if budget is None:
+        budget=max(65.,min(150.,len(targets)*.35)) if six_axis else 65.
+    diagnostics={}
+    branches=0
+    best_checked=0
+    rejected=[]
+    # Check each complete path immediately. Large strokes must not exhaust
+    # the IK budget generating unused candidates before MoveIt is consulted.
+    hypotheses=exact_side_candidates(model,targets,None,initial,velocity,acceleration,
+            search_speed,roll,.26,stop,budget=budget,source_times=clock,
+            seed_count=20 if six_axis else 6,max_paths=8 if six_axis else 4,
+            diagnostics=diagnostics,pause_budget_on_yield=True)
     for path in hypotheses:
+        stop()
+        branches+=1
         q=np.asarray([s[0] for s in path])
-        try:
-            if all(valid(i,float(t),j) for i,(t,j) in enumerate(zip(clock,q))):
-                return q
-        except PlanRejected:
-            continue
-    raise PlanRejected("No complete collision-checked moving side pose branch; original rows retained")
+        checked=0
+        for i,(t,j) in enumerate(zip(clock,q)):
+            stop()
+            try:
+                if not valid(i,float(t),j):
+                    raise PlanRejected("MoveIt collision/state validity rejected")
+            except PlanRejected as exc:
+                where=f"row {i+1}/{len(targets)}, t={t:.3f}s"
+                if start_x is not None:
+                    where+=f", World X={start_x+t*conveyor:.6f}m"
+                rejected.append(f"branch {branches}: {where}: {exc}")
+                break
+            checked+=1
+        best_checked=max(best_checked,checked)
+        if checked==len(targets):
+            return q
+    reason=(f"Moving side preflight failed: {branches} complete IK branches, "
+            f"best numerical continuation {diagnostics.get('best_knots',0)}/{len(targets)} knots, "
+            f"best collision-checked prefix {best_checked}/{len(targets)}; "
+            f"{diagnostics.get('starts',0)} seed attempts")
+    if diagnostics.get("budget_exhausted"):reason+="; numerical search budget exhausted"
+    if diagnostics.get("rejections"):
+        reason+="; IK rejection counts: "+", ".join(f"{k}={v}" for k,v in diagnostics["rejections"].items())
+        reason+=f"; last numerical rejection row {diagnostics.get('last_row')}"
+    if rejected:
+        reason+="; "+" | ".join(rejected)
+    raise PlanRejected(reason+"; original rows retained, no job exported")
+
 
 def preflight(session,request,stop=lambda:None):
     from rcl_interfaces.srv import GetParameters
@@ -108,7 +143,7 @@ def preflight(session,request,stop=lambda:None):
             session.verify()
             return bool(good)
         q=solve_moving(model,poses,clock,axis,settings["conveyor"],session.arm,v,a,
-                       request["roll"],stop,valid)
+                       request["roll"],stop,valid,start_x=x)
         # Keep original TCP and spray axis. Use actual free axial rolls as
         # AT4's warm-start orientation, not a fabricated stationary solution.
         poses[:,3:]=Rotation.from_matrix([model.fk(j)[1] for j in q]).as_quat()

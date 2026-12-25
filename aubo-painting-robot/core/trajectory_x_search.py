@@ -318,6 +318,7 @@ def search(records, product_transform, source_unit, reachability_dir, *,
                         paint_speed=float(kwargs.get("fixed_x_paint_speed_mm_s") or 350.)/1000.,
                         atx_min_speed=float(kwargs.get("fixed_x_min_paint_speed_mm_s") or 20.)/1000.,
                         nominal_mm=float(kwargs["working_distance_mm"]),scale=_unit_scale_to_meters(source_unit))
+                    report["preflight_scope"]=STATUS
                     started=time.perf_counter()
                     log(f"[AT2 MOVING SIDE] {label}: checking {len(rows)} original targets at scheduled X; no stationary export.")
                     scene.place(target)

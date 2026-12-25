@@ -102,7 +102,8 @@ def common_axis_candidates(model, targets, reference, seed, constraints, tilt_de
 
 
 def exact_side_candidates(model,targets,seed,initial,velocity,acceleration,speed,
-                          roll_limit,jump_limit,stop=lambda:None,*,budget=None,source_times=None):
+                          roll_limit,jump_limit,stop=lambda:None,*,budget=None,source_times=None,
+                          seed_count=6,max_paths=4,diagnostics=None,pause_budget_on_yield=False):
     """Long-stroke exact TCP/axis continuation, with predictive redundant IK.
 
     The pose sequence and uniform arc clock are immutable. Prefer the
@@ -129,20 +130,34 @@ def exact_side_candidates(model,targets,seed,initial,velocity,acceleration,speed
             for a in (velocity,acceleration))):return
     span=np.maximum(model.upper-model.lower,1e-9)
     deadline=time.monotonic()+(max(25.,min(80.,n*.22)) if budget is None else budget)
+    def note(reason,i):
+        if diagnostics is not None:
+            counts=diagnostics.setdefault("rejections",{})
+            counts[reason]=counts.get(reason,0)+1
+            diagnostics["last_row"]=i+1
     def solve(i,guess):
         stop()
-        if time.monotonic()>=deadline:return None
+        if time.monotonic()>=deadline:
+            note("numerical budget",i)
+            if diagnostics is not None:diagnostics["budget_exhausted"]=True
+            return None
         try:
             sol=model.solve(ref[i,:3],rotations[i],np.clip(guess,model.lower,model.upper))
-            if sol is None:return None
+            if sol is None:
+                note("IK did not converge",i);return None
             q=np.asarray(sol[0],float)
-            if q.shape!=(joint_count(),) or not np.isfinite(q).all() or np.any(q<model.lower) or np.any(q>model.upper):return None
+            if q.shape!=(joint_count(),) or not np.isfinite(q).all() or np.any(q<model.lower) or np.any(q>model.upper):
+                note("joint limits or dimension",i);return None
             p,r,*_=model.fk(q)
             ep=np.linalg.norm(p-ref[i,:3]);ea=np.linalg.norm(r[:,2]-rotations[i,:,2])
             roll=axial_roll_deg(rotations[i],r)
-            if ep>1e-5 or ea>1e-4 or abs(roll)>roll_limit+1e-6:return None
+            if ep>1e-5 or ea>1e-4:
+                note("TCP/spray axis",i);return None
+            if abs(roll)>roll_limit+1e-6:
+                note("axial roll",i);return None
             return q,roll,ep,ea
-        except (ValueError,np.linalg.LinAlgError):return None
+        except (ValueError,np.linalg.LinAlgError):
+            note("numerical solver error",i);return None
     seen=[]
     # Interleave forward/reverse starts rather than exhausting one direction.
     starts=[]
@@ -150,17 +165,21 @@ def exact_side_candidates(model,targets,seed,initial,velocity,acceleration,speed
         i=n-1 if reverse else 0
         guesses=[seed[i]] if seed is not None else []
         guesses.extend((initial,(model.lower+model.upper)*.5))
-        if hasattr(model,"seeds"):guesses.extend(list(model.seeds(initial,6))[2:])
+        if hasattr(model,"seeds"):guesses.extend(list(model.seeds(initial,seed_count))[2:])
         starts.append(guesses)
     for k in range(max(map(len,starts))):
         for reverse in (False,True):
-            if time.monotonic()>=deadline:return
+            if time.monotonic()>=deadline:
+                if diagnostics is not None:diagnostics["budget_exhausted"]=True
+                return
             choices=starts[int(reverse)]
             if k>=len(choices):continue
             order=list(range(n-1,-1,-1) if reverse else range(n))
+            if diagnostics is not None:diagnostics["starts"]=diagnostics.get("starts",0)+1
             first=solve(order[0],choices[k])
             if first is None:continue
             path=[first];last_v=None;last_dt=None
+            if diagnostics is not None:diagnostics["best_knots"]=max(1,diagnostics.get("best_knots",0))
             for prev,i in zip(order,order[1:]):
                 h=dt[min(prev,i)];q=path[-1][0]
                 predicted=q if last_v is None else q+np.clip(last_v*h,-jump_limit,jump_limit)
@@ -172,7 +191,8 @@ def exact_side_candidates(model,targets,seed,initial,velocity,acceleration,speed
                     sol=solve(i,g)
                     if sol is None:continue
                     delta=sol[0]-q
-                    if np.max(np.abs(delta))>jump_limit+1e-9:continue
+                    if np.max(np.abs(delta))>jump_limit+1e-9:
+                        note("joint continuity",i);continue
                     v=delta/h
                     vr=float(np.max(np.abs(v)/velocity))
                     ar=0. if last_v is None else float(np.max(np.abs(v-last_v)/(.5*(h+last_dt)*acceleration)))
@@ -184,10 +204,13 @@ def exact_side_candidates(model,targets,seed,initial,velocity,acceleration,speed
                 if not options:break
                 _,sol,last_v=min(options,key=lambda x:x[0])
                 path.append(sol);last_dt=h
+                if diagnostics is not None:diagnostics["best_knots"]=max(len(path),diagnostics.get("best_knots",0))
             if len(path)!=n:continue
             if reverse:path.reverse()
             q=np.asarray([p[0] for p in path])
             if any(np.max(np.abs(q-old))<1e-5 for old in seen):continue
             seen.append(q)
+            yielded_at=time.monotonic()
             yield path
-            if len(seen)>=4:return
+            if pause_budget_on_yield:deadline+=time.monotonic()-yielded_at
+            if len(seen)>=max_paths:return
