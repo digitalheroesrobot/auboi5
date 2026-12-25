@@ -247,7 +247,10 @@ poses. The loaded CAD product is published as an RViz mesh marker.
    FK against the CSV; station mismatches are rejected.
 4. Press **Play**, pause, seek or reset in the control dialog while watching
    RViz. The three `/robotN/joint_states` topics drive the actual
-   robot_state_publisher transforms. Absolute conveyor World X aligns
+   robot_state_publisher transforms. Live TCP checks compose the actual
+   complete same-timestamp ROS TF chain (no TF-buffer interpolation); a
+   genuine disagreement stops playback with position/orientation residuals.
+   Absolute conveyor World X aligns
    different CSV start times; the CAD product moves on this shared clock.
 5. The RViz labels distinguish painting, waiting, and unvalidated transfer
    gaps. During gaps the robot holds a known endpoint with spray off and

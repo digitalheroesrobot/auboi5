@@ -4,7 +4,6 @@
 JSON line control over stdin; JSON event lines prefixed AUBO_REPLAY for the GUI.
 The worker loads and verifies the original AT4 CSV/joint pair itself.
 """
-from collections import deque
 import fcntl
 import json
 import os
@@ -17,7 +16,6 @@ import sys
 import threading
 import time
 import traceback
-import xml.etree.ElementTree as ET
 
 WORKSPACE = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(WORKSPACE/"aubo-painting-robot"), str(WORKSPACE/"src/auboi5_painting_moveit")]
@@ -27,7 +25,7 @@ from scipy.spatial.transform import Rotation
 import yaml
 from core.aubo_preview import load_model, link_transforms
 from core.aubo_replay import STATIONS, load_track, clock
-from core.aubo_rviz import DOMAIN, station_frame, station_urdf, base_matrix, root_matrix, replay_pose, rviz_config
+from core.aubo_rviz import DOMAIN, station_frame, station_urdf, base_matrix, root_matrix, replay_pose, rviz_config, ExactReplayTF, tcp_residual
 
 
 def event(kind, **data):
@@ -133,22 +131,20 @@ def run(directory):
             static.sendTransform(transforms)
             buffer=Buffer()
             listener=TransformListener(buffer,node)
-            # Track actual dynamic TF stamps, so the live monitor never
-            # mistakes interpolation across an AT4 discontinuity for a sample.
-            dynamic_links={j.find("child").get("link") for j in ET.fromstring(model["urdf"]).findall("joint")
-                           if j.get("type")=="revolute"}
-            expected_children={s:{station_frame(s,l) for l in dynamic_links} for s in STATIONS}
-            seen_stamps={s:deque(maxlen=512) for s in STATIONS}
-            def receive_tf(msg):
-                by_stamp={}
+            # Verify the actual same-timestamp ROS TF messages, not a
+            # second listener's buffer which may still interpolate a sample
+            # even after the first listener has observed its timestamp.
+            exact_tf=ExactReplayTF(model)
+            def receive_tf(msg, static=False):
                 for tf in msg.transforms:
-                    key=(tf.header.stamp.sec,tf.header.stamp.nanosec)
-                    by_stamp.setdefault(key,set()).add(tf.child_frame_id)
-                for key,frames in by_stamp.items():
-                    for s in STATIONS:
-                        if expected_children[s].issubset(frames):
-                            seen_stamps[s].append(key)
+                    stamp=(tf.header.stamp.sec,tf.header.stamp.nanosec)
+                    t,r=tf.transform.translation,tf.transform.rotation
+                    exact_tf.observe(stamp,tf.header.frame_id,tf.child_frame_id,
+                                     (t.x,t.y,t.z),(r.x,r.y,r.z,r.w),static=static)
             tf_subscription=node.create_subscription(TFMessage,"/tf",receive_tf,100)
+            static_subscription=node.create_subscription(TFMessage,"/tf_static",
+                lambda msg:receive_tf(msg,True),
+                QoSProfile(depth=100,durability=DurabilityPolicy.TRANSIENT_LOCAL))
             marker_pub = node.create_publisher(MarkerArray,"/aubo_replay/markers",
                 QoSProfile(depth=1,durability=DurabilityPolicy.TRANSIENT_LOCAL))
             product = settings.get("product_matrix")
@@ -273,7 +269,7 @@ def run(directory):
                         if action=="close":
                             stopping.set();break
                         if action in ("load","clear"):
-                            pending=None
+                            pending=None;exact_tf.reset()
                             last_probe=time.monotonic()
                             started=None
                             station=cmd["station"]
@@ -286,15 +282,15 @@ def run(directory):
                             tracks=candidate;elapsed=0.
                         elif action=="play" and duration>0:
                             if elapsed>=duration:
-                                elapsed=0.;pending=None;last_probe=time.monotonic()
+                                elapsed=0.;pending=None;exact_tf.reset();last_probe=time.monotonic()
                             started=time.monotonic()-elapsed
                         elif action=="pause":
                             started=None
                         elif action=="reset":
-                            pending=None;last_probe=time.monotonic()
+                            pending=None;exact_tf.reset();last_probe=time.monotonic()
                             started=None;elapsed=0.
                         elif action=="seek":
-                            pending=None;last_probe=time.monotonic()
+                            pending=None;exact_tf.reset();last_probe=time.monotonic()
                             fraction=float(cmd["fraction"])
                             if not np.isfinite(fraction):raise ValueError("Invalid seek.")
                             elapsed=duration*min(1.,max(0.,fraction))
@@ -309,32 +305,35 @@ def run(directory):
                 if pending is None and now-last_probe>=.5:
                     wanted={s:bases[s]@link_transforms(model,q)[model["tip"]]
                             for s,q in sample_joints.items()}
-                    pending=(Time.from_msg(stamp),(stamp.sec,stamp.nanosec),wanted,now)
+                    stamp_key=(stamp.sec,stamp.nanosec)
+                    exact_tf.reset(stamp_key)
+                    pending=(stamp_key,wanted,now,elapsed,x)
                     last_probe=now
                 if pending is not None:
-                    probe_time,stamp_key,wanted,begin=pending
-                    received={}
-                    for s in STATIONS:
-                        if stamp_key not in seen_stamps[s]:continue
-                        try:
-                            received[s]=buffer.lookup_transform("world",station_frame(s,model["tip"]),probe_time).transform
-                        except Exception:
-                            pass
-                    if len(received)==len(STATIONS):
-                        for s,tf in received.items():
-                            p=np.array([tf.translation.x,tf.translation.y,tf.translation.z])
-                            q=[tf.rotation.x,tf.rotation.y,tf.rotation.z,tf.rotation.w]
-                            angle=(Rotation.from_matrix(wanted[s][:3,:3]).inv()*Rotation.from_quat(q)).magnitude()
-                            if np.linalg.norm(p-wanted[s][:3,3])>1e-6 or angle>1e-6:
-                                raise RuntimeError(f"{s}: live RViz TCP differs from replay sample.")
+                    stamp_key,wanted,begin,probe_elapsed,probe_x=pending
+                    received={s:exact_tf.tcp(s) for s in STATIONS}
+                    if all(mat is not None for mat in received.values()):
+                        for s,actual in received.items():
+                            distance,angle=tcp_residual(wanted[s],actual)
+                            if distance>1e-6 or angle>1e-6:
+                                raise RuntimeError(
+                                    f"{s}: exact ROS TCP differs from replay sample at "
+                                    f"t={probe_elapsed:.3f}s, X={probe_x:.6f}m, stamp={stamp_key}: "
+                                    f"position error={distance*1000:.6f}mm, "
+                                    f"orientation error={np.degrees(angle):.6f}deg; "
+                                    f"expected XYZ={wanted[s][:3,3].tolist()}, "
+                                    f"actual XYZ={actual[:3,3].tolist()}")
                         verified_frames+=1
                         missing_probes=0
                         pending=None
+                        exact_tf.reset()
                     elif now-begin>2.:
                         pending=None
+                        exact_tf.reset()
                         missing_probes+=1
                         if missing_probes>=3:
-                            raise RuntimeError("Live three-robot TF replay stalled.")
+                            missing=[s for s,mat in received.items() if mat is None]
+                            raise RuntimeError(f"Live three-robot TF replay stalled: incomplete exact TF for {missing}.")
                 if time.monotonic()-last_state>=.1:
                     event("state",elapsed=elapsed,duration=duration,x=x,playing=started is not None,stations=states,verified_frames=verified_frames)
                     last_state=time.monotonic()

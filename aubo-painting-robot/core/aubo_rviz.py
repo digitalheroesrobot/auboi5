@@ -79,3 +79,74 @@ def rviz_config():
               "Views":{"Current":{"Class":"rviz_default_plugins/Orbit","Distance":5.,
                                   "Focal Point":{"X":1.3,"Y":0.,"Z":.65},"Pitch":.6,"Yaw":.8}}},
             "Window Geometry":{"Width":1250,"Height":850}}
+
+
+class ExactReplayTF:
+    """Build the actual ROS TCP from complete, same-stamp TF messages.
+
+    A second TF listener can receive a sample before a TF2 Buffer has ingested
+    it, and lookup_transform(t) may then silently interpolate neighboring
+    frames. This collector never interpolates or consults an expected FK pose.
+    Static edges are taken from real /tf_static messages, dynamic edges only
+    from the selected /tf timestamp.
+    """
+    def __init__(self, model):
+        from scipy.spatial.transform import Rotation
+        self.rotation = Rotation
+        self.edges = {}
+        self.tips = {}
+        for station in STATIONS:
+            self.tips[station] = station_frame(station,model["tip"])
+            self.edges[station_frame(station,model["root"])] = ("world",False)
+            for joint in ET.fromstring(model["urdf"]).findall("joint"):
+                child = station_frame(station,joint.find("child").get("link"))
+                parent = station_frame(station,joint.find("parent").get("link"))
+                self.edges[child] = (parent,joint.get("type")=="revolute")
+        self.static = {}
+        self.reset()
+
+    def reset(self, stamp=None):
+        self.stamp = stamp
+        self.dynamic = {}
+
+    def observe(self, stamp, parent, child, translation, quaternion, *, static):
+        if child not in self.edges or (not static and stamp != self.stamp):
+            return
+        if not static and self.stamp is None:
+            return
+        expected_parent, dynamic = self.edges[child]
+        if parent != expected_parent or static == dynamic:
+            raise RuntimeError(f"Unexpected ROS TF edge {parent} -> {child}")
+        p = np.asarray(translation,float)
+        q = np.asarray(quaternion,float)
+        if (p.shape!=(3,) or q.shape!=(4,) or not np.isfinite(p).all()
+                or not np.isfinite(q).all() or abs(np.linalg.norm(q)-1.)>1e-6):
+            raise RuntimeError(f"Invalid ROS TF transform for {child}")
+        matrix = np.eye(4)
+        matrix[:3,3] = p
+        matrix[:3,:3] = self.rotation.from_quat(q).as_matrix()
+        destination = self.static if static else self.dynamic
+        if child in destination and not np.allclose(destination[child],matrix,atol=1e-9,rtol=0):
+            raise RuntimeError(f"Conflicting ROS TF transforms for {child}")
+        destination[child] = matrix
+
+    def tcp(self, station):
+        """Return world-to-TCP only when the entire actual TF chain is present."""
+        link = self.tips[station]
+        matrix = np.eye(4)
+        while link != "world":
+            parent,dynamic = self.edges[link]
+            source = self.dynamic if dynamic else self.static
+            if link not in source:
+                return None
+            matrix = source[link] @ matrix
+            link = parent
+        return matrix
+
+
+def tcp_residual(expected, actual):
+    from scipy.spatial.transform import Rotation
+    distance = float(np.linalg.norm(expected[:3,3]-actual[:3,3]))
+    angle = float((Rotation.from_matrix(expected[:3,:3]).inv()*
+                   Rotation.from_matrix(actual[:3,:3])).magnitude())
+    return distance,angle

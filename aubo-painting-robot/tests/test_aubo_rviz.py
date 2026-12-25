@@ -12,7 +12,7 @@ from auboi5_painting_moveit.model import prepare_model
 from auboi5_painting_moveit.tcp import attach_tcp, DEFAULT_TCP
 from core.aubo_preview import link_transforms
 from core.aubo_replay import PaintGroup, Track
-from core.aubo_rviz import STATIONS, station_urdf, station_frame, base_matrix, root_matrix, replay_pose, rviz_config, DOMAIN
+from core.aubo_rviz import STATIONS, station_urdf, station_frame, base_matrix, root_matrix, replay_pose, rviz_config, DOMAIN, ExactReplayTF, tcp_residual
 
 
 class RvizTests(unittest.TestCase):
@@ -59,6 +59,65 @@ class RvizTests(unittest.TestCase):
         self.assertFalse(spray)
         np.testing.assert_allclose(replay_pose(track,1.3,np.zeros(6))[0],b[0])
         self.assertTrue(replay_pose(track,1.3,np.zeros(6))[2])
+
+    def exact_messages(self, model, station, joints, base):
+        """Build synthetic ROS edge payloads from the vendor URDF fixture."""
+        local=link_transforms(model,joints)
+        yield True,"world",station_frame(station,model["root"]),root_matrix(model,base)
+        for joint in ET.fromstring(model["urdf"]).findall("joint"):
+            parent=joint.find("parent").get("link")
+            child=joint.find("child").get("link")
+            yield (joint.get("type")=="fixed",station_frame(station,parent),
+                   station_frame(station,child),np.linalg.inv(local[parent])@local[child])
+
+    def inject(self, collector, stamp, message):
+        static,parent,child,mat=message
+        collector.observe(stamp,parent,child,mat[:3,3],
+                          Rotation.from_matrix(mat[:3,:3]).as_quat(),static=static)
+
+    def test_exact_tf_ignores_stale_and_future_frames(self):
+        model=self.model()
+        collector=ExactReplayTF(model)
+        stamp=(123,456)
+        collector.reset(stamp)
+        for i,station in enumerate(STATIONS):
+            base=base_matrix({"position":[i,.2*i,.8],"rpy_deg":[0,0,i*60]})
+            before=self.exact_messages(model,station,np.zeros(6),base)
+            target=np.array([.2,-.3,.1,.4,-.2,.5])
+            messages=list(self.exact_messages(model,station,target,base))
+            for msg in before:self.inject(collector,(123,455),msg)
+            for msg in messages:self.inject(collector,(123,457),msg)
+            self.assertIsNone(collector.tcp(station))
+            for msg in reversed(messages):self.inject(collector,stamp,msg)
+            expected=base@link_transforms(model,target)[model["tip"]]
+            distance,angle=tcp_residual(expected,collector.tcp(station))
+            self.assertLess(distance,1e-10)
+            self.assertLess(angle,1e-10)
+        collector.reset((123,458))
+        self.assertTrue(all(collector.tcp(s) is None for s in STATIONS))
+
+    def test_exact_tf_detects_real_mismatch_and_incomplete_chain(self):
+        model=self.model()
+        collector=ExactReplayTF(model)
+        stamp=(5,10)
+        collector.reset(stamp)
+        base=base_matrix({"position":[1.,2.,.8],"rpy_deg":[0,0,60]})
+        target=np.array([.2,-.3,.1,.4,-.2,.5])
+        messages=list(self.exact_messages(model,"robot2",target,base))
+        idx=next(i for i,m in enumerate(messages) if not m[0])
+        for i,msg in enumerate(messages):
+            if i!=idx:self.inject(collector,stamp,msg)
+        self.assertIsNone(collector.tcp("robot2"))
+        static,parent,child,mat=messages[idx]
+        wrong=mat.copy()
+        wrong[:3,3]+=[.001,0,0]
+        self.inject(collector,stamp,(static,parent,child,wrong))
+        expected=base@link_transforms(model,target)[model["tip"]]
+        distance,angle=tcp_residual(expected,collector.tcp("robot2"))
+        self.assertAlmostEqual(distance,.001)
+        self.assertLess(angle,1e-10)
+        with self.assertRaisesRegex(RuntimeError,"Conflicting"):
+            self.inject(collector,stamp,messages[idx])
 
     def test_rviz_displays_exactly_three_description_topics(self):
         self.assertNotEqual(DOMAIN,85)
