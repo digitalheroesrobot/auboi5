@@ -22,7 +22,7 @@ from core.trajectory_csv_transform import transform_csv_rows
 def handler(filename, name, **namespace):
     # Extract the actual production Python method rather than reproducing it.
     # Only Qt dialog/display calls are stubbed; the exporter and controller run.
-    tree=ast.parse((ROOT/"openarmx-painting-robot"/filename).read_text())
+    tree=ast.parse((ROOT/"aubo-painting-robot"/filename).read_text())
     method=next(n for n in ast.walk(tree) if isinstance(n,ast.FunctionDef) and n.name==name)
     exec(compile(ast.Module(body=[method],type_ignores=[]),filename,"exec"),namespace)
     return namespace[name]

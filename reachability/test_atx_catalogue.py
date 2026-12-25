@@ -8,7 +8,7 @@ import threading
 import unittest
 from unittest.mock import patch
 import numpy as np
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"openarmx-painting-robot"))
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"aubo-painting-robot"))
 from core.atx_catalogue import load_catalogue,context_signature,JOINT_NAMES
 from core.atx_group_availability import group_availability
 

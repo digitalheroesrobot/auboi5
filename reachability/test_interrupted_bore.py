@@ -4,7 +4,7 @@ import sys
 import unittest
 import numpy as np
 
-ROOT=Path(__file__).resolve().parents[1]/"openarmx-painting-robot"
+ROOT=Path(__file__).resolve().parents[1]/"aubo-painting-robot"
 sys.path.insert(0,str(ROOT))
 from core.standard_waypoints import generate
 from core.standard_coverage import optimize_coverage, refine_tcp_spacing

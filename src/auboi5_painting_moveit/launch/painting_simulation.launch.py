@@ -17,7 +17,7 @@ def setup(context):
         return LaunchConfiguration(name).perform(context)
     domain = int(arg("domain_id"))
     if not 0 <= domain <= 101 or domain in (25, 26, 80):
-        raise ValueError("Choose an unused simulation ROS domain, distinct from OpenArmX.")
+        raise ValueError("Choose an unused simulation ROS domain.")
     urdf_path, srdf_path = arg("urdf_path"), arg("srdf_path")
     if bool(urdf_path) != bool(srdf_path):
         raise ValueError("Supply both a verified URDF and its matching SRDF.")

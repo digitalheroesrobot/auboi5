@@ -82,7 +82,7 @@ class SideRecoveryTests(unittest.TestCase):
     def test_arc_retiming_only_for_robot3_explicit_side_rows(self):
         ids=[t.row_index for t in self.targets]
         self.assertFalse(_robot3_side(self.m,self.node,ids))
-        self.m.names=[f"openarmx_robot3_left_joint{i}" for i in range(1,8)]
+        self.m.names=[f"legacy7_robot3_left_joint{i}" for i in range(1,8)]
         self.assertTrue(_robot3_side(self.m,self.node,ids))
         self.node.fixed_x_hole_rows={ids[0]}
         self.assertFalse(_robot3_side(self.m,self.node,ids))
@@ -91,7 +91,7 @@ class SideRecoveryTests(unittest.TestCase):
         self.assertFalse(_robot3_side(self.m,self.node,ids))
 
     def test_robot3_common_axis_uses_paint_only_slot_but_still_checks_live_dynamics(self):
-        self.m.names=[f"openarmx_robot3_left_joint{i}" for i in range(1,8)]
+        self.m.names=[f"legacy7_robot3_left_joint{i}" for i in range(1,8)]
         candidate=(None,None,None,"SURFACE")
         def live(*args,**kwargs):
             self.node._fixed_x_timing_profile=dict(duration_s=3.,min_cruise_mm_s=50.,max_cruise_mm_s=50.)
@@ -109,7 +109,7 @@ class SideRecoveryTests(unittest.TestCase):
         import sys
         from pathlib import Path
         from tempfile import TemporaryDirectory
-        app=Path(__file__).resolve().parents[1]/"openarmx-painting-robot"
+        app=Path(__file__).resolve().parents[1]/"aubo-painting-robot"
         if app.is_dir():
             sys.path.insert(0,str(app))
         from core import trajectory_reachability as bridge
@@ -279,9 +279,9 @@ class ScopedRecoveryTests(unittest.TestCase):
         from Fixed_X_Dynamics import _robot2_exterior_arc
         node=N(alternative_constraints={1:object(),2:object()})
         for robot in ("robot1","robot2","robot3"):
-            model=N(names=[f"openarmx_{robot}_left_joint{i}" for i in range(1,8)])
+            model=N(names=[f"legacy7_{robot}_left_joint{i}" for i in range(1,8)])
             self.assertEqual(_robot2_exterior_arc(model,node,[1,2]),robot=="robot2")
-        model=N(names=[f"openarmx_robot2_left_joint{i}" for i in range(1,8)])
+        model=N(names=[f"legacy7_robot2_left_joint{i}" for i in range(1,8)])
         node.fixed_x_internal_rows={2}
         self.assertFalse(_robot2_exterior_arc(model,node,[1,2]))
 

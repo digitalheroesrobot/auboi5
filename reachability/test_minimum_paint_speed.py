@@ -11,10 +11,10 @@ from AT4_Planner import PlanRejected, prepare, schedule_paint_only, export_csv
 import test_at4_planner as fixtures
 
 ROOT=Path(__file__).resolve().parents[1]
-sys.path.insert(0,str(ROOT/"openarmx-painting-robot"))
-sys.path.insert(0,str(ROOT/"openarmx-control/scripts"))
+sys.path.insert(0,str(ROOT/"aubo-painting-robot"))
+sys.path.insert(0,str(ROOT/"legacy7-control/scripts"))
 from core.atx_route_draft import group_speed, SPEED_FIELD
-from openarmx_at4_replay import load_pair, COLUMNS
+from aubo_at4_replay import load_pair, COLUMNS
 
 
 class MinimumPaintSpeedTests(unittest.TestCase):

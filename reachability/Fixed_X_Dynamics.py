@@ -99,7 +99,7 @@ def get_limits(node):
 
 
 def _robot3_side(model,node,rows):
-    return ((list(getattr(model,"names",[])) in ([f"openarmx_{r}_left_joint{i}" for i in range(1,8)] for r in ("robot2","robot3")) or (aubo_context() is not None and list(model.names)==aubo_context()["joints"]))
+    return ((list(getattr(model,"names",[])) in ([f"legacy7_{r}_left_joint{i}" for i in range(1,8)] for r in ("robot2","robot3")) or (aubo_context() is not None and list(model.names)==aubo_context()["joints"]))
         and bool(rows) and all(i in getattr(node,"fixed_x_side_windows",{}) for i in rows)
         and not any(i in getattr(node,"fixed_x_hole_rows",set()) or
                     i in getattr(node,"fixed_x_internal_rows",set()) for i in rows))
@@ -107,7 +107,7 @@ def _robot3_side(model,node,rows):
 
 def _robot2_exterior_arc(model,node,rows):
     """Only scoped Robot 2 exterior recovery; preserve the requested cruise."""
-    return (list(getattr(model,"names",[]))==[f"openarmx_robot2_left_joint{i}" for i in range(1,8)]
+    return (list(getattr(model,"names",[]))==[f"legacy7_robot2_left_joint{i}" for i in range(1,8)]
         and bool(rows) and all(i in getattr(node,"alternative_constraints",{}) for i in rows)
         and not any(i in getattr(node,"fixed_x_hole_rows",set()) or
                     i in getattr(node,"fixed_x_internal_rows",set()) for i in rows))
@@ -120,7 +120,7 @@ def _exterior_surface_arc(model,node,rows):
     routes keep their own geometry/speed policies.
     """
     joint_names=([f"{prefix}_left_joint{i}" for i in range(1,8)]
-                 for prefix in ("openarmx","openarmx_robot1","openarmx_robot2","openarmx_robot3"))
+                 for prefix in ("legacy7","legacy7_robot1","legacy7_robot2","legacy7_robot3"))
     return ((list(getattr(model,"names",[])) in joint_names or (aubo_context() is not None and list(model.names)==aubo_context()["joints"]))
         and bool(rows) and all(i in getattr(node,"alternative_constraints",{}) for i in rows)
         and not any(i in getattr(node,"fixed_x_hole_rows",set()) or
@@ -524,7 +524,7 @@ def recover_side_surface(node,start,targets,reference,seeds,limits,speed):
     # acceleration/deceleration ramps, which are NOT scheduled on the
     # conveyor. Apply the same contract to Robot 3 side recovery as to the
     # normal AT2 fast path; never skip its full stationary dynamic checks.
-    robot3=(list(getattr(model,"names",[])) in ([f"openarmx_{r}_left_joint{i}" for i in range(1,8)] for r in ("robot2","robot3")) or (aubo_context() is not None and list(model.names)==aubo_context()["joints"]))
+    robot3=(list(getattr(model,"names",[])) in ([f"legacy7_{r}_left_joint{i}" for i in range(1,8)] for r in ("robot2","robot3")) or (aubo_context() is not None and list(model.names)==aubo_context()["joints"]))
     log=lambda msg:node.get_logger().info(f"[FIXED X SIDE] {msg}")
     for q,poses,distance in common_axis_candidates(model,targets,reference,seeds,constraints,
             node.args.fixed_x_max_tilt_deg,node.args.orientation_limit_deg,

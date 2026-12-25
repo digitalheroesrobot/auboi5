@@ -58,7 +58,7 @@ def save_failure(node, targets, section, limits, seeds, alternate_seed,
         payload["exterior_adaptive_windows"]={str(t.row_index):list(exterior[t.row_index])
             for t in targets if t.row_index in exterior}
     data=json.dumps(payload,allow_nan=False,separators=(",",":"))
-    directory=Path(directory or Path.home()/".cache/openarmx/at2_failures")
+    directory=Path(directory or Path.home()/".cache/auboi5/at2_failures")
     directory.mkdir(mode=0o700,parents=True,exist_ok=True)
     fd,path=tempfile.mkstemp(prefix="at2_failure_"+time.strftime("%Y%m%dT%H%M%S")+"_",
                              suffix=".tmp",dir=directory)

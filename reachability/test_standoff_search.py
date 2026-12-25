@@ -65,7 +65,7 @@ class StandoffTests(unittest.TestCase):
         self.assertEqual(probe_indices(1),[0])
 
     def test_bridge_prevents_cumulative_shrinking_and_converts_units(self):
-        path=Path(__file__).resolve().parents[1]/"openarmx-painting-robot/core/trajectory_reachability.py"
+        path=Path(__file__).resolve().parents[1]/"aubo-painting-robot/core/trajectory_reachability.py"
         spec=importlib.util.spec_from_file_location("bridge",path)
         module=importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
         cap=module._max_standoff_advance_m

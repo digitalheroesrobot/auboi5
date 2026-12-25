@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 import numpy as np
 from scipy.spatial import cKDTree
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"openarmx-painting-robot"))
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"aubo-painting-robot"))
 from core.standard_waypoints import generate
 from core.trajectory_x_pose import generate_sparse_controls
 from core.atx_adaptive_speed import prepare_geometry

@@ -94,7 +94,7 @@ class PerformanceTests(unittest.TestCase):
 
     def test_terminal_ui_changes_stop_to_close_and_activates_dialog(self):
         root=Path(__file__).resolve().parent
-        path=root.parent/"openarmx-painting-robot/app/main_window.py"
+        path=root.parent/"aubo-painting-robot/app/main_window.py"
         if not path.exists():path=root/"main_window.py"
         tree=ast.parse(path.read_text())
         method=next(n for n in ast.walk(tree) if isinstance(n,ast.FunctionDef) and n.name=="_set_at5_terminal_status")

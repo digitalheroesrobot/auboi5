@@ -14,7 +14,7 @@ from Waypoint_Alternatives import SurfaceConstraint
 class Model:
     lower=np.full(7,-2.)
     upper=np.full(7,2.)
-    names=[f"openarmx_left_joint{i}" for i in range(1,8)]
+    names=[f"legacy7_left_joint{i}" for i in range(1,8)]
     def fk(self,q):
         jp=np.zeros((3,7));jp[:,:3]=np.eye(3)
         return q[:3].copy(),np.eye(3),jp,np.zeros((3,7))
@@ -164,7 +164,7 @@ class SurfaceDynamicsTests(unittest.TestCase):
         targets,_,constraints,_=source(6);rows=list(constraints)
         node=NS(alternative_constraints=constraints,fixed_x_curvature_rows=set(rows),
                 fixed_x_exterior_windows={r:(5.,.35) for r in rows})
-        for prefix in ("openarmx","openarmx_robot2","openarmx_robot3"):
+        for prefix in ("legacy7","legacy7_robot2","legacy7_robot3"):
             model=Model();model.names=[f"{prefix}_left_joint{i}" for i in range(1,8)]
             self.assertEqual(_exterior_adaptive_window(model,node,rows,.0936),(5.,.35))
             self.assertIsNone(_exterior_adaptive_window(model,node,rows[:-1],.0936))
@@ -252,7 +252,7 @@ class SurfaceDynamicsTests(unittest.TestCase):
         targets,_,constraints,_=source(6); rows=list(constraints)
         node=NS(alternative_constraints=constraints,fixed_x_curvature_rows=set(rows))
         m=Model()
-        for prefix in ("openarmx","openarmx_robot2","openarmx_robot3"):
+        for prefix in ("legacy7","legacy7_robot2","legacy7_robot3"):
             m.names=[f"{prefix}_left_joint{i}" for i in range(1,8)]
             self.assertTrue(_curvature_surface_enabled(m,node,rows))
             node.fixed_x_hole_rows={rows[0]}
@@ -283,7 +283,7 @@ class SurfaceDynamicsTests(unittest.TestCase):
 
     def test_exterior_exact_arc_all_real_robot_joint_names(self):
         node=NS(alternative_constraints={1:object(),2:object()})
-        for prefix in ['openarmx','openarmx_robot2','openarmx_robot3']:
+        for prefix in ['legacy7','legacy7_robot2','legacy7_robot3']:
             model=NS(names=[f"{prefix}_left_joint{i}" for i in range(1,8)])
             self.assertTrue(_exterior_surface_arc(model,node,[1,2]))
             self.assertFalse(_exterior_surface_arc(model,node,[1,3]))

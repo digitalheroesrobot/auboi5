@@ -5,7 +5,7 @@ from pathlib import Path
 import unittest
 import ast
 
-ROOT=Path(__file__).resolve().parents[1]/"openarmx-painting-robot"
+ROOT=Path(__file__).resolve().parents[1]/"aubo-painting-robot"
 sys.path.insert(0,str(ROOT))
 
 

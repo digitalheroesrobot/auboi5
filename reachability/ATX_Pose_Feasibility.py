@@ -14,7 +14,7 @@ from Axial_IK import AxialIK
 from Compute_Backend import get_backend, axial_gpu_seed_batch
 from World_X_Search import hand_reach_bound
 
-JOINTS = [f"openarmx_left_joint{i}" for i in range(1, 8)]
+JOINTS = [f"legacy7_left_joint{i}" for i in range(1, 8)]
 _MODEL = None
 
 
@@ -438,15 +438,15 @@ def main():
     hole_ik_only=request.get("hole_ik_only",False)
     if type(hole_ik_only) is not bool:raise ValueError("Invalid Hole ATX mode")
     if hole_ik_only:validate_hole_ik_only(request["poses"])
-    engine=os.environ.get("OPENARMX_ATX_ENGINE","v2").lower()
-    if engine not in ("v1","v2"):raise ValueError("OPENARMX_ATX_ENGINE must be v1 or v2")
+    engine=os.environ.get("AUBO_ATX_ENGINE","v2").lower()
+    if engine not in ("v1","v2"):raise ValueError("AUBO_ATX_ENGINE must be v1 or v2")
     name=request.get("robot_name","robot1")
     if name not in ("robot1","robot2","robot3"): raise ValueError("Unsupported ATX robot")
-    if name=="robot1" and os.environ.get("OPENARMX_ANALYSIS_ROBOT") not in (None,"","robot1"):
+    if name=="robot1" and os.environ.get("LEGACY7_ANALYSIS_ROBOT") not in (None,"","robot1"):
         raise RuntimeError("Robot 1 ATX cannot use another robot runtime")
-    base,tip,joints,ns="openarmx_body_link0","openarmx_left_hand_tcp",JOINTS,""
+    base,tip,joints,ns="legacy7_body_link0","legacy7_left_hand_tcp",JOINTS,""
     if name in ("robot2","robot3"):
-        if os.environ.get("OPENARMX_ANALYSIS_ROBOT")!=name or os.environ.get("ROS_LOCALHOST_ONLY")!="1":
+        if os.environ.get("LEGACY7_ANALYSIS_ROBOT")!=name or os.environ.get("ROS_LOCALHOST_ONLY")!="1":
             raise RuntimeError("ATX request does not match isolated robot")
         if name=="robot2":
             from Robot2_Analysis import BASE,TIP,JOINTS as scoped_joints,NAMESPACE

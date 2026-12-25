@@ -13,9 +13,9 @@ from test_validated_painting import control
 
 
 LAUNCH = Path(__file__).resolve().parents[1] / (
-    "openarmx_ros2/openarmx_bimanual_moveit_config/launch/demo_sim.launch.py"
+    "legacy7_ros2/legacy7_bimanual_moveit_config/launch/demo_sim.launch.py"
 )
-JOINT = "openarmx_left_joint4"
+JOINT = "legacy7_left_joint4"
 
 
 class Joint4SimulationExperimentTests(unittest.TestCase):
@@ -26,15 +26,15 @@ class Joint4SimulationExperimentTests(unittest.TestCase):
         exec(compile(ast.Module(body=[node], type_ignores=[]), str(LAUNCH), "exec"), scope)
         self.change = scope["joint4_simulation_experiment"]
         self.xml = """<robot name="fixture">
-          <joint name="openarmx_left_joint3" type="revolute">
+          <joint name="legacy7_left_joint3" type="revolute">
             <limit lower="-1.57" upper="1.57" velocity="5.4" effort="30"/>
           </joint>
-          <joint name="openarmx_left_joint4" type="revolute">
+          <joint name="legacy7_left_joint4" type="revolute">
             <limit lower="0" upper="1.8" velocity="5.4" effort="30"/>
           </joint>
           <ros2_control name="fake" type="system">
             <hardware><plugin>fake_components/GenericSystem</plugin></hardware>
-            <joint name="openarmx_left_joint4">
+            <joint name="legacy7_left_joint4">
               <command_interface name="position"><param name="min">0</param>
                 <param name="max">1.8</param></command_interface>
             </joint>
@@ -43,7 +43,7 @@ class Joint4SimulationExperimentTests(unittest.TestCase):
         self.params = {"robot_description_planning": {"joint_limits": {
             JOINT: {"has_position_limits": True, "max_velocity": 5.445426,
                     "has_acceleration_limits": True, "max_acceleration": 10.0},
-            "openarmx_left_joint3": {"max_velocity": 5.445426}}},
+            "legacy7_left_joint3": {"max_velocity": 5.445426}}},
             "robot_description_semantic": "unchanged collision rules"}
 
     def test_only_joint4_lower_bound_changes(self):
@@ -52,8 +52,8 @@ class Joint4SimulationExperimentTests(unittest.TestCase):
         tree = ET.fromstring(xml)
         limits = tree.find(f"./joint[@name='{JOINT}']/limit").attrib
         self.assertEqual(limits, {"lower": "-0.02", "upper": "1.8", "velocity": "5.4", "effort": "30"})
-        self.assertEqual(tree.find("./joint[@name='openarmx_left_joint3']/limit").attrib,
-                         ET.fromstring(self.xml).find("./joint[@name='openarmx_left_joint3']/limit").attrib)
+        self.assertEqual(tree.find("./joint[@name='legacy7_left_joint3']/limit").attrib,
+                         ET.fromstring(self.xml).find("./joint[@name='legacy7_left_joint3']/limit").attrib)
         self.assertEqual(tree.findtext(f"./ros2_control/joint[@name='{JOINT}']/command_interface/param[@name='min']"), "-0.02")
         expected = copy.deepcopy(original)
         expected["robot_description_planning"]["joint_limits"][JOINT]["min_position"] = -0.02
@@ -63,7 +63,7 @@ class Joint4SimulationExperimentTests(unittest.TestCase):
     def test_refuses_real_unknown_or_missing_hardware(self):
         for xml, fake in (
             (self.xml, "false"),
-            (self.xml.replace("fake_components/GenericSystem", "openarmx_hardware/OpenArmX_v10HW"), "true"),
+            (self.xml.replace("fake_components/GenericSystem", "legacy7_hardware/legacy7_v10HW"), "true"),
             (self.xml.replace("fake_components/GenericSystem", "unknown/plugin"), "true"),
             ("<robot/>", "true"),
         ):

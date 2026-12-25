@@ -12,7 +12,7 @@ from test_atx_catalogue import CatalogueTests
 from core.atx_group_availability import catalogue_filename
 
 def model():
-    return '<robot name="openarmx_robot3">'+''.join(f'<link name="{n}"/>' for n in (BASE,TIP)) + ''.join(f'<joint name="{n}"/>' for n in JOINTS)+'</robot>'
+    return '<robot name="legacy7_robot3">'+''.join(f'<link name="{n}"/>' for n in (BASE,TIP)) + ''.join(f'<joint name="{n}"/>' for n in JOINTS)+'</robot>'
 
 class Robot3Tests(unittest.TestCase):
     def test_models_are_distinct_and_no_hardware(self):
@@ -65,8 +65,8 @@ class StationaryPythonTests(unittest.TestCase):
         calls=[];logs=[]
         def runner(command,**kwargs):
             calls.append(kwargs["env"])
-            return SimpleNamespace(returncode=0,stdout="OPENARMX_ABI_OK 1.26.4 /system/numpy 1.11.4 /system/scipy\nOPENARMX_COMPUTE cpu CPU CPU explicitly selected")
-        with patch.dict(os.environ,{"PYTHONPATH":"/incompatible/editor","VIRTUAL_ENV":"/editor","OPENARMX_COMPUTE_BACKEND":"cpu"}):
+            return SimpleNamespace(returncode=0,stdout="AUBO_ABI_OK 1.26.4 /system/numpy 1.11.4 /system/scipy\nAUBO_COMPUTE cpu CPU CPU explicitly selected")
+        with patch.dict(os.environ,{"PYTHONPATH":"/incompatible/editor","VIRTUAL_ENV":"/editor","AUBO_COMPUTE_BACKEND":"cpu"}):
             python,env=stationary_environment(runtime,Path("/example/reachability"),logs.append,runner=runner)
             self.assertEqual(os.environ["PYTHONPATH"],"/incompatible/editor")
         self.assertEqual(python,"/usr/bin/python3")
@@ -84,11 +84,11 @@ class StationaryPythonTests(unittest.TestCase):
             env=kwargs["env"];calls.append(env)
             self.assertIn("from scipy.optimize import least_squares",command[-1])
             self.assertIn("ComputeBackend(configured_mode()",command[-1])
-            abi="OPENARMX_ABI_OK 1.26.4 /numpy 1.11.4 /scipy\n"
-            gpu="OPENARMX_COMPUTE auto GPU CUDA self-test passed"
-            cpu="OPENARMX_COMPUTE auto CPU ModuleNotFoundError: No module named 'cupy'"
+            abi="AUBO_ABI_OK 1.26.4 /numpy 1.11.4 /scipy\n"
+            gpu="AUBO_COMPUTE auto GPU CUDA self-test passed"
+            cpu="AUBO_COMPUTE auto CPU ModuleNotFoundError: No module named 'cupy'"
             return SimpleNamespace(returncode=0,stdout=abi+(cpu if env.get("PYTHONNOUSERSITE") else gpu))
-        with patch.dict(os.environ,{"PYTHONPATH":"/editor","PYTHONNOUSERSITE":"1","OPENARMX_COMPUTE_BACKEND":"auto"}):
+        with patch.dict(os.environ,{"PYTHONPATH":"/editor","PYTHONNOUSERSITE":"1","AUBO_COMPUTE_BACKEND":"auto"}):
             _,env=stationary_environment(SimpleNamespace(sourced_command=lambda c:c),Path("/example/reachability"),logs.append,runner=runner)
             self.assertEqual(os.environ["PYTHONNOUSERSITE"],"1")
         self.assertEqual(len(calls),1)
@@ -114,7 +114,7 @@ class StationaryPythonTests(unittest.TestCase):
                     self.assertNotIn("PYTHONHOME",e)
                     self.assertNotIn("PYTHONPATH",e)
                     self.assertNotIn("PYTHONNOUSERSITE",e)
-                    return SimpleNamespace(returncode=0,stdout="OPENARMX_ABI_OK numpy /user/numpy scipy /user/scipy\nOPENARMX_COMPUTE auto GPU CUDA self-test passed")
+                    return SimpleNamespace(returncode=0,stdout="AUBO_ABI_OK numpy /user/numpy scipy /user/scipy\nAUBO_COMPUTE auto GPU CUDA self-test passed")
                 with patch.dict(os.environ,{"PYTHONNOUSERSITE":"1","PYTHONHOME":"/gui","PYTHONPATH":"/editor","ROS_DOMAIN_ID":"25","ROS_LOCALHOST_ONLY":"0"},clear=True):
                     python,env=stationary_environment(runtime,Path("/example/reachability"),logs.append,runner=runner,stage=stage,robot_name=robot)
                     self.assertEqual(os.environ["PYTHONNOUSERSITE"],"1")
@@ -133,7 +133,7 @@ class StationaryPythonTests(unittest.TestCase):
         def runner(command,**kwargs):
             if not kwargs["env"].get("PYTHONNOUSERSITE"):
                 return SimpleNamespace(returncode=1,stdout="ValueError: numpy.dtype size changed")
-            return SimpleNamespace(returncode=0,stdout="OPENARMX_ABI_OK numpy /system/numpy scipy /system/scipy\nOPENARMX_COMPUTE auto GPU CUDA self-test passed")
+            return SimpleNamespace(returncode=0,stdout="AUBO_ABI_OK numpy /system/numpy scipy /system/scipy\nAUBO_COMPUTE auto GPU CUDA self-test passed")
         with patch.dict(os.environ,{},clear=True):
             _,env=stationary_environment(SimpleNamespace(sourced_command=lambda c:c),Path("/example/reachability"),logs.append,runner=runner)
         self.assertEqual(env["PYTHONNOUSERSITE"],"1")
@@ -147,13 +147,13 @@ class StationaryPythonTests(unittest.TestCase):
         import os
         def runner(command,**kwargs):
             if kwargs["env"].get("PYTHONNOUSERSITE")=="1":
-                return SimpleNamespace(returncode=0,stdout="OPENARMX_ABI_OK 1.24 /numpy 1.10 /scipy\nOPENARMX_COMPUTE auto CPU Missing CuPy")
+                return SimpleNamespace(returncode=0,stdout="AUBO_ABI_OK 1.24 /numpy 1.10 /scipy\nAUBO_COMPUTE auto CPU Missing CuPy")
             return SimpleNamespace(returncode=1,stdout="ValueError: numpy.dtype size changed")
         logs=[]
         with patch.dict(os.environ,{},clear=True):
             _,env=stationary_environment(SimpleNamespace(sourced_command=lambda c:c),Path("/example/reachability"),logs.append,runner=runner)
         self.assertEqual(env["PYTHONNOUSERSITE"],"1")
-        self.assertEqual(env["OPENARMX_COMPUTE_BACKEND"],"cpu")
+        self.assertEqual(env["AUBO_COMPUTE_BACKEND"],"cpu")
         self.assertIn("CPU fallback",logs[-1])
 
     def test_cuda_crash_or_timeout_after_abi_uses_cpu_only(self):
@@ -165,12 +165,12 @@ class StationaryPythonTests(unittest.TestCase):
             def runner(command,**kwargs):
                 if not kwargs["env"].get("PYTHONNOUSERSITE"):
                     return SimpleNamespace(returncode=1,stdout="ValueError: numpy.dtype size changed")
-                abi="OPENARMX_ABI_OK 1.24 /numpy 1.10 /scipy\n"
+                abi="AUBO_ABI_OK 1.24 /numpy 1.10 /scipy\n"
                 if timeout: raise subprocess.TimeoutExpired(command,25,output=abi.encode())
                 return SimpleNamespace(returncode=-11,stdout=abi)
             with patch.dict(os.environ,{},clear=True):
                 _,env=stationary_environment(SimpleNamespace(sourced_command=lambda c:c),Path("/example/reachability"),lambda _:None,runner=runner)
-            self.assertEqual(env["OPENARMX_COMPUTE_BACKEND"],"cpu")
+            self.assertEqual(env["AUBO_COMPUTE_BACKEND"],"cpu")
             self.assertEqual(env["PYTHONNOUSERSITE"],"1")
 
     def test_incompatible_environment_fails_before_launch_with_traceback(self):

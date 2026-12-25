@@ -10,8 +10,8 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 HERE=Path(__file__).resolve().parent
-WINDOW=HERE/'main_window.py' if (HERE/'main_window.py').exists() else HERE.parent/'openarmx-painting-robot/app/main_window.py'
-MAIN=HERE/'runtime_app_main.py' if (HERE/'runtime_app_main.py').exists() else HERE.parent/'openarmx-painting-robot/app/main.py'
+WINDOW=HERE/'main_window.py' if (HERE/'main_window.py').exists() else HERE.parent/'aubo-painting-robot/app/main_window.py'
+MAIN=HERE/'runtime_app_main.py' if (HERE/'runtime_app_main.py').exists() else HERE.parent/'aubo-painting-robot/app/main.py'
 
 
 def method(path,cls,name,ns=None):

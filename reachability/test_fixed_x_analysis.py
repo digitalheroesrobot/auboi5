@@ -145,7 +145,7 @@ class BackendTests(TestCase):
         self.assertFalse(run_fixed_x(node,[[Target(1,.2),Target(2,.2)]],Stopped))
         self.assertEqual(node.report_rows,[])
 
-path=Path(__file__).resolve().parents[1]/"openarmx-painting-robot/core/fixed_x_route.py"
+path=Path(__file__).resolve().parents[1]/"aubo-painting-robot/core/fixed_x_route.py"
 spec=importlib.util.spec_from_file_location("fixed_x_route",path)
 editor=importlib.util.module_from_spec(spec)
 spec.loader.exec_module(editor)
@@ -221,7 +221,7 @@ class EditorTests(TestCase):
 
 class BridgeTests(TestCase):
     def test_nearest_validated_sample_uses_corrected_pose_and_group(self):
-        path=Path(__file__).resolve().parents[1]/"openarmx-painting-robot/core/trajectory_reachability.py"
+        path=Path(__file__).resolve().parents[1]/"aubo-painting-robot/core/trajectory_reachability.py"
         spec=importlib.util.spec_from_file_location("fixed_bridge_nearest",path)
         bridge=importlib.util.module_from_spec(spec)
         spec.loader.exec_module(bridge)
@@ -240,7 +240,7 @@ class BridgeTests(TestCase):
         import csv
         import tempfile
         from World_X_Search import context_from_rows
-        path=Path(__file__).resolve().parents[1]/"openarmx-painting-robot/core/trajectory_reachability.py"
+        path=Path(__file__).resolve().parents[1]/"aubo-painting-robot/core/trajectory_reachability.py"
         spec=importlib.util.spec_from_file_location("fixed_bridge",path)
         bridge=importlib.util.module_from_spec(spec)
         spec.loader.exec_module(bridge)
@@ -271,7 +271,7 @@ class BridgeTests(TestCase):
 class HoleMethodRegressionTests(TestCase):
     @staticmethod
     def bridge():
-        path=Path(__file__).resolve().parents[1]/"openarmx-painting-robot/core/trajectory_reachability.py"
+        path=Path(__file__).resolve().parents[1]/"aubo-painting-robot/core/trajectory_reachability.py"
         spec=importlib.util.spec_from_file_location("hole_bridge",path)
         module=importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)

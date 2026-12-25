@@ -20,7 +20,7 @@ from core.trajectory_5 import AT5_COLUMNS, load_at5_groups, build_at5_payload, s
 
 class Model:
     lower=np.full(7,-3.);upper=np.full(7,3.)
-    names=[f"openarmx_left_joint{i}" for i in range(1,8)]
+    names=[f"legacy7_left_joint{i}" for i in range(1,8)]
     def fk(self,q):
         return np.asarray(q[:3]),np.eye(3),np.eye(3,7),np.zeros((3,7))
 
@@ -106,7 +106,7 @@ class AT5Tests(unittest.TestCase):
         phases=build_schedule(groups,self.s,self.m,self.limits,lambda *_:True)
         for robot in ("robot1","robot2","robot3"):
             with self.subTest(robot=robot):
-                self.m.names=[f"openarmx_{robot}_left_joint{i}" if robot!="robot1" else f"openarmx_left_joint{i}" for i in range(1,8)]
+                self.m.names=[f"legacy7_{robot}_left_joint{i}" if robot!="robot1" else f"legacy7_left_joint{i}" for i in range(1,8)]
                 result=export_schedule(phases,self.m,self.s,robot)
                 payload=build_at5_payload(result,robot,groups)
                 self.assertEqual(float(result[1]["velocity"]),0.)
@@ -413,7 +413,7 @@ class AT5Tests(unittest.TestCase):
                         w=csv.writer(f);w.writerow(AT4_WAYPOINT_COLUMNS)
                         for t,x,p in zip(g["time_s"],g["world_x_m"],g["poses"]):
                             w.writerow([t,x,*p,g["group_id"]])
-                    names=self.m.names if robot=="robot1" else [f"openarmx_{robot}_left_joint{i}" for i in range(1,8)]
+                    names=self.m.names if robot=="robot1" else [f"legacy7_{robot}_left_joint{i}" for i in range(1,8)]
                     meta=dict(g,validation_scope="PAINT_ONLY_SIMULATION",execution_preflight_required=True,
                               executable=False,robot_name=robot,joint_names=names)
                     Path(str(path)+".joints.json").write_text(json.dumps([meta]))

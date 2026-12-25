@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import numpy as np
 ROOT=Path(__file__).resolve().parents[1]
-sys.path.insert(0,str(ROOT/"openarmx-painting-robot"))
+sys.path.insert(0,str(ROOT/"aubo-painting-robot"))
 from core.at3_parallel import scan_workers, same_context, isolated_command, isolated_env
 from core.at3_worker import verify_isolation
 

@@ -7,9 +7,9 @@ import numpy as np
 
 def main(robot_name="robot3"):
     if robot_name not in ("robot2","robot3"): raise ValueError("Unsupported scoped robot")
-    if os.environ.get("OPENARMX_ANALYSIS_ROBOT")!=robot_name or os.environ.get("ROS_LOCALHOST_ONLY")!="1":
+    if os.environ.get("LEGACY7_ANALYSIS_ROBOT")!=robot_name or os.environ.get("ROS_LOCALHOST_ONLY")!="1":
         raise RuntimeError(f"{robot_name} stationary worker requires isolated MoveIt")
-    sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"openarmx-painting-robot"))
+    sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"aubo-painting-robot"))
     from core.trajectory_x_search import search
     from core.robot3_stationary import json_default
     root=Path(sys.argv[1])

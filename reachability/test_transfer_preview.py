@@ -7,7 +7,7 @@ import unittest
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-path=Path(__file__).resolve().parents[1]/"openarmx-painting-robot/core/transfer_preview.py"
+path=Path(__file__).resolve().parents[1]/"aubo-painting-robot/core/transfer_preview.py"
 spec=importlib.util.spec_from_file_location("transfer_preview_test",path)
 transfer=importlib.util.module_from_spec(spec)
 sys.modules[spec.name]=transfer

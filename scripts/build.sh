@@ -1,17 +1,7 @@
 #!/usr/bin/env bash
 set -eo pipefail
-
-cd ~/openarmx_ws
-
+cd "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 source /opt/ros/humble/setup.bash
-
-rm -rf build install log
-
-colcon build \
-  --symlink-install \
-  --parallel-workers 4 \
-  --event-handlers console_direct+
-
-source install/setup.bash
-
-echo "OpenArmX workspace build completed successfully."
+python3 src/aubo_ros2_driver/scripts/prepare_description.py
+colcon build --base-paths src/aubo_ros2_driver/aubo_description src/auboi5_painting_moveit --cmake-args -DBUILD_TESTING=OFF
+echo "AUBO painting simulation build completed."

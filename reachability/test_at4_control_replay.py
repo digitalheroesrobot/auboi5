@@ -7,8 +7,8 @@ import sys
 import tempfile
 import unittest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"openarmx-control"/"scripts"))
-from openarmx_at4_replay import COLUMNS, RVIZ_TOPIC, REPLAY_MARKER_NS, REPLAY_MARKER_IDS, load_pair, replay
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"legacy7-control"/"scripts"))
+from aubo_at4_replay import COLUMNS, RVIZ_TOPIC, REPLAY_MARKER_NS, REPLAY_MARKER_IDS, load_pair, replay
 
 
 class ReplayTests(unittest.TestCase):
@@ -99,7 +99,7 @@ class ReplayTests(unittest.TestCase):
         self.assertEqual(RVIZ_TOPIC, "/paint_visualization")
         self.assertEqual(REPLAY_MARKER_NS, "at4_replay")
         self.assertEqual(len(set(REPLAY_MARKER_IDS)), 2)
-        source = Path(__file__).resolve().parents[1]/"openarmx-control/scripts/openarmx_at4_replay.py"
+        source = Path(__file__).resolve().parents[1]/"legacy7-control/scripts/aubo_at4_replay.py"
         tree = ast.parse(source.read_text())
         self.assertFalse(any(isinstance(n,ast.Attribute) and n.attr == "DELETEALL" for n in ast.walk(tree)))
         self.assertTrue(any(isinstance(n,ast.Call) and isinstance(n.func,ast.Attribute)

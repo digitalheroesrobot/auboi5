@@ -6,7 +6,7 @@ import unittest
 
 def load_config_helper():
     path = (Path(__file__).resolve().parents[1] /
-            "openarmx_ros2/openarmx_bimanual_moveit_config/launch/robot3_reachability.launch.py")
+            "legacy7_ros2/legacy7_bimanual_moveit_config/launch/robot3_reachability.launch.py")
     if not path.is_file():
         path = Path(__file__).with_name("robot3_reachability.launch.py")
     tree = ast.parse(path.read_text())

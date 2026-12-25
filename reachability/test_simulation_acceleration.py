@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import unittest
 
 ROOT=Path(__file__).resolve().parents[1]
-PACKAGE=ROOT/"openarmx_ros2"/"openarmx_bimanual_moveit_config"
+PACKAGE=ROOT/"legacy7_ros2"/"legacy7_bimanual_moveit_config"
 
 
 class SimulationAccelerationTests(unittest.TestCase):
@@ -24,7 +24,7 @@ class SimulationAccelerationTests(unittest.TestCase):
 
     def params(self):
         return {"robot_description_planning":{"joint_limits":{
-            f"openarmx_left_joint{i}":{"has_acceleration_limits":False,"max_acceleration":0.,
+            f"legacy7_left_joint{i}":{"has_acceleration_limits":False,"max_acceleration":0.,
                                       "max_velocity":3.} for i in range(1,8)}}}
 
     def context(self, value="20", fake="true"):
@@ -34,13 +34,13 @@ class SimulationAccelerationTests(unittest.TestCase):
 
     def test_simulated_20_and_stricter_limit_no_shared_mutation(self):
         source=self.params()
-        source["robot_description_planning"]["joint_limits"]["openarmx_left_joint2"].update(
+        source["robot_description_planning"]["joint_limits"]["legacy7_left_joint2"].update(
             has_acceleration_limits=True,max_acceleration=7.)
         before=copy.deepcopy(source)
         nodes=self.simulation_nodes()(self.context(),source,"fake.rviz")
         limits=nodes[0].parameters[0]["robot_description_planning"]["joint_limits"]
-        self.assertEqual(limits["openarmx_left_joint1"]["max_acceleration"],20.)
-        self.assertEqual(limits["openarmx_left_joint2"]["max_acceleration"],7.)
+        self.assertEqual(limits["legacy7_left_joint1"]["max_acceleration"],20.)
+        self.assertEqual(limits["legacy7_left_joint2"]["max_acceleration"],7.)
         self.assertEqual(source,before)
 
     def test_no_real_hardware_or_invalid_override(self):
@@ -56,9 +56,9 @@ class SimulationAccelerationTests(unittest.TestCase):
         block=source[start:end]
         for r1,r2,ok in [("20","10",True),("21","10",False),("20","11",False),("0","1",False)]:
             with self.subTest(r1=r1,r2=r2):
-                env={**os.environ,"OPENARMX_SIMULATION_ACCELERATION_LIMIT":r1,
-                     "OPENARMX_JOINT_ACCELERATION_LIMIT":"1","OPENARMX_ROBOT2_JOINT_ACCELERATION_LIMIT":r2,
-                     "OPENARMX_ROBOT3_JOINT_ACCELERATION_LIMIT":"1"}
+                env={**os.environ,"AUBO_SIMULATION_ACCELERATION_LIMIT":r1,
+                     "AUBO_JOINT_ACCELERATION_LIMIT":"1","AUBO_ROBOT2_JOINT_ACCELERATION_LIMIT":r2,
+                     "AUBO_ROBOT3_JOINT_ACCELERATION_LIMIT":"1"}
                 result=subprocess.run(["bash","-c",block+"\nprintf '%s' \"$JOINT_ACCELERATION_LIMIT\""],
                                       env=env,capture_output=True,text=True)
                 self.assertEqual(result.returncode==0,ok)
@@ -71,7 +71,7 @@ class SimulationAccelerationTests(unittest.TestCase):
         assign=next(n for n in ast.walk(tree) if isinstance(n,ast.Assign)
                     and any(isinstance(t,ast.Name) and t.id=="simulation_override" for t in n.targets))
         for mode,expected in [("simulation","20"),("real",None)]:
-            ns={"mode":mode,"os":SimpleNamespace(environ={"OPENARMX_SIMULATION_ACCELERATION_LIMIT":"20"})}
+            ns={"mode":mode,"os":SimpleNamespace(environ={"AUBO_SIMULATION_ACCELERATION_LIMIT":"20"})}
             exec(compile(ast.Module(body=[assign],type_ignores=[]),str(path),"exec"),ns)
             self.assertEqual(ns["simulation_override"],expected)
 

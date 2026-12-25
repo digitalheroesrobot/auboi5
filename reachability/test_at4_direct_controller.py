@@ -8,12 +8,12 @@ import unittest
 import numpy as np
 
 ROOT=Path(__file__).resolve().parents[1]
-sys.path.insert(0,str(ROOT/"openarmx-control/scripts"))
-from openarmx_at4_execute import (prepare,paint_plan,PlanRejected,CollisionRejected,
+sys.path.insert(0,str(ROOT/"legacy7-control/scripts"))
+from aubo_at4_execute import (prepare,paint_plan,PlanRejected,CollisionRejected,
     direct_graph,verify_sibling_hardware,ACTION_TYPE,MANAGER_SERVICE_PREFIX,
     wait_for_direct_graph,GraphNotReady,cell_product_transform,matrix_from_pose,verify_product_in_frame,
     boundary_ramp,make_plan,bounds,leading_plan,stopping_plan)
-from openarmx_at4_replay import Sample
+from aubo_at4_replay import Sample
 
 
 class LinearModel:
@@ -132,13 +132,13 @@ class DirectControllerTests(unittest.TestCase):
             prepare(source,self.initial,self.model,self.limits,.03,lambda x,q:True,log=lambda _:None)
 
     def test_direct_action_and_ui_dispatch(self):
-        tree=ast.parse((ROOT/"openarmx-control/scripts/openarmx_at4_execute.py").read_text())
+        tree=ast.parse((ROOT/"legacy7-control/scripts/aubo_at4_execute.py").read_text())
         run=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=="run")
         self.assertTrue(any(isinstance(n,ast.Attribute) and n.attr=="send_goal_async" for n in ast.walk(run)))
         self.assertFalse(any(isinstance(n,ast.Attribute) and n.attr in ("solve","compute_ik") for n in ast.walk(run)))
         ui=ast.parse((ROOT/"controlstation/control_station/pages/painting_work.py").read_text())
         dispatch=next(n for n in ast.walk(ui) if isinstance(n,ast.FunctionDef) and n.name=="_run_at4_replay")
-        self.assertIn("openarmx_at4_execute.py",ast.unparse(dispatch))
+        self.assertIn("aubo_at4_execute.py",ast.unparse(dispatch))
         self.assertIn("--execute-fake-hardware",ast.unparse(dispatch))
 
 
@@ -230,7 +230,7 @@ class SimulationGraphTests(unittest.TestCase):
             direct_graph(*graph)
 
     def test_sibling_fake_hardware_and_claims(self):
-        interfaces=[f"openarmx_robot2_left_joint{i}/position" for i in range(1,8)]
+        interfaces=[f"legacy7_robot2_left_joint{i}/position" for i in range(1,8)]
         component=NS(class_type="fake_components/GenericSystem",state=NS(label="active"),
                      command_interfaces=[NS(name=i) for i in interfaces])
         controller=NS(name="robot2_left_joint_trajectory_controller",state="active",
@@ -238,11 +238,11 @@ class SimulationGraphTests(unittest.TestCase):
                       claimed_interfaces=interfaces)
         broadcaster=NS(name="joint_state_broadcaster",state="active",claimed_interfaces=[])
         verify_sibling_hardware("/robot2",[component],[controller,broadcaster])
-        component.class_type="openarmx_hardware/RealSystem"
+        component.class_type="legacy7_hardware/RealSystem"
         with self.assertRaisesRegex(PlanRejected,"unverified"):
             verify_sibling_hardware("/robot2",[component],[controller])
         component.class_type="fake_components/GenericSystem"
-        component.command_interfaces.append(NS(name="openarmx_left_joint1/position"))
+        component.command_interfaces.append(NS(name="legacy7_left_joint1/position"))
         with self.assertRaisesRegex(PlanRejected,"foreign"):
             verify_sibling_hardware("/robot2",[component],[controller])
         component.command_interfaces.pop()

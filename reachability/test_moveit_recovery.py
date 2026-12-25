@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
-APP = ROOT / "openarmx-painting-robot"
+APP = ROOT / "aubo-painting-robot"
 sys.path.insert(0, str(APP))
 from core.robot1_reachability_runtime import Robot1ReachabilityRuntime
 

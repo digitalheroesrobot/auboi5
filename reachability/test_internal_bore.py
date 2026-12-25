@@ -3,7 +3,7 @@ import sys
 from pathlib import Path
 import unittest
 import numpy as np
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"openarmx-painting-robot"))
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"aubo-painting-robot"))
 from core.trajectory_reachability import _validate_internal_bore_record, fixed_x_hole_review
 from core.standard_waypoints import generate,route_records,prune_geometric_rejections
 from core.standard_coverage import optimize_coverage

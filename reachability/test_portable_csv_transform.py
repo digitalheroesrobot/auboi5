@@ -14,7 +14,7 @@ from Coordinate_Transform import (
     coordinate_transform, inverse_transform_pose as legacy_inverse, make_transform,
 )
 
-APP = Path(__file__).resolve().parents[1] / "openarmx-painting-robot"
+APP = Path(__file__).resolve().parents[1] / "aubo-painting-robot"
 sys.path.insert(0, str(APP))
 from core.trajectory_csv_transform import transform_csv_rows, inverse_transform_pose
 

@@ -979,7 +979,7 @@ def main():
     from Standoff_Search import distance_bounds
     from World_X_Search import context_from_rows
     args = analysis_args()
-    args.at3_complete_only = args.fixed_x_filter and os.environ.get("OPENARMX_AT3_COMPLETE_ONLY") == "1"
+    args.at3_complete_only = args.fixed_x_filter and os.environ.get("AUBO_AT3_COMPLETE_ONLY") == "1"
     if args.at3_complete_only and args.fixed_x_min_paint_speed_mm_s is not None:
         raise ValueError("Adaptive painting speed is an AT2-only policy")
     if args.resume:

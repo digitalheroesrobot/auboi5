@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"openarmx-painting-robot"))
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"aubo-painting-robot"))
 from core.painting_plan_export import invalidate_companions, write_plan
 
 
@@ -29,7 +29,7 @@ class JointExportTests(unittest.TestCase):
                      [0.8,0.7,0.6,0.5,0.4,0.3,0.2]]
         self.transfer=[[-1.]*7,self.paint1[0]]
         self.candidate=dict(schema=1,status="JOINT_GEOMETRY_ONLY",robot="robot1",
-            joint_names=[f"openarmx_left_joint{i}" for i in range(1,8)],
+            joint_names=[f"legacy7_left_joint{i}" for i in range(1,8)],
             internal_bore_speed_policy="configured_first_v1",sections=[])
         for i,(speed,paint) in enumerate([(150.,self.paint1),(75.,self.paint2)],1):
             poses=[[0.,0.,0.,0.,0.,0.,1.],[.1,0.,0.,0.,0.,0.,1.]]

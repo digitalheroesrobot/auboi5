@@ -46,7 +46,7 @@ class ConfirmedWorldXTest(unittest.TestCase):
             corrected=group_records(rows,report)
             poses=[list(rmat@(np.array([i*5,0,50])*.001)+transform[:3,3])+list(Rotation.from_matrix(rmat).as_quat()) for i in range(2)]
             plan=dict(status="JOINT_GEOMETRY_ONLY",robot="robot1",world_x_m=x,painting_speed_mm_s=150.,
-                      joint_names=[f"openarmx_left_joint{i}" for i in range(1,8)],sections=[
+                      joint_names=[f"legacy7_left_joint{i}" for i in range(1,8)],sections=[
                          dict(section=1,source_rows=[1,2],poses=poses,segments=[dict(kind="paint",positions=[[0.]*7,[.01]*7])])])
             groups.append(dict(selected_x_m=x,validated_job=dict(plan=plan,records=corrected,robot_product_transform=transform.tolist())))
         with tempfile.TemporaryDirectory() as directory:

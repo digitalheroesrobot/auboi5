@@ -5,7 +5,7 @@ import json
 import math
 import time
 
-JOINTS = [f"openarmx_left_joint{i}" for i in range(1, 8)]
+JOINTS = [f"legacy7_left_joint{i}" for i in range(1, 8)]
 PARAM_PREFIX = "robot_description_planning.joint_limits."
 COMMON_SERVICES = {"/move_group/get_parameters", "/get_planning_scene"}
 TRAJECTORY_SERVICES = COMMON_SERVICES | {

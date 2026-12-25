@@ -7,7 +7,7 @@ import unittest
 import sys
 import numpy as np
 
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"openarmx-painting-robot"))
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"aubo-painting-robot"))
 from core.conveyor_group_report import (build_group_report, route_signature,
     ordered_preview_groups, unsupported_moving_route)
 from core.trajectory_reachability import write_conveyor_preview_csv

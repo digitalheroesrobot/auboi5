@@ -3,7 +3,7 @@ import sys
 from pathlib import Path
 import unittest
 import numpy as np
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"openarmx-painting-robot"))
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"aubo-painting-robot"))
 from core.painting_geometry import (classify_painting_geometry, recommended_methods, face_type_colors, TYPES,
     geometry_patch_neighbors, automatic_painting_groups, effective_painting_catalogue, mixed_painting_groups,
     surface_picker_rgba, surface_click_patch, SURFACE_BACKGROUND_ALPHA, SURFACE_EXCLUDED_RGB, independent_painting_targets)
@@ -106,7 +106,7 @@ class TestPaintingGeometry(unittest.TestCase):
         import ast
         from types import SimpleNamespace
         path=Path(__file__).with_name("viewer_3d.py")
-        if not path.exists():path=Path(__file__).resolve().parents[1]/"openarmx-painting-robot/ui/viewer_3d.py"
+        if not path.exists():path=Path(__file__).resolve().parents[1]/"aubo-painting-robot/ui/viewer_3d.py"
         method=next(n for n in ast.walk(ast.parse(path.read_text())) if isinstance(n,ast.FunctionDef)
                     and n.name=="_interactive_paint_rgb")
         ns={"np":np,"map_film_thickness_to_rgb":lambda thickness,target:np.full((len(thickness),3),168,np.uint8)}
@@ -127,7 +127,7 @@ class TestPaintingGeometry(unittest.TestCase):
         from types import SimpleNamespace, MethodType
         from unittest.mock import Mock
         path=Path(__file__).with_name("main_window.py")
-        if not path.exists():path=Path(__file__).resolve().parents[1]/"openarmx-painting-robot/app/main_window.py"
+        if not path.exists():path=Path(__file__).resolve().parents[1]/"aubo-painting-robot/app/main_window.py"
         methods={"_painting_area_ready","_painting_area_complete","_sync_painting_area_completion",
                  "_robot_paintable_mask","_refresh_stage2_action_visibility"}
         nodes=[n for n in ast.walk(ast.parse(path.read_text())) if isinstance(n,ast.FunctionDef) and n.name in methods]
@@ -171,7 +171,7 @@ class TestPaintingGeometry(unittest.TestCase):
         from types import SimpleNamespace
         from unittest.mock import Mock
         path=Path(__file__).with_name("main_window.py")
-        if not path.exists():path=Path(__file__).resolve().parents[1]/"openarmx-painting-robot/app/main_window.py"
+        if not path.exists():path=Path(__file__).resolve().parents[1]/"aubo-painting-robot/app/main_window.py"
         method=next(n for n in ast.walk(ast.parse(path.read_text())) if isinstance(n,ast.FunctionDef)
                     and n.name=="_toggle_selected_surface")
         ns={"STAGE_SURFACE_IDENTIFICATION":2}
@@ -267,7 +267,7 @@ class TestPaintingGeometry(unittest.TestCase):
     def test_atx_dialog_filters_attached_targets_but_preserves_worker_cad(self):
         import ast
         path=Path(__file__).with_name("main_window.py")
-        if not path.exists():path=Path(__file__).resolve().parents[1]/"openarmx-painting-robot/app/main_window.py"
+        if not path.exists():path=Path(__file__).resolve().parents[1]/"aubo-painting-robot/app/main_window.py"
         node=next(n for n in ast.walk(ast.parse(path.read_text()))
                   if isinstance(n,ast.FunctionDef) and n.name=="_analyse_trajectory_x")
         calls=[n for n in ast.walk(node) if isinstance(n,ast.Call)]
@@ -423,7 +423,7 @@ class TestPaintingGeometry(unittest.TestCase):
         from types import SimpleNamespace
         from unittest.mock import Mock,patch
         path=Path(__file__).with_name("viewer_3d.py")
-        if not path.exists():path=Path(__file__).resolve().parents[1]/"openarmx-painting-robot/ui/viewer_3d.py"
+        if not path.exists():path=Path(__file__).resolve().parents[1]/"aubo-painting-robot/ui/viewer_3d.py"
         node=next(n for n in ast.walk(ast.parse(path.read_text()))
                   if isinstance(n,ast.FunctionDef) and n.name=="_on_surface_picker_click")
         clock=Mock(side_effect=[1.,1.2,2.,3.])
@@ -472,7 +472,7 @@ class TestPaintingGeometry(unittest.TestCase):
         from types import SimpleNamespace
         from unittest.mock import Mock
         path=Path(__file__).with_name("main_window.py")
-        if not path.exists():path=Path(__file__).resolve().parents[1]/"openarmx-painting-robot/app/main_window.py"
+        if not path.exists():path=Path(__file__).resolve().parents[1]/"aubo-painting-robot/app/main_window.py"
         node=next(n for n in ast.walk(ast.parse(path.read_text()))
                   if isinstance(n,ast.FunctionDef) and n.name=="_on_viewer_surface_reclicked")
         ns=dict(STAGE_SURFACE_IDENTIFICATION=2,DECISION_PAINT="paint",DECISION_NO_PAINT="no_paint")
@@ -500,7 +500,7 @@ class TestPaintingGeometry(unittest.TestCase):
         from types import SimpleNamespace
         from unittest.mock import Mock
         path=Path(__file__).with_name("main_window.py")
-        if not path.exists():path=Path(__file__).resolve().parents[1]/"openarmx-painting-robot/app/main_window.py"
+        if not path.exists():path=Path(__file__).resolve().parents[1]/"aubo-painting-robot/app/main_window.py"
         tree=ast.parse(path.read_text())
         names={"_highlight_patch_rows","_highlight_patch_row","_show_full_product_view"}
         nodes=[n for n in ast.walk(tree) if isinstance(n,ast.FunctionDef) and n.name in names]
@@ -525,7 +525,7 @@ class TestPaintingGeometry(unittest.TestCase):
         from types import SimpleNamespace
         from unittest.mock import Mock
         path=Path(__file__).with_name("viewer_3d.py")
-        if not path.exists():path=Path(__file__).resolve().parents[1]/"openarmx-painting-robot/ui/viewer_3d.py"
+        if not path.exists():path=Path(__file__).resolve().parents[1]/"aubo-painting-robot/ui/viewer_3d.py"
         tree=ast.parse(path.read_text())
         nodes=[n for n in ast.walk(tree) if isinstance(n,ast.FunctionDef) and n.name in
                ("set_selected_patch","set_selected_surface_group")]
@@ -545,7 +545,7 @@ class TestPaintingGeometry(unittest.TestCase):
         from types import SimpleNamespace
         from unittest.mock import Mock
         path=Path(__file__).with_name("main_window.py")
-        if not path.exists():path=Path(__file__).resolve().parents[1]/"openarmx-painting-robot/app/main_window.py"
+        if not path.exists():path=Path(__file__).resolve().parents[1]/"aubo-painting-robot/app/main_window.py"
         tree=ast.parse(path.read_text())
         row=next(n for n in ast.walk(tree) if isinstance(n,ast.ClassDef) and n.name=="SurfaceSelectionRow")
         node=next(n for n in row.body if isinstance(n,ast.FunctionDef) and n.name=="eventFilter")
@@ -586,7 +586,7 @@ class TestPaintingGeometry(unittest.TestCase):
             except ImportError:
                 self.skipTest("Qt widgets unavailable")
         path=Path(__file__).with_name("main_window.py")
-        if not path.exists():path=Path(__file__).resolve().parents[1]/"openarmx-painting-robot/app/main_window.py"
+        if not path.exists():path=Path(__file__).resolve().parents[1]/"aubo-painting-robot/app/main_window.py"
         tree=ast.parse(path.read_text())
         names={"SurfaceListComboBox","SurfaceReviewCheckBox","SurfaceSelectionRow","_scroll_surface_list",
                "_surface_group_choices","_fill_surface_group_selector"}
@@ -696,7 +696,7 @@ class TestPaintingGeometry(unittest.TestCase):
         from types import SimpleNamespace
         from unittest.mock import Mock
         path=Path(__file__).with_name("viewer_3d.py")
-        if not path.exists():path=Path(__file__).resolve().parents[1]/"openarmx-painting-robot/ui/viewer_3d.py"
+        if not path.exists():path=Path(__file__).resolve().parents[1]/"aubo-painting-robot/ui/viewer_3d.py"
         node=next(n for n in ast.walk(ast.parse(path.read_text()))
                   if isinstance(n,ast.FunctionDef) and n.name=="_refresh_surface_picker_colors")
         ns={}

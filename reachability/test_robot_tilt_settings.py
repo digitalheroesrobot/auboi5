@@ -20,7 +20,7 @@ class RobotTiltSettingsTests(unittest.TestCase):
                      "QLabel", "QMessageBox", "QPushButton", "QVBoxLayout"):
             setattr(widgets, name, type(name, (), {}))
         spec = importlib.util.spec_from_file_location(
-            "test_robot_arm_settings", ROOT / "openarmx-painting-robot/ui/robot_settings.py")
+            "test_robot_arm_settings", ROOT / "aubo-painting-robot/ui/robot_settings.py")
         cls.module = importlib.util.module_from_spec(spec)
         with patch.dict(sys.modules, {"PySide6": types.ModuleType("PySide6"),
                                       "PySide6.QtWidgets": widgets}):
@@ -61,7 +61,7 @@ class RobotTiltSettingsTests(unittest.TestCase):
 
     def test_saved_setting_reaches_backend_without_changing_csv_or_conveyor(self):
         spec = importlib.util.spec_from_file_location(
-            "test_tilt_bridge", ROOT / "openarmx-painting-robot/core/trajectory_reachability.py")
+            "test_tilt_bridge", ROOT / "aubo-painting-robot/core/trajectory_reachability.py")
         bridge = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(bridge)
         records = [dict(nozzle_point_product=[0,0,0], surface_point_product=[0,0,50],

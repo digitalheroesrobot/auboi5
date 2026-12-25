@@ -4,7 +4,7 @@ from pathlib import Path
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-APP = ROOT / "openarmx-painting-robot"
+APP = ROOT / "aubo-painting-robot"
 
 
 class PlannerCleanupTests(unittest.TestCase):

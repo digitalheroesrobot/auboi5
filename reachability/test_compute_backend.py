@@ -15,7 +15,7 @@ from Compute_Backend import (ComputeBackend, candidate_fk_points, triangle_point
 from benchmark_compute_backend import fixture
 
 ROOT=Path(__file__).resolve().parents[1]
-sys.path.insert(0,str(ROOT/"openarmx-painting-robot"))
+sys.path.insert(0,str(ROOT/"aubo-painting-robot"))
 from core.fast_paint_coverage import _triangle_samples
 
 

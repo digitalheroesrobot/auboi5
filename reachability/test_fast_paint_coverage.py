@@ -8,7 +8,7 @@ import unittest
 
 import numpy as np
 
-APP = Path(__file__).resolve().parents[1] / "openarmx-painting-robot"
+APP = Path(__file__).resolve().parents[1] / "aubo-painting-robot"
 sys.path.insert(0,str(APP))
 from core.fast_paint_coverage import (analyse, route_samples, _triangle_samples,
                                       CoverageCancelled, CoverageJob, CoverageResult)

@@ -3,9 +3,9 @@ import sys
 from Robot3_Analysis import main as _main, verify_model as _verify, graph as _graph
 
 NAMESPACE="/robot2"
-BASE="openarmx_robot2_body_link0"
-TIP="openarmx_robot2_left_hand_tcp"
-JOINTS=[f"openarmx_robot2_left_joint{i}" for i in range(1,8)]
+BASE="legacy7_robot2_body_link0"
+TIP="legacy7_robot2_left_hand_tcp"
+JOINTS=[f"legacy7_robot2_left_joint{i}" for i in range(1,8)]
 PUBLISHERS=("robot2_reachability_joint_state_publisher","robot2_reachability_robot_state_publisher")
 
 def verify_model(description):

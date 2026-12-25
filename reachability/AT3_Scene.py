@@ -18,21 +18,17 @@ import xml.etree.ElementTree as ET
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-ROOT=Path(__file__).resolve().parents[1]
-sys.path.insert(0,str(ROOT/"openarmx-control/scripts"))
 from Joint_Dimensions import aubo_context
+from Scene_Validation import (compare_meshes, scene_fingerprints,
+                              verify_fake_hardware_components, _scene_fields)
 _context=aubo_context()
 if _context is None:
-    from openarmx_validated_painting import (FRAME, MESH_ID, JOINTS, compare_meshes,
-        scene_fingerprints, verify_fake_hardware_components, _scene_fields)
+    FRAME="legacy7_body_link0"
+    MESH_ID="pump_collision"
+    JOINTS=[f"legacy7_left_joint{i}" for i in range(1,8)]
 else:
     FRAME,JOINTS=_context["base"],_context["joints"]
     MESH_ID="aubo_isolated_product"
-    # Legacy scene classes must never be used by the AUBO worker.
-    def _legacy_scene_unavailable(*args,**kwargs):
-        raise RuntimeError("Legacy OpenArmX collision scene is unavailable for AUBO")
-    compare_meshes=scene_fingerprints=verify_fake_hardware_components=_scene_fields=_legacy_scene_unavailable
-
 
 
 OFFLINE_PUBLISHERS=("robot1_reachability_joint_state_publisher",
@@ -581,12 +577,12 @@ def main():
     if aubo_context() is not None:
         from Aubo_Motion_Scene import AuboMotionScene
         scene_type=AuboMotionScene
-    if os.environ.get("OPENARMX_ANALYSIS_ROBOT") in ("robot2","robot3") and os.environ.get("ROS_LOCALHOST_ONLY")!="1":
+    if os.environ.get("LEGACY7_ANALYSIS_ROBOT") in ("robot2","robot3") and os.environ.get("ROS_LOCALHOST_ONLY")!="1":
         raise RuntimeError("Scoped collision scene requires localhost isolation")
-    if os.environ.get("OPENARMX_ANALYSIS_ROBOT")=="robot2":
+    if os.environ.get("LEGACY7_ANALYSIS_ROBOT")=="robot2":
         from Robot2_ATX_Scene import Robot2Scene
         scene_type=Robot2Scene
-    elif os.environ.get("OPENARMX_ANALYSIS_ROBOT")=="robot3":
+    elif os.environ.get("LEGACY7_ANALYSIS_ROBOT")=="robot3":
         from Robot3_ATX_Scene import Robot3Scene
         scene_type=Robot3Scene
     rclpy.init()

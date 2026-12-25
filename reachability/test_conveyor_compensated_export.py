@@ -9,12 +9,12 @@ import unittest
 from unittest.mock import Mock, patch
 
 ROOT=Path(__file__).resolve().parents[1]
-sys.path.insert(0,str(ROOT/"openarmx-painting-robot"))
+sys.path.insert(0,str(ROOT/"aubo-painting-robot"))
 from core.trajectory_4 import save_at4_csv
 
 
 def methods(names, **namespace):
-    path=ROOT/"openarmx-painting-robot/app/main_window.py"
+    path=ROOT/"aubo-painting-robot/app/main_window.py"
     tree=ast.parse(path.read_text(encoding="utf-8"))
     selected=[n for n in ast.walk(tree) if isinstance(n,ast.FunctionDef) and n.name in names]
     assert len(selected)==len(names)

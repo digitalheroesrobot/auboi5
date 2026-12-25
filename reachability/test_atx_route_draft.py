@@ -4,7 +4,7 @@ import sys
 from pathlib import Path
 import unittest
 import numpy as np
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"openarmx-painting-robot"))
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"aubo-painting-robot"))
 from core.atx_route_draft import rank_group,draft_records,group_speed,SPEED_FIELD
 from core.standard_drafts import expand_standard_drafts,has_standard_drafts
 from core.confirmed_world_x import confirmed_x

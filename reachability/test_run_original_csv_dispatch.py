@@ -58,9 +58,9 @@ class DispatchTests(unittest.TestCase):
         w._process_active.side_effect = lambda name: name=="environment_process"
         w._zero_calibration_completed = True
         w._closing = False
-        w.PAINT_SCRIPT = "openarmx_csv_tcp_path.py"
+        w.PAINT_SCRIPT = "legacy7_csv_tcp_path.py"
         w.PAINT_DIR = w.MONITOR_DIR = root
-        for f in [w.PAINT_SCRIPT, "openarmx_validated_painting.py", "arm_monitor_ui.py"]:
+        for f in [w.PAINT_SCRIPT, "legacy7_validated_painting.py", "arm_monitor_ui.py"]:
             (root/f).touch()
         w._joint_telemetry_lock = threading.Lock()
         w._joint_telemetry_data = {}
@@ -115,16 +115,16 @@ class DispatchTests(unittest.TestCase):
 
     def test_stl_ack_must_match_fresh_snapshot(self):
         root=Path(self.tmp.name)
-        ack_path=root/"openarmx_robot1_stl_collision_scene_ack.json"
-        snapshot_path=root/"openarmx_stl_visualization_snapshot.json"
+        ack_path=root/"legacy7_robot1_stl_collision_scene_ack.json"
+        snapshot_path=root/"legacy7_stl_visualization_snapshot.json"
         def local_path(value):
-            return root/Path(value).name if str(value).startswith("/tmp/openarmx_") else Path(value)
+            return root/Path(value).name if str(value).startswith("/tmp/legacy7_") else Path(value)
         self.ns["Path"]=local_path
         self.w._closing=False
         started=time.time()-.1
         sequence=time.time_ns()
         snapshot_path.write_text(json.dumps({"sequence":sequence}))
-        ack={"sequence":sequence-1,"frame_id":"openarmx_body_link0",
+        ack={"sequence":sequence-1,"frame_id":"legacy7_body_link0",
              "collision_object_id":"pump_collision","scene_services":["/apply_planning_scene"],
              "collision_mesh_path":str(self.w.product_stl_path),
              "position":[0,0,0],"rpy":[0,0,0],"acknowledged_wall_time":time.time()}
@@ -151,13 +151,13 @@ class DispatchTests(unittest.TestCase):
         (sim/"scripts/paint_collision_visualizer.py").write_text(
             "import json,sys; print(json.dumps(sys.argv[1:]))")
         import os
-        env=dict(os.environ,OPENARMX_PRODUCT_STL=str(self.w.product_stl_path))
+        env=dict(os.environ,AUBO_PRODUCT_STL=str(self.w.product_stl_path))
         out=subprocess.check_output(["bash",str(sim/"run.sh")],env=env,text=True)
         args=json.loads(out)
         self.assertEqual(args[args.index("--mesh")+1],str(self.w.product_stl_path))
         self.assertEqual(args[args.index("--collision-mesh")+1],str(self.w.product_stl_path))
         self.assertNotIn("--disable-collision-object",args)
-        self.assertIn("/tmp/openarmx_robot1_stl_collision_scene_ack.json",args)
+        self.assertIn("/tmp/legacy7_robot1_stl_collision_scene_ack.json",args)
         self.assertNotIn("--csv",args)
 
     def test_validated_no_stl_blocks(self):
@@ -202,7 +202,7 @@ class DispatchTests(unittest.TestCase):
         self.toggle(self.w, validated_csv=self.csv)
         args = self.w._launch_managed_process.call_args.args
         self.assertEqual(args[0],"painting_process")
-        self.assertIn("exec python3 openarmx_validated_painting.py",args[1])
+        self.assertIn("exec python3 legacy7_validated_painting.py",args[1])
         self.assertIn("--csv "+shlex.quote(str(self.csv)),args[1])
         self.assertIn("--velocity-scale 0.731 --acceleration-scale 0.427",args[1])
         self.assertIn("--stationary-world-x 0.59 --execute-simulation",args[1])
@@ -226,7 +226,7 @@ class DispatchTests(unittest.TestCase):
         self.w._product_arrival_pending = True
         self.toggle(self.w)
         command = self.w._launch_managed_process.call_args.args[1]
-        self.assertIn("exec python3 openarmx_csv_tcp_path.py",command)
+        self.assertIn("exec python3 legacy7_csv_tcp_path.py",command)
         self.assertNotIn("--execute-simulation",command)
 
     def test_explicit_dispatch_refuses_conveyor_sequence(self):

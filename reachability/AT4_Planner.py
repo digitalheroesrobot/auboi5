@@ -1038,7 +1038,7 @@ def prepare(groups, model, limits, settings, stop, log=lambda _:None):
             # The ROS subprocess is launched from reachability/, while the
             # side-only geometry contract lives in the painting application.
             import sys
-            app=str(Path(__file__).resolve().parents[1]/"openarmx-painting-robot")
+            app=str(Path(__file__).resolve().parents[1]/"aubo-painting-robot")
             if app not in sys.path and Path(app).is_dir():sys.path.insert(0,app)
             from core.atx_side_baseline import audit_baseline_trace
             if not all(r.get("_atx_side_baseline_first") is True for r in source):

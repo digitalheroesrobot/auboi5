@@ -168,7 +168,7 @@ class ConveyorTests(unittest.TestCase):
         self.assertEqual(entry,self.context.current_x)
 
     def test_csv_original_schema_and_separate_analysis_metadata(self):
-        bridge_path=Path(__file__).resolve().parents[1]/"openarmx-painting-robot/core/trajectory_reachability.py"
+        bridge_path=Path(__file__).resolve().parents[1]/"aubo-painting-robot/core/trajectory_reachability.py"
         spec=importlib.util.spec_from_file_location("conveyor_bridge",bridge_path)
         bridge=importlib.util.module_from_spec(spec)
         spec.loader.exec_module(bridge)

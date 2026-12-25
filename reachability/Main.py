@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run selected-robot-base coordinate transformation, then the ROS 2 / MoveIt search.
 
-Run this from a terminal where ROS 2 and the OpenArmX workspace have
+Run this from a terminal where ROS 2 and the AUBO workspace have
 already been sourced. Extra options are forwarded to Reachability_Search.py.
 """
 

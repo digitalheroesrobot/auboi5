@@ -4,7 +4,7 @@ import numpy as np
 from Painting_Timing import PlanRejected
 from Joint_Dimensions import aubo_context
 
-JOINTS=[f"openarmx_left_joint{i}" for i in range(1,8)]
+JOINTS=[f"legacy7_left_joint{i}" for i in range(1,8)]
 
 LIMIT_KEYS=("has_velocity_limits","max_velocity","has_acceleration_limits","max_acceleration",
             "has_position_limits","min_position","max_position","has_jerk_limits","max_jerk")
@@ -21,7 +21,7 @@ def resolve_joint_limits(model, values, PT, velocity_scale, acceleration_scale):
     context=aubo_context()
     if context is not None:
         if joints!=context["joints"]:raise PlanRejected("Live joint names differ from the selected AUBO model")
-    elif joints not in (JOINTS,*([f"openarmx_{robot}_left_joint{i}" for i in range(1,8)] for robot in ("robot2","robot3"))):
+    elif joints not in (JOINTS,*([f"legacy7_{robot}_left_joint{i}" for i in range(1,8)] for robot in ("robot2","robot3"))):
         joints=JOINTS
     if len(values)!=len(joints)*len(LIMIT_KEYS):
         raise PlanRejected("Incomplete live joint limits")

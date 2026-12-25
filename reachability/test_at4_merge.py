@@ -7,7 +7,7 @@ import unittest
 import sys
 from pathlib import Path
 
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"openarmx-painting-robot"))
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"aubo-painting-robot"))
 
 from core.at4_merge import merge_at4_pairs, save_merged_at4
 from core.trajectory_4 import AT4_WAYPOINT_COLUMNS
@@ -42,7 +42,7 @@ class MergeTests(unittest.TestCase):
             side=Path(str(path)+".joints.json")
             groups=json.loads(side.read_text())
             groups[0].update(robot_name="robot3",
-                joint_names=[f"openarmx_robot3_left_joint{i}" for i in range(1,8)])
+                joint_names=[f"legacy7_robot3_left_joint{i}" for i in range(1,8)])
             side.write_text(json.dumps(groups))
         self.assertEqual(json.loads(merge_at4_pairs([a,b],30,robot_name="robot3")["joints"])[0]["robot_name"],"robot3")
         with self.assertRaisesRegex(ValueError,"robot identity"):

@@ -6,7 +6,7 @@ import threading
 from unittest.mock import patch
 import numpy as np
 from scipy.spatial.transform import Rotation
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"openarmx-painting-robot"))
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"aubo-painting-robot"))
 from ATX_Pose_Feasibility import scan, intervals, x_grid
 from Compute_Backend import ComputeBackend
 from core.standard_waypoints import generate

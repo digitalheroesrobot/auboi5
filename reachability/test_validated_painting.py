@@ -12,11 +12,11 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 ROOT=Path(__file__).resolve().parents[1]
-sys.path.insert(0,str(ROOT/"openarmx-painting-robot"))
+sys.path.insert(0,str(ROOT/"aubo-painting-robot"))
 from core.painting_plan_export import write_plan
 from Painting_Timing import (retime,validation_samples,validate_paint_geometry,PlanRejected,
                              TransferPathRejected,retime_transfer_exact,retime_transfer_scurve,retime_transfer_blended,tighten_transfer_timing,checked_transfer,validate_bounds)
-spec=importlib.util.spec_from_file_location("validated",ROOT/"openarmx-control/scripts/openarmx_validated_painting.py")
+spec=importlib.util.spec_from_file_location("validated",ROOT/"legacy7-control/scripts/legacy7_validated_painting.py")
 control=importlib.util.module_from_spec(spec)
 spec.loader.exec_module(control)
 
@@ -230,7 +230,7 @@ class ExactTransferTests(unittest.TestCase):
 
 class HardwareCompatibilityTests(unittest.TestCase):
     def component(self, **identity):
-        return SimpleNamespace(name="openarmx_hardware_interface",
+        return SimpleNamespace(name="legacy7_hardware_interface",
             state=SimpleNamespace(label="active"),
             command_interfaces=[SimpleNamespace(name=j+"/position") for j in control.JOINTS],
             **identity)
@@ -248,10 +248,10 @@ class HardwareCompatibilityTests(unittest.TestCase):
         control.verify_fake_hardware_components([c])
 
     def test_unknown_and_real_hardware_fail_closed(self):
-        for c in [self.component(),self.component(class_type="openarmx/RealSystem"),
-                  self.component(plugin_name="openarmx/RealSystem"),
+        for c in [self.component(),self.component(class_type="legacy7/RealSystem"),
+                  self.component(plugin_name="legacy7/RealSystem"),
                   self.component(plugin_name="",class_type="fake_components/GenericSystem"),
-                  self.component(plugin_name="mock_components/GenericSystem",class_type="openarmx/RealSystem")]:
+                  self.component(plugin_name="mock_components/GenericSystem",class_type="legacy7/RealSystem")]:
             with self.subTest(component=c),self.assertRaises(PlanRejected):
                 control.verify_fake_hardware_components([c])
         with self.assertRaises(PlanRejected):
@@ -269,7 +269,7 @@ class HardwareCompatibilityTests(unittest.TestCase):
 
     def test_mixed_fake_and_real_rejected(self):
         fake=self.component(class_type="fake_components/GenericSystem")
-        real=self.component(class_type="openarmx/RealSystem")
+        real=self.component(class_type="legacy7/RealSystem")
         with self.assertRaises(PlanRejected):
             control.verify_fake_hardware_components([fake,real])
 
@@ -591,12 +591,12 @@ class JointLimitCompatibilityTests(unittest.TestCase):
 
     def test_missing_dynamics_still_rejected_with_exact_field(self):
         del self.configs[2]["max_acceleration"]
-        with self.assertRaisesRegex(PlanRejected,"openarmx_left_joint3.max_acceleration"):
+        with self.assertRaisesRegex(PlanRejected,"legacy7_left_joint3.max_acceleration"):
             self.resolve()
 
     def test_missing_velocity_still_rejected(self):
         del self.configs[0]["max_velocity"]
-        with self.assertRaisesRegex(PlanRejected,"openarmx_left_joint1.max_velocity"):
+        with self.assertRaisesRegex(PlanRejected,"legacy7_left_joint1.max_velocity"):
             self.resolve()
 
     def test_invalid_override_and_dynamics_rejected(self):
@@ -606,13 +606,13 @@ class JointLimitCompatibilityTests(unittest.TestCase):
             with self.subTest(key=key,value=value):
                 original=self.configs[0].copy()
                 self.configs[0][key]=value
-                with self.assertRaisesRegex(PlanRejected,"openarmx_left_joint1"):
+                with self.assertRaisesRegex(PlanRejected,"legacy7_left_joint1"):
                     self.resolve()
                 self.configs[0]=original
 
     def test_enabled_jerk_requires_value(self):
         self.configs[0]["has_jerk_limits"]=True
-        with self.assertRaisesRegex(PlanRejected,"openarmx_left_joint1.max_jerk"):
+        with self.assertRaisesRegex(PlanRejected,"legacy7_left_joint1.max_jerk"):
             self.resolve()
         self.configs[0]["max_jerk"]=3
         _,_,j,_=self.resolve()
@@ -620,7 +620,7 @@ class JointLimitCompatibilityTests(unittest.TestCase):
 
     def test_disabled_acceleration_still_rejected(self):
         self.configs[1]["has_acceleration_limits"]=False
-        with self.assertRaisesRegex(PlanRejected,"openarmx_left_joint2"):
+        with self.assertRaisesRegex(PlanRejected,"legacy7_left_joint2"):
             self.resolve()
 
 

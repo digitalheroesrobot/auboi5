@@ -2,9 +2,9 @@
 import math
 import numpy as np
 
-JOINTS = [f"openarmx_left_joint{i}" for i in range(1, 8)]
-BASE = "openarmx_body_link0"
-TIP = "openarmx_left_hand_tcp"
+JOINTS = [f"legacy7_left_joint{i}" for i in range(1, 8)]
+BASE = "legacy7_body_link0"
+TIP = "legacy7_left_hand_tcp"
 
 def fast_axial_solve(model, position, orientation, seed, check):
     """Bounded warm-start predictor; never relax the existing IK tolerances.

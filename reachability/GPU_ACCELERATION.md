@@ -1,3 +1,5 @@
+> AUBO live ATX–AT5 workers currently use CPU. The following describes shared offline numerical backend and benchmark capabilities, not an enabled GPU mode for live AUBO validation.
+
 # Optional CPU / NVIDIA CUDA planning acceleration
 
 Robot Arm Settings → Computation backend:
@@ -6,7 +8,7 @@ Robot Arm Settings → Computation backend:
 - **NVIDIA GPU**: prefer CUDA; fall back to CPU if unavailable or a kernel fails.
 
 The setting is shared by the desktop application and its analysis subprocesses.
-An optional environment override is `OPENARMX_COMPUTE_BACKEND=auto|cpu|gpu`.
+An optional environment override is `AUBO_COMPUTE_BACKEND=auto|cpu|gpu`.
 No change to required dependencies on CPU-only installations. Restart the
 application to retry a CUDA device disabled by a runtime failure.
 
@@ -149,9 +151,9 @@ CPUs required). Optional environment override, capped at four:
 
 ```bash
 # Existing painting-app launch command, with 4 workers:
-OPENARMX_AT3_WORKERS=4 bash run.sh
+AUBO_AT3_WORKERS=4 bash run.sh
 # Disable parallel workers and use original sequential AT2 search:
-OPENARMX_AT3_WORKERS=0 bash run.sh
+AUBO_AT3_WORKERS=0 bash run.sh
 ```
 
 Requires Linux `unshare` (util-linux), `mount`, `ip` (iproute2), and permitted
@@ -164,7 +166,7 @@ or authorizes physical execution.
 
 Headless regression:
 ```bash
-cd ~/openarmx_ws/reachability
+cd ~/aubo_ros_ws/reachability
 python3 -m unittest test_at3_parallel test_at3_optimizer test_trajectory_x_search test_compute_backend test_axial_ik
 ```
 

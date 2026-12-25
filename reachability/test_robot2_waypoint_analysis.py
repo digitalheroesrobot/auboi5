@@ -23,7 +23,7 @@ from core.atx_group_availability import catalogue_filename
 
 
 def model():
-    return '<robot name="openarmx_robot2">'+''.join(f'<link name="{n}"/>' for n in (BASE,TIP))+''.join(f'<joint name="{n}"/>' for n in JOINTS)+'</robot>'
+    return '<robot name="legacy7_robot2">'+''.join(f'<link name="{n}"/>' for n in (BASE,TIP))+''.join(f'<joint name="{n}"/>' for n in JOINTS)+'</robot>'
 
 
 class Robot2Tests(unittest.TestCase):
@@ -76,16 +76,16 @@ class Robot2Tests(unittest.TestCase):
         args=dict(robot_product_transform=np.eye(4),product_world_x_m=.59,
             world_x_robot_direction=[1.,0.,0.],search_context={},robot_name="robot2",
             fixed_x_filter=True)
-        with patch.dict(os.environ,{"OPENARMX_ANALYSIS_ROBOT":""}),patch("core.robot3_stationary.run_stationary",return_value="robot2") as worker:
+        with patch.dict(os.environ,{"LEGACY7_ANALYSIS_ROBOT":""}),patch("core.robot3_stationary.run_stationary",return_value="robot2") as worker:
             self.assertEqual(search([],np.eye(4),"mm",Path("."),**args),"robot2")
             self.assertEqual(worker.call_args.kwargs["robot_name"],"robot2")
-        with patch.dict(os.environ,{"OPENARMX_ANALYSIS_ROBOT":"robot3"}):
+        with patch.dict(os.environ,{"LEGACY7_ANALYSIS_ROBOT":"robot3"}):
             with self.assertRaisesRegex(RuntimeError,"active isolated robot"):
                 search([],np.eye(4),"mm",Path("."),**args)
 
     def test_stationary_worker_requires_matching_isolation(self):
         from Robot2_Stationary import main
-        with patch.dict(os.environ,{"OPENARMX_ANALYSIS_ROBOT":"robot3","ROS_LOCALHOST_ONLY":"1"}):
+        with patch.dict(os.environ,{"LEGACY7_ANALYSIS_ROBOT":"robot3","ROS_LOCALHOST_ONLY":"1"}):
             with self.assertRaisesRegex(RuntimeError,"robot2 stationary"):
                 main()
 
@@ -110,7 +110,7 @@ class Robot2Tests(unittest.TestCase):
         finally:f.doCleanups()
 
     def test_robot2_launch_is_hardware_free_and_uses_robot2_model(self):
-        path=Path(__file__).resolve().parents[1]/"openarmx_ros2/openarmx_bimanual_moveit_config/launch/robot2_reachability.launch.py"
+        path=Path(__file__).resolve().parents[1]/"legacy7_ros2/legacy7_bimanual_moveit_config/launch/robot2_reachability.launch.py"
         if not path.exists():path=Path(__file__).with_name("robot2_reachability.launch.py")
         tree=ast.parse(path.read_text())
         defs=[n for n in tree.body if isinstance(n,ast.FunctionDef)]
@@ -118,7 +118,7 @@ class Robot2Tests(unittest.TestCase):
         import xml.etree.ElementTree as ET
         with tempfile.TemporaryDirectory() as d:
             config=Path(d)/"config";config.mkdir()
-            (config/"openarmx_robot2.srdf").write_text('<robot name="openarmx_robot2"/>')
+            (config/"legacy7_robot2.srdf").write_text('<robot name="legacy7_robot2"/>')
             params={"robot_description_planning":{"joint_limits":{
                 j:dict(has_acceleration_limits=True,max_acceleration=3.) for j in R1_JOINTS}},
                 "moveit_simple_controller_manager":{"controller_names":["legacy_controller"]},
@@ -131,10 +131,10 @@ class Robot2Tests(unittest.TestCase):
                     LaunchDescription=lambda nodes:nodes,RegisterEventHandler=lambda a:a,
                     OnProcessExit=lambda **kw:kw,EmitEvent=lambda **kw:kw,Shutdown=lambda **kw:kw)
             exec(compile(ast.Module(body=defs,type_ignores=[]),str(path),"exec"),ns)
-            with patch.dict(os.environ,{"ROS_LOCALHOST_ONLY":"0","OPENARMX_ANALYSIS_ROBOT":"robot2"}):
+            with patch.dict(os.environ,{"ROS_LOCALHOST_ONLY":"0","LEGACY7_ANALYSIS_ROBOT":"robot2"}):
                 with self.assertRaisesRegex(RuntimeError,"isolated"):
                     ns["generate_launch_description"]()
-            with patch.dict(os.environ,{"ROS_LOCALHOST_ONLY":"1","OPENARMX_ANALYSIS_ROBOT":"robot2"}):
+            with patch.dict(os.environ,{"ROS_LOCALHOST_ONLY":"1","LEGACY7_ANALYSIS_ROBOT":"robot2"}):
                 actions=ns["generate_launch_description"]()
             nodes=actions[-3:]
             self.assertEqual([n.package for n in nodes],["joint_state_publisher","robot_state_publisher","moveit_ros_move_group"])

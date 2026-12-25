@@ -14,7 +14,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 ROOT = Path(__file__).resolve().parents[1]
-APP = ROOT / "openarmx-painting-robot"
+APP = ROOT / "aubo-painting-robot"
 sys.path.insert(0, str(APP))
 from core.conveyor_group_report import route_signature
 

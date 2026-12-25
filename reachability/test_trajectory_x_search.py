@@ -13,7 +13,7 @@ from types import SimpleNamespace as M
 import numpy as np
 from scipy.spatial.transform import Rotation
 ROOT=Path(__file__).resolve().parents[1]
-sys.path.insert(0,str(ROOT/"openarmx-painting-robot"))
+sys.path.insert(0,str(ROOT/"aubo-painting-robot"))
 from core.trajectory_x_search import archive_positions, complete_result, ordered_groups, search
 from AT3_Scene import (rigid, validate_mesh, check_product, Session, FRAME, MESH_ID,
                        JOINTS, OFFLINE_PUBLISHERS, runtime_kind, check_offline_models, parameter_fingerprint)
@@ -57,7 +57,7 @@ class ParameterFingerprintTests(unittest.TestCase):
 
     def test_finite_parameters_keep_existing_fingerprint(self):
         import hashlib
-        from openarmx_validated_painting import _scene_fields
+        from Scene_Validation import _scene_fields
         names = ["a", "b"]
         values = [self.Parameter(1.25, [0., 2.]), self.Parameter(0., string="Infinity")]
         original = json.dumps(list(zip(names, map(_scene_fields, values))),
@@ -114,8 +114,8 @@ class SearchTest(unittest.TestCase):
         r=result(3,.59,True)
         self.assertTrue(complete_result(r,3,.59))
         self.assertFalse(complete_result(r,3,.59,robot_name="robot3"))
-        r["painting_plan"].update(robot="robot3",frame="openarmx_robot3_body_link0",
-            joint_names=[f"openarmx_robot3_left_joint{i}" for i in range(1,8)])
+        r["painting_plan"].update(robot="robot3",frame="legacy7_robot3_body_link0",
+            joint_names=[f"legacy7_robot3_left_joint{i}" for i in range(1,8)])
         self.assertTrue(complete_result(r,3,.59,robot_name="robot3"))
         self.assertFalse(complete_result(r,3,.59))
         r["painting_plan"]["joint_names"].reverse()
@@ -176,7 +176,7 @@ class SearchTest(unittest.TestCase):
         with patch("core.trajectory_reachability.analyze_interactive_trajectory",analyse), \
              patch("core.trajectory_x_search.SceneSession",Primary), \
              patch("core.at3_parallel.Pool",side_effect=AssertionError("Unexpected isolated worker")), \
-             patch.dict("os.environ",{"OPENARMX_AT2_WORKERS":"4","OPENARMX_AT2_BENCHMARK":"1"}):
+             patch.dict("os.environ",{"AUBO_AT2_WORKERS":"4","AUBO_AT2_BENCHMARK":"1"}):
             report=search(self.records,np.eye(4),"mm",ROOT/"reachability",**kwargs)
         self.assertEqual(calls,[(1,.5),(2,.8)])
         self.assertEqual([g["selected_x_m"] for g in report["groups"]],[.5,None])
@@ -330,7 +330,7 @@ class RuntimeTest(unittest.TestCase):
     def setUp(self):
         self.nodes=[("move_group","/"),*((name,"/") for name in OFFLINE_PUBLISHERS)]
         self.publishers=[(OFFLINE_PUBLISHERS[0],"/")]
-        self.description=('<robot name="openarmx"><link name="world"/><link name="'+FRAME+'"/>'
+        self.description=('<robot name="legacy7"><link name="world"/><link name="'+FRAME+'"/>'
             '<joint name="world_joint" type="fixed"><parent link="world"/><child link="'+FRAME+'"/>'
             '<origin xyz="0 0 0" rpy="0 0 0"/></joint>'
             +''.join(f'<joint name="{j}" type="revolute"/>' for j in JOINTS)+'</robot>')

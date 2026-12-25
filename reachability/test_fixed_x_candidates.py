@@ -123,7 +123,7 @@ class CacheTests(unittest.TestCase):
     def test_editor_passes_private_cache_only_for_adaptive_analysis(self):
         import importlib.util
         import csv
-        path=Path(__file__).resolve().parents[1]/"openarmx-painting-robot/core/trajectory_reachability.py"
+        path=Path(__file__).resolve().parents[1]/"aubo-painting-robot/core/trajectory_reachability.py"
         spec=importlib.util.spec_from_file_location("cache_bridge",path)
         bridge=importlib.util.module_from_spec(spec)
         spec.loader.exec_module(bridge)

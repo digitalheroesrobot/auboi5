@@ -8,20 +8,20 @@ import sys
 import time
 
 NAMESPACE = '/robot3'
-BASE = 'openarmx_robot3_body_link0'
-TIP = 'openarmx_robot3_left_hand_tcp'
-JOINTS = [f'openarmx_robot3_left_joint{i}' for i in range(1, 8)]
+BASE = 'legacy7_robot3_body_link0'
+TIP = 'legacy7_robot3_left_hand_tcp'
+JOINTS = [f'legacy7_robot3_left_joint{i}' for i in range(1, 8)]
 PUBLISHERS = ('robot3_reachability_joint_state_publisher', 'robot3_reachability_robot_state_publisher')
 
 
 def verify_model(description, robot_name="robot3"):
     if robot_name not in ("robot2","robot3"): raise ValueError("Unsupported scoped robot")
-    base=f"openarmx_{robot_name}_body_link0"
-    tip=f"openarmx_{robot_name}_left_hand_tcp"
-    joints=[f"openarmx_{robot_name}_left_joint{i}" for i in range(1,8)]
+    base=f"legacy7_{robot_name}_body_link0"
+    tip=f"legacy7_{robot_name}_left_hand_tcp"
+    joints=[f"legacy7_{robot_name}_left_joint{i}" for i in range(1,8)]
     import xml.etree.ElementTree as ET
     root = ET.fromstring(description)
-    if (root.tag != 'robot' or root.get('name') != f'openarmx_{robot_name}'
+    if (root.tag != 'robot' or root.get('name') != f'legacy7_{robot_name}'
             or not {base, tip} <= {x.get('name') for x in root.findall('link')}
             or not set(joints) <= {x.get('name') for x in root.findall('joint')}
             or any(x.tag.rsplit('}', 1)[-1] in ('ros2_control', 'hardware') for x in root.iter())):
@@ -46,7 +46,7 @@ def main(robot_name="robot3"):
                 'FASTDDS_DEFAULT_PROFILES_FILE', 'FASTRTPS_DEFAULT_PROFILES_FILE', 'CYCLONEDDS_URI'):
         os.environ.pop(key, None)
     os.environ['ROS_LOCALHOST_ONLY'] = '1'
-    os.environ['OPENARMX_ANALYSIS_ROBOT'] = robot_name
+    os.environ['LEGACY7_ANALYSIS_ROBOT'] = robot_name
     os.environ['ROS_AUTOMATIC_DISCOVERY_RANGE'] = 'LOCALHOST'
     import rclpy
     from rclpy.context import Context
@@ -82,7 +82,7 @@ def main(robot_name="robot3"):
     try:
         for domain in domains:
             if domain == host_domain: continue
-            candidate = open(f'/tmp/openarmx-{robot_name}-analysis-{os.getuid()}-{domain}.lock', 'a')
+            candidate = open(f'/tmp/legacy7-{robot_name}-analysis-{os.getuid()}-{domain}.lock', 'a')
             try: fcntl.flock(candidate, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError: candidate.close(); continue
             os.environ['ROS_DOMAIN_ID'] = str(domain)
@@ -95,7 +95,7 @@ def main(robot_name="robot3"):
         if stopped(): return 130
         if lock is None: raise RuntimeError(f'No unused localhost {robot_name} analysis domain')
         print(f'[{robot_name.upper()}] Starting dedicated hardware-free MoveIt in domain {domain}', flush=True)
-        launch = subprocess.Popen(['ros2','launch', 'openarmx_bimanual_moveit_config',f'{robot_name}_reachability.launch.py'],start_new_session=True)
+        launch = subprocess.Popen(['ros2','launch', 'legacy7_bimanual_moveit_config',f'{robot_name}_reachability.launch.py'],start_new_session=True)
         with probe(domain) as (node,executor):
             deadline = time.monotonic()+65
             needed = {namespace+s for s in ('/move_group/get_parameters','/get_planning_scene','/apply_planning_scene','/check_state_validity','/compute_ik','/compute_cartesian_path','/plan_kinematic_path')}

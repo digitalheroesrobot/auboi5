@@ -1,4 +1,4 @@
-"""Default settings for the integrated OpenArmX workflow."""
+"""Shared defaults for the numerical regression workflow."""
 
 from pathlib import Path
 
@@ -14,7 +14,7 @@ DEFAULT_POSITION = (0.35, 0.65, 0.4)
 DEFAULT_RPY_DEG = (126.2, 17.0, -73.0)
 
 # Local base link used by the existing single-arm MoveIt planning model.
-DEFAULT_FRAME = "openarmx_body_link0"
+DEFAULT_FRAME = "legacy7_body_link0"
 DEFAULT_SEARCH_SCRIPT = PROJECT_DIR / "Reachability_Search.py"
-DEFAULT_REPORT_CSV = PROJECT_DIR / "openarmx_left_sequential_path_report.csv"
-DEFAULT_TRAJECTORY_CSV = PROJECT_DIR / "openarmx_left_sequential_joint_trajectory.csv"
+DEFAULT_REPORT_CSV = PROJECT_DIR / "aubo_sequential_path_report.csv"
+DEFAULT_TRAJECTORY_CSV = PROJECT_DIR / "aubo_sequential_joint_trajectory.csv"

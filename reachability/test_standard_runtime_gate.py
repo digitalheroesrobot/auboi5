@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 ROOT=Path(__file__).resolve().parents[1]
-APP=ROOT/"openarmx-painting-robot"/"app"
+APP=ROOT/"aubo-painting-robot"/"app"
 
 
 def load_method(path, class_name, method, namespace):
@@ -48,7 +48,7 @@ class StandardRuntimeGateTests(unittest.TestCase):
                     current_stage1_result={"patch_labels":[41]},current_stage2_result={"face_status_labels":[1]},
                     coordinate_unit="mm", world_robot_settings={"product_world_configured":True,"robots":{"robot1":{}}},
                     robot_settings={"painting_speed_mm_s":150,"waypoint_spacing_mm":5},
-                    project_root=ROOT/"openarmx-painting-robot",_workspace_runtime_ready=False,
+                    project_root=ROOT/"aubo-painting-robot",_workspace_runtime_ready=False,
                     _runtime_retry_busy=True,_standard_pending_worker=None)
                 window.viewer=Mock(_interactive_pending_spray_strokes=[],
                     _interactive_spray_stroke_input_poses=[],_interactive_spray_recording=False)

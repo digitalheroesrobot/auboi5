@@ -12,13 +12,13 @@ import threading
 import numpy as np
 
 MODES=("auto","cpu","gpu")
-CONFIG=Path(__file__).resolve().parents[1]/"openarmx-painting-robot/config/robot_settings.json"
+CONFIG=Path(__file__).resolve().parents[1]/"aubo-painting-robot/config/robot_settings.json"
 _LOCK=threading.Lock()
 _BACKENDS={}
 
 
 def configured_mode():
-    override=os.environ.get("OPENARMX_COMPUTE_BACKEND")
+    override=os.environ.get("AUBO_COMPUTE_BACKEND")
     if override is not None:
         return override.lower() if override.lower() in MODES else "cpu"
     try:

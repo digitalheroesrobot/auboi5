@@ -12,7 +12,7 @@ import unittest
 from unittest.mock import patch
 
 from Robot1_Readiness import evaluate, graph_snapshot, JOINTS, PARAM_PREFIX, TRAJECTORY_SERVICES
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"openarmx-painting-robot"))
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"aubo-painting-robot"))
 from core.robot1_reachability_runtime import Robot1ReachabilityRuntime, AbandonedLaunch
 
 
@@ -348,7 +348,7 @@ class AbandonedRuntimeTests(unittest.TestCase):
         boot.parent.mkdir(parents=True)
         boot.write_text("test-boot")
         self.env=patch.dict(os.environ,{"ROS_DOMAIN_ID":"25","ROS_LOCALHOST_ONLY":"0",
-            "OPENARMX_ROS_OWNER":str(self.runtime.workspace_root)+":painting"},clear=True)
+            "LEGACY7_ROS_OWNER":str(self.runtime.workspace_root)+":painting"},clear=True)
         self.env.start()
         self.addCleanup(self.env.stop)
         self.runtime.launch_lock_path.touch()
@@ -367,10 +367,10 @@ class AbandonedRuntimeTests(unittest.TestCase):
         (proc/"stat").write_text(f"{pid} (ros2) "+" ".join(fields))
         (proc/"cmdline").write_bytes(b"\0".join(
             os.fsencode(arg) for arg in ("/usr/bin/python3","/opt/ros/humble/bin/ros2",
-                "launch","openarmx_bimanual_moveit_config",launch))+b"\0")
+                "launch","legacy7_bimanual_moveit_config",launch))+b"\0")
         env=[f"ROS_DOMAIN_ID={domain}","ROS_LOCALHOST_ONLY=0"]
         if owner:
-            env.append(f"OPENARMX_ROS_OWNER={self.runtime.workspace_root}:painting")
+            env.append(f"LEGACY7_ROS_OWNER={self.runtime.workspace_root}:painting")
         (proc/"environ").write_bytes(b"\0".join(map(os.fsencode,env))+b"\0")
         if not (proc/"cwd").exists():
             (proc/"cwd").symlink_to(self.runtime.workspace_root)
@@ -396,7 +396,7 @@ class AbandonedRuntimeTests(unittest.TestCase):
                          AbandonedLaunch(1234,1911,100))
 
     def test_non_painting_app_cannot_recover(self):
-        with patch.dict(os.environ,{"OPENARMX_ROS_OWNER":"other:control"}), \
+        with patch.dict(os.environ,{"LEGACY7_ROS_OWNER":"other:control"}), \
              patch("core.robot1_reachability_runtime.signal.pidfd_send_signal") as send:
             self.assertFalse(self.runtime._recover_abandoned_launch())
             send.assert_not_called()

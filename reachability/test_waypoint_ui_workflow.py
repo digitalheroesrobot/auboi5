@@ -8,7 +8,7 @@ from types import SimpleNamespace, MethodType
 from unittest.mock import Mock
 import numpy as np
 
-ROOT=Path(__file__).resolve().parents[1]/"openarmx-painting-robot"
+ROOT=Path(__file__).resolve().parents[1]/"aubo-painting-robot"
 
 def handler(filename,name,**namespace):
     tree=ast.parse((ROOT/filename).read_text())

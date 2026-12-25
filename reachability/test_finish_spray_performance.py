@@ -10,7 +10,7 @@ from vtkmodules.vtkFiltersModeling import vtkCollisionDetectionFilter
 from vtkmodules.vtkFiltersSources import vtkSphereSource
 
 # Extract only dependency-free viewer methods; no Qt display is required.
-VIEWER=Path(__file__).resolve().parents[1]/"openarmx-painting-robot/ui/viewer_3d.py"
+VIEWER=Path(__file__).resolve().parents[1]/"aubo-painting-robot/ui/viewer_3d.py"
 
 
 def method(name, path=VIEWER, **extra):

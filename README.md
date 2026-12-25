@@ -1,19 +1,16 @@
 # AUBO i5 painting robot workspace
 
-An incremental six-axis port of the OpenArmX painting application. The current
-milestone includes the planning-only MoveIt simulation, robot/TCP preview inside
-the painting GUI, a shared configurable sprayer tool, and a six-axis ATX
-pose-feasibility adapter. The original analysis algorithms are reused; AT2–AT5
-still require six-axis integration and validation.
+A six-axis industrial painting application with a planning-only MoveIt simulation,
+configurable sprayer TCP, CAD-based waypoint generation, and the ATX–AT5
+validation and trajectory export workflow for three logical AUBO stations.
 
 ## Layout
 
-- `src/aubo_ros2_driver/`: pinned official AuboRobot driver/description submodules.
+- `src/aubo_ros2_driver/`: pinned official AuboRobot driver/description submodule.
 - `src/auboi5_painting_moveit/`: isolated MoveIt simulation and shared TCP model.
-- `openarmx-painting-robot/`: painting application, AUBO GUI entry point, TCP/robot preview.
-- `reachability/`: original ATX–AT5 code plus the isolated AUBO ATX adapter.
-- `scripts/`: unchanged legacy scripts.
-- `docs/openarmx-legacy-setup.md`: historical OpenArmX installation reference, **not** the AUBO installation guide.
+- `aubo-painting-robot/`: painting application, AUBO GUI and TCP/robot preview.
+- `reachability/`: numerical planners and isolated six-axis analysis workers.
+- `scripts/build.sh`: build only the AUBO description and planning simulation.
 
 ## 1. Prerequisites
 
@@ -123,7 +120,7 @@ Use a separate GUI virtual environment (no ROS imports in the GUI process).
 Install only once, or update whenever requirements change:
 
 ```bash
-cd ~/aubo_ros_ws/openarmx-painting-robot
+cd ~/aubo_ros_ws/aubo-painting-robot
 /usr/bin/python3 -m venv venv
 venv/bin/python -m pip install --upgrade pip
 venv/bin/python -m pip install -r requirements.txt
@@ -132,7 +129,7 @@ bash run.sh
 
 If the dependencies are already installed in another Python environment,
 `bash run.sh` will detect it; optionally set
-`OPENARMX_APP_PYTHON=/path/to/python`. If Qt reports missing xcb libraries,
+`AUBO_APP_PYTHON=/path/to/python`. If Qt reports missing xcb libraries,
 install the required system libraries for your desktop (for example
 `sudo apt install libxcb-cursor0 libgl1 libegl1`).
 
@@ -157,7 +154,7 @@ not three independently running MoveIt sessions.
 - ATX uses one isolated simulation session, serializes scene ownership,
   and preserves the selected X window, conveyor timing and side-surface
   optimizer. Saved AUBO ATX JSON is bound to the exact robot and TCP model;
-  OpenArmX catalogues cannot be reused. Restart MoveIt after TCP edits.
+  Catalogues from other robot models cannot be reused. Restart MoveIt after TCP edits.
 - ATX is pose feasibility only, not continuous motion certification.
   GPU acceleration is not enabled for the AUBO adapter yet.
 - Apply the selected ATX groups and finish the spray path. Run **ANALYSE TRAJECTORY 2** for the fixed-X preflight, or **ANALYSE TRAJECTORY 3** to search candidate X stations. Then run **ANALYSE TRAJECTORY 4** for moving-conveyor painting validation and the matched compensated CSV/joint JSON.
@@ -202,22 +199,31 @@ The GUI preview currently uses the standard pinned model; custom-model GUI
 integration will require an explicit matching model adapter. The simulated
 velocity and acceleration caps are test values, not manufacturer specifications.
 
-Run the AUBO GUI via `bash run.sh`, not the historical `app.main` entry point
-(which starts the OpenArmX-specific runtime). AT2–AT5 and matched six-joint CSV/JSON export use the AUBO six-axis adapter. Standard reachability-driven waypoint generation and legacy executable plan export remain deliberately gated. All AUBO dynamics checks use the live configured simulation limits, not the historical OpenArmX 25/20 rad/s² hypothetical envelopes. Legacy OpenArmX
+Run the AUBO GUI via `bash run.sh` or `python -m app.main` from the application directory. AT2–AT5 and matched six-joint CSV/JSON export use the AUBO six-axis adapter. Standard reachability-driven waypoint generation and legacy executable plan export remain deliberately gated. All AUBO dynamics checks use the live configured simulation limits, not historical seven-axis hypothetical acceleration envelopes. Other robot-model
 ATX JSON is rejected; new AUBO ATX JSON is supported. Custom i5FB models
 are not yet supported by the GUI ATX adapter. Unvalidated geometric route CSVs may still
 be saved; they are not execution files. Neither the model preview nor a
 successful smoke test certifies coating or physical robot motion.
 
-## 7. Tests
+## 7. Application folder migration
+
+The application folder is now `aubo-painting-robot`. After pulling, create a
+fresh virtual environment in that directory (Python virtual environments are
+not reliably relocatable). Existing local virtual environments, results and
+custom settings in a retired directory are not deleted by this update.
+Keep a backup and copy only the user data you need. Review the station and
+conveyor settings in the new AUBO-specific application settings before ATX.
+Diagnostic archives are now written under `~/.cache/auboi5/`.
+
+## 8. Tests
 
 ```bash
 cd ~/aubo_ros_ws/src/auboi5_painting_moveit
 PYTHONPATH=. python3 -m unittest discover -s test -v
-cd ~/aubo_ros_ws/openarmx-painting-robot
+cd ~/aubo_ros_ws/aubo-painting-robot
 venv/bin/python -m unittest discover -s tests -p "test_aubo*.py" -v
 cd ~/aubo_ros_ws/reachability
-PYTHONPATH=../src/auboi5_painting_moveit:../openarmx-painting-robot python3 -m unittest test_aubo_atx test_aubo_motion -v
+PYTHONPATH=../src/auboi5_painting_moveit:../aubo-painting-robot python3 -m unittest test_aubo_atx test_aubo_motion -v
 ```
 
 For tests against the pinned vendor model, set `AUBO_TEST_MODEL_DIR` to a

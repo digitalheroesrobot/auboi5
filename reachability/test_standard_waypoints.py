@@ -10,7 +10,7 @@ import time
 from unittest.mock import patch
 import numpy as np
 from scipy.spatial.transform import Rotation
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"openarmx-painting-robot"))
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"aubo-painting-robot"))
 from core.standard_waypoints import (generate, route_records, patch_neighbors, connected_patches,
     preview_world_points, preview_world_camera, generate_and_screen, PROGRESS_PREFIX,
     visible_patch_ids, surface_list_state, prune_geometric_rejections)

@@ -79,7 +79,7 @@ class WorldXTests(unittest.TestCase):
         np.testing.assert_allclose(center,[0,0,0])
 
     def test_bridge_metadata_and_floor_survive_transform(self):
-        path=Path(__file__).resolve().parents[1]/"openarmx-painting-robot/core/trajectory_reachability.py"
+        path=Path(__file__).resolve().parents[1]/"aubo-painting-robot/core/trajectory_reachability.py"
         spec=importlib.util.spec_from_file_location("bridge",path)
         module=importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
         records=[{"nozzle_point_product":[0,0,0],"surface_point_product":[0,0,50],

@@ -17,7 +17,7 @@ Selection:
 
 Each completed generation saves a separate JSON file in:
 ```
-${XDG_DATA_HOME:-$HOME/.local/share}/openarmx-painting-robot/world_x_candidates/
+${XDG_DATA_HOME:-$HOME/.local/share}/aubo-painting-robot/world_x_candidates/
 ```
 
 The result report shows the file path, candidate counts, scores and ranges.

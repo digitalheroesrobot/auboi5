@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Sequential OpenArmX left-arm TCP path builder.
+Sequential robot TCP path builder.
 
 Input CSV columns:
   t,x,y,z,qx,qy,qz,qw,group_id
@@ -23,7 +23,7 @@ Behavior:
 - Plans and collision-checks every accepted segment.
 - No trajectory is executed.
 
-Run after sourcing ROS 2 and the OpenArmX workspace.
+Run inside the verified AUBO analysis worker.
 """
 
 import argparse
@@ -60,16 +60,16 @@ from rcl_interfaces.srv import GetParameters
 from rcl_interfaces.msg import ParameterType
 
 LEFT_JOINTS = [
-    f"openarmx_left_joint{i}" for i in range(1, 8)
+    f"legacy7_left_joint{i}" for i in range(1, 8)
 ]
 
-TCP_LINK = "openarmx_left_hand_tcp"
+TCP_LINK = "legacy7_left_hand_tcp"
 GROUP_NAME = "left_arm"
 ANALYSIS_ROBOT = "robot1"
 SERVICE_NAMESPACE = ""
 from Joint_Dimensions import aubo_context
 _aubo=aubo_context()
-_scoped_robot=os.environ.get("OPENARMX_ANALYSIS_ROBOT")
+_scoped_robot=os.environ.get("LEGACY7_ANALYSIS_ROBOT")
 if _aubo is not None:
     LEFT_JOINTS=_aubo["joints"]
     TCP_LINK=_aubo["tip"]
@@ -520,7 +520,7 @@ class SequentialPathBuilder(Node):
 
     def __init__(self, args):
         super().__init__(
-            "openarmx_left_sequential_path_builder"
+            "aubo_sequential_path_builder"
         )
 
         self.args = args
@@ -562,7 +562,7 @@ class SequentialPathBuilder(Node):
 
         self.marker_pub = self.create_publisher(
             MarkerArray,
-            "/openarmx/left_sequential_tcp_path",
+            "/aubo/painting/sequential_tcp_path",
             10
         )
 
@@ -2275,7 +2275,7 @@ def parse_args():
 
     p.add_argument(
         "--input-csv",
-        default="openarmx_user_tcp_waypoints.csv"
+        default="aubo_tcp_waypoints.csv"
     )
 
     p.add_argument(
@@ -2373,12 +2373,12 @@ def parse_args():
 
     p.add_argument(
         "--report-csv",
-        default="openarmx_left_sequential_path_report.csv"
+        default="aubo_sequential_path_report.csv"
     )
 
     p.add_argument(
         "--trajectory-csv",
-        default="openarmx_left_sequential_joint_trajectory.csv"
+        default="aubo_sequential_joint_trajectory.csv"
     )
 
     p.add_argument(
@@ -2397,7 +2397,7 @@ def parse_args():
 
     p.add_argument(
         "--reachability-csv",
-        default="openarmx_left_reachability_results.csv",
+        default="aubo_reachability_results.csv",
         help="Final TCP reachability and candidate-point results CSV"
     )
 
@@ -2475,7 +2475,7 @@ def main():
             rclpy.shutdown()
 
     print(
-        "\nOPENARMX LEFT SEQUENTIAL PATH SUMMARY"
+        "\nAUBO SEQUENTIAL PATH SUMMARY"
     )
 
     print(

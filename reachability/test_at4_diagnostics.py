@@ -45,7 +45,7 @@ class DiagnosticsTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,"AT4 diagnostic archive:") as caught:
                 run_at4(groups,np.zeros((3,3)),np.zeros((1,3),int),np.eye(4),
                         dict(conveyor=.03),Path(d)/"reachability")
-            archive,=list((Path(d)/".cache/openarmx/at4_failures").glob("*.zip"))
+            archive,=list((Path(d)/".cache/auboi5/at4_failures").glob("*.zip"))
             self.assertIn(str(archive),str(caught.exception))
             with zipfile.ZipFile(archive) as z:
                 self.assertEqual(z.read("trace.log"),b"first line\n[AT4 FAILED] last line\n")

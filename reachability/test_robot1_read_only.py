@@ -91,7 +91,7 @@ class ConveyorSettingsTests(unittest.TestCase):
                      "QHBoxLayout","QLabel","QLineEdit","QMessageBox","QPushButton",
                      "QScrollArea","QStyle","QVBoxLayout","QWidget"):
             setattr(widgets,name,type(name,(),{}))
-        path=Path(__file__).resolve().parents[1]/"openarmx-painting-robot/ui/world_robot_settings.py"
+        path=Path(__file__).resolve().parents[1]/"aubo-painting-robot/ui/world_robot_settings.py"
         spec=importlib.util.spec_from_file_location("workspace_test_settings",path)
         module=importlib.util.module_from_spec(spec)
         with patch.dict(sys.modules,{"PySide6":types.ModuleType("PySide6"),

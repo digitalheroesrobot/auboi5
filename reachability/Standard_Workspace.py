@@ -154,7 +154,7 @@ def main():
     robots={k:np.asarray(v) for k,v in request["world_robots"].items()}
     if set(robots) in ({"robot2"},{"robot3"}):
         robot_name=next(iter(robots))
-        if os.environ.get("OPENARMX_ANALYSIS_ROBOT")!=robot_name or os.environ.get("ROS_LOCALHOST_ONLY")!="1":
+        if os.environ.get("LEGACY7_ANALYSIS_ROBOT")!=robot_name or os.environ.get("ROS_LOCALHOST_ONLY")!="1":
             raise RuntimeError("Workspace request does not match isolated robot")
         if robot_name=="robot2":
             from Robot2_Analysis import BASE as base,TIP as tip,JOINTS as joints,NAMESPACE as ns,graph,verify_model
@@ -162,7 +162,7 @@ def main():
             from Robot3_Analysis import BASE as base,TIP as tip,JOINTS as joints,NAMESPACE as ns,graph,verify_model
         snapshot=lambda n:graph(n)
     else:
-        if os.environ.get("OPENARMX_ANALYSIS_ROBOT") not in (None,"","robot1") or set(robots)!={"robot1"}:
+        if os.environ.get("LEGACY7_ANALYSIS_ROBOT") not in (None,"","robot1") or set(robots)!={"robot1"}:
             raise RuntimeError("Workspace requires exactly one matching robot model")
         base,tip,joints,ns=BASE,TIP,JOINTS,""
         snapshot=graph_snapshot

@@ -12,7 +12,7 @@ import numpy as np
 from test_unconditional_csv_export import load_methods
 from core.waypoint_display import UNANALYZED_COLOR,PASSED_COLOR,CORRECTED_COLOR,FAILED_COLOR,ROUTE_LINE_COLOR,ENDPOINT_COLOR,DYNAMIC_BLOCKED_COLOR
 
-VIEWER = Path(__file__).resolve().parents[1] / "openarmx-painting-robot/ui/viewer_3d.py"
+VIEWER = Path(__file__).resolve().parents[1] / "aubo-painting-robot/ui/viewer_3d.py"
 
 
 class PolyData:

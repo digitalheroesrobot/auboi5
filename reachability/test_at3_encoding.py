@@ -10,7 +10,7 @@ from unittest.mock import patch
 import numpy as np
 
 ROOT=Path(__file__).resolve().parents[1]
-sys.path.insert(0,str(ROOT/"openarmx-painting-robot"))
+sys.path.insert(0,str(ROOT/"aubo-painting-robot"))
 from core.robot1_reachability_runtime import Robot1ReachabilityRuntime
 from core.trajectory_x_search import SceneSession
 from core.trajectory_reachability import analyze_interactive_trajectory
