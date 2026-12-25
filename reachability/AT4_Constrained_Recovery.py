@@ -4,6 +4,7 @@ Bounded sparse trust-region least squares proposes joint control updates
 against derivative hull and task-space residuals. The nonlinear merit is
 evaluated after every step. Nothing here replaces AT4's independent dense certification.
 """
+from Joint_Dimensions import joint_count
 import math
 import time
 
@@ -177,7 +178,7 @@ def constrained_spline_candidates(ts, targets, seed, model, limits, velocity,
     rotations = np.asarray([r for _,r in targets], float)
     target_p = np.column_stack([np.interp(grid,ts,xyz[:,j]) for j in range(3)])
     target_r = Slerp(ts,Rotation.from_matrix(rotations))(grid).as_matrix()
-    seed_grid = np.column_stack([np.interp(grid,ts,seed[:,j]) for j in range(7)])
+    seed_grid = np.column_stack([np.interp(grid,ts,seed[:,j]) for j in range(joint_count())])
     low, high = model.lower+1e-9, model.upper-1e-9
     velocity, offset = np.asarray(velocity,float),np.asarray(offset,float)
     if surface is not None:
@@ -244,7 +245,7 @@ def constrained_spline_candidates(ts, targets, seed, model, limits, velocity,
             limit=np.asarray(limit,float)
             if not np.isfinite(limit).any(): continue
             C=derivative_control_matrix(knots,3,order)
-            J=kron(C,eye(7),format="csr")
+            J=kron(C,eye(joint_count()),format="csr")
             scales=np.tile(limit*.98,C.shape[0])
             mask=np.isfinite(scales)
             dynamic.append((J[mask].multiply((1./scales[mask])[:,None]).tocsr()))
@@ -289,7 +290,7 @@ def constrained_spline_candidates(ts, targets, seed, model, limits, velocity,
             if surface is not None:
                 residues.append(((p+desired_distance[:,None]*r[:,:,2]-desired_aim)/.00005).ravel())
                 if with_jac:
-                    ja=jr.reshape(-1,3,3,7)[:,:,2,:]
+                    ja=jr.reshape(-1,3,3,joint_count())[:,:,2,:]
                     aim_jac=jp+desired_distance[:,None,None]*ja
                     if spatial_side:
                         aim_jac+=(distance_edge[:,None]*r[:,:,2]-hit_edge)[:,:,None]*phase_q[:,None,:]

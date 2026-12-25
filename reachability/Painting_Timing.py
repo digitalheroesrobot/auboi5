@@ -4,6 +4,7 @@ All joints use radians and TCP geometry uses metres. No ROS dependencies.
 Strict retime preserves requested cruise speed. The explicit adaptive policy
 may use a bounded 100–150 mm/s cruise profile, never relaxed joint limits.
 """
+from Joint_Dimensions import joint_count
 import math
 import numpy as np
 from scipy.interpolate import CubicSpline, BPoly, PchipInterpolator
@@ -19,8 +20,8 @@ class PlanRejected(ValueError):
 
 def clean_positions(points):
     q = np.asarray(points, dtype=float)
-    if q.ndim != 2 or q.shape[1] != 7 or not len(q) or not np.isfinite(q).all():
-        raise PlanRejected("Invalid seven-joint path")
+    if q.ndim != 2 or q.shape[1] != joint_count() or not len(q) or not np.isfinite(q).all():
+        raise PlanRejected("Invalid robot joint path")
     return q[np.r_[True,np.max(np.abs(np.diff(q,axis=0)),axis=1)>1e-10]]
 
 
@@ -201,7 +202,7 @@ def retime(points, model, velocity, acceleration, *, paint_speed=None, jerk=None
     if len(q)<2:
         return None
     velocity, acceleration = np.asarray(velocity),np.asarray(acceleration)
-    if any(a.shape!=(7,) or not np.isfinite(a).all() or np.any(a<=0)
+    if any(a.shape!=(joint_count(),) or not np.isfinite(a).all() or np.any(a<=0)
            for a in (velocity,acceleration)):
         raise PlanRejected("Missing live velocity or acceleration limits")
     if paint_speed is not None:
@@ -403,7 +404,7 @@ def _short_stroke_retime(points,model,velocity,acceleration,speed,jerk,geometry_
     """Retiming only: no extra paint points or unverified lead-in/out."""
     q=clean_positions(points)
     v,a=np.asarray(velocity),np.asarray(acceleration)
-    if (len(q)<2 or any(x.shape!=(7,) or not np.isfinite(x).all() or np.any(x<=0) for x in (v,a))
+    if (len(q)<2 or any(x.shape!=(joint_count(),) or not np.isfinite(x).all() or np.any(x<=0) for x in (v,a))
             or not np.isfinite(q).all() or np.any(q<model.lower) or np.any(q>model.upper)
             or not np.isfinite(speed) or speed<=0):
         raise PlanRejected("Invalid short-stroke geometry or live limits")
@@ -494,14 +495,14 @@ class _ArcLengthJointPath:
 def retime_actual_tcp_arc(points,model,velocity,acceleration,*,paint_speed,jerk=None,geometry_check):
     """Exact-speed numerical alternatives; every candidate passes original checks."""
     velocity,acceleration=np.asarray(velocity,float),np.asarray(acceleration,float)
-    if any(a.shape!=(7,) or not np.isfinite(a).all() or np.any(a<=0)
+    if any(a.shape!=(joint_count(),) or not np.isfinite(a).all() or np.any(a<=0)
            for a in (velocity,acceleration)):
         raise PlanRejected("Missing live velocity or acceleration limits")
     if not math.isfinite(paint_speed) or paint_speed<=0 or not callable(geometry_check):
         raise PlanRejected("Invalid exact TCP arc-length timing request")
     if jerk is not None:
         jerk=np.asarray(jerk,float)
-        if jerk.shape!=(7,) or np.isnan(jerk).any() or np.any(jerk<=0):
+        if jerk.shape!=(joint_count(),) or np.isnan(jerk).any() or np.any(jerk<=0):
             raise PlanRejected("Invalid live jerk limits")
     q=clean_positions(points)
     xyz=np.asarray([model.fk(a)[0] for a in q])
@@ -548,8 +549,8 @@ def retime_side_window(points, model, velocity, acceleration, *, paint_speed, wi
     if (len(q)<2 or len(q)>2048 or not callable(geometry_check)
             or not np.isfinite([paint_speed,window,maximum_speed]).all()
             or not 0<paint_speed<=maximum_speed<=SIDE_MAX_SPEED_M_S or window<=0
-            or any(x.shape!=(7,) or not np.isfinite(x).all() or np.any(x<=0) for x in (v,a))
-            or (j is not None and (j.shape!=(7,) or np.isnan(j).any() or np.any(j<=0)))
+            or any(x.shape!=(joint_count(),) or not np.isfinite(x).all() or np.any(x<=0) for x in (v,a))
+            or (j is not None and (j.shape!=(joint_count(),) or np.isnan(j).any() or np.any(j<=0)))
             or np.any(q<model.lower-1e-9) or np.any(q>model.upper+1e-9)):
         raise PlanRejected("Invalid side adaptive window or joint path")
     xyz=np.asarray([model.fk(x)[0] for x in q])
@@ -571,7 +572,7 @@ def retime_side_window(points, model, velocity, acceleration, *, paint_speed, wi
         dt=distribute(weights)
         for _ in range(36):
             t=np.r_[0.,np.cumsum(dt)];t[-1]=window
-            curve=BPoly.from_power_basis(CubicSpline(t,q,axis=0,bc_type=((1,np.zeros(7)),(1,np.zeros(7)))))
+            curve=BPoly.from_power_basis(CubicSpline(t,q,axis=0,bc_type=((1,np.zeros(joint_count())),(1,np.zeros(joint_count())))))
             ratios=np.maximum(np.max(np.abs(curve.derivative(1).c)/v,axis=(0,2)),
                               np.sqrt(np.max(np.abs(curve.derivative(2).c)/a,axis=(0,2))))
             if j is not None:
@@ -624,7 +625,7 @@ def exterior_proposal_clock(q,xyz,v,a,window,cap,stop=lambda:None):
     for _ in range(25):
         stop()
         t=np.r_[0.,np.cumsum(dt)];t[-1]=window
-        c=CubicSpline(t,q,axis=0,bc_type=((1,np.zeros(7)),(1,np.zeros(7))))
+        c=CubicSpline(t,q,axis=0,bc_type=((1,np.zeros(joint_count())),(1,np.zeros(joint_count()))))
         probe=t[:-1,None]+np.diff(t)[:,None]*np.array([0.,.5,1.])
         ratios=np.maximum(np.max(np.abs(c(probe,1))/v,axis=(1,2)),
                           np.sqrt(np.max(np.abs(c(probe,2))/a,axis=(1,2))))
@@ -654,8 +655,8 @@ def retime_exterior_window(points, model, velocity, acceleration, *, paint_speed
     if (not 2<=len(q)<=2048 or not callable(geometry_check)
             or not np.isfinite([paint_speed,window,maximum_speed]).all()
             or not 0<paint_speed<=maximum_speed<=SIDE_MAX_SPEED_M_S or window<=0
-            or any(x.shape!=(7,) or not np.isfinite(x).all() or np.any(x<=0) for x in (v,a))
-            or (j is not None and (j.shape!=(7,) or np.isnan(j).any() or np.any(j<=0)))
+            or any(x.shape!=(joint_count(),) or not np.isfinite(x).all() or np.any(x<=0) for x in (v,a))
+            or (j is not None and (j.shape!=(joint_count(),) or np.isnan(j).any() or np.any(j<=0)))
             or np.any(q<model.lower-1e-9) or np.any(q>model.upper+1e-9)):
         raise PlanRejected("Invalid exterior adaptive window or joint path")
     xyz=np.asarray([model.fk(x)[0] for x in q])
@@ -700,7 +701,7 @@ def retime_exterior_window(points, model, velocity, acceleration, *, paint_speed
         for iteration in range(32):
             stop()
             t=np.r_[0.,np.cumsum(dt)];t[-1]=window
-            curve=BPoly.from_power_basis(CubicSpline(t,q,axis=0,bc_type=((1,np.zeros(7)),(1,np.zeros(7)))))
+            curve=BPoly.from_power_basis(CubicSpline(t,q,axis=0,bc_type=((1,np.zeros(joint_count())),(1,np.zeros(joint_count())))))
             # Use actual extrema of polynomial derivatives for clock guidance.
             # The final Bernstein subdivision remains the hard certificate.
             probe=t[:-1,None]+np.diff(t)[:,None]*np.array([0.,.25,.5,.75,1.])
@@ -874,12 +875,12 @@ def retime_transfer_exact(points, model, velocity, acceleration, *, jerk=None):
     if len(q)<2:
         return None
     velocity,acceleration=np.asarray(velocity),np.asarray(acceleration)
-    if any(x.shape!=(7,) or not np.isfinite(x).all() or np.any(x<=0)
+    if any(x.shape!=(joint_count(),) or not np.isfinite(x).all() or np.any(x<=0)
            for x in (velocity,acceleration)):
         raise TransferPathRejected("Missing live velocity or acceleration limits")
     if jerk is not None:
         jerk=np.asarray(jerk)
-        if jerk.shape!=(7,) or np.isnan(jerk).any() or np.any(jerk<=0):
+        if jerk.shape!=(joint_count(),) or np.isnan(jerk).any() or np.any(jerk<=0):
             raise TransferPathRejected("Invalid live jerk limits")
     # Subdivide the single scalar quintic for tight Bernstein derivative bounds,
     # preserving exactly the same polynomial (not approximating its geometry).
@@ -905,9 +906,9 @@ def retime_transfer_exact(points, model, velocity, acceleration, *, jerk=None):
     times_ns=np.r_[0,np.cumsum(np.repeat(duration_ns//4,4))]
     times=times_ns/1e9
     dt=duration_ns/1e9
-    pos=np.concatenate((q[:1],(q[:-1,None,:]+progress[None,1:,None]*delta[:,None,:]).reshape(-1,7)))
-    vel=np.concatenate((np.zeros((1,7)),(rate[None,1:,None]*delta[:,None,:]/dt[:,None,None]).reshape(-1,7)))
-    acc=np.concatenate((np.zeros((1,7)),(accel[None,1:,None]*delta[:,None,:]/dt[:,None,None]**2).reshape(-1,7)))
+    pos=np.concatenate((q[:1],(q[:-1,None,:]+progress[None,1:,None]*delta[:,None,:]).reshape(-1,joint_count())))
+    vel=np.concatenate((np.zeros((1,joint_count())),(rate[None,1:,None]*delta[:,None,:]/dt[:,None,None]).reshape(-1,joint_count())))
+    acc=np.concatenate((np.zeros((1,joint_count())),(accel[None,1:,None]*delta[:,None,:]/dt[:,None,None]**2).reshape(-1,joint_count())))
     # Use exact recorded endpoints rather than roundoff from floating addition.
     pos[::4]=q
     spline=BPoly.from_derivatives(times,np.stack((pos,vel,acc),axis=1))
@@ -928,12 +929,12 @@ def retime_transfer_scurve(points, model, velocity, acceleration, *, jerk=None):
     if len(q)!=2:
         raise TransferPathRejected("S-curve requires two distinct joint states")
     velocity,acceleration=np.asarray(velocity),np.asarray(acceleration)
-    if any(x.shape!=(7,) or not np.isfinite(x).all() or np.any(x<=0)
+    if any(x.shape!=(joint_count(),) or not np.isfinite(x).all() or np.any(x<=0)
            for x in (velocity,acceleration)):
         raise TransferPathRejected("Missing live velocity or acceleration limits")
     if jerk is not None:
         jerk=np.asarray(jerk)
-        if jerk.shape!=(7,) or np.isnan(jerk).any() or np.any(jerk<=0):
+        if jerk.shape!=(joint_count(),) or np.isnan(jerk).any() or np.any(jerk<=0):
             raise TransferPathRejected("Invalid live jerk limits")
     delta=q[1]-q[0]
     active=np.abs(delta)>0.
@@ -1005,12 +1006,12 @@ def retime_transfer_blended(points, model, velocity, acceleration, *, jerk=None,
     if len(q)<3:
         raise TransferPathRejected("No intermediate corner to blend")
     velocity,acceleration=np.asarray(velocity),np.asarray(acceleration)
-    if any(x.shape!=(7,) or not np.isfinite(x).all() or np.any(x<=0)
+    if any(x.shape!=(joint_count(),) or not np.isfinite(x).all() or np.any(x<=0)
            for x in (velocity,acceleration)):
         raise TransferPathRejected("Missing live velocity or acceleration limits")
     if jerk is not None:
         jerk=np.asarray(jerk)
-        if jerk.shape!=(7,) or np.isnan(jerk).any() or np.any(jerk<=0):
+        if jerk.shape!=(joint_count(),) or np.isnan(jerk).any() or np.any(jerk<=0):
             raise TransferPathRejected("Invalid live jerk limits")
     if not math.isfinite(blend_radius) or blend_radius<=0 or np.any(q<model.lower-1e-9) or np.any(q>model.upper+1e-9):
         raise TransferPathRejected("Invalid blend radius or source joint position")
@@ -1018,7 +1019,7 @@ def retime_transfer_blended(points, model, velocity, acceleration, *, jerk=None,
     length=np.linalg.norm(delta,axis=1)
     direction=delta/length[:,None]
     knots=[q[0]]
-    tangent=[np.zeros(7)]
+    tangent=[np.zeros(joint_count())]
     # (maximum endpoint control displacement, weighted joint travel)
     pieces=[]
     previous=q[0]
@@ -1034,7 +1035,7 @@ def retime_transfer_blended(points, model, velocity, acceleration, *, jerk=None,
         previous=leave
     straight=float(np.linalg.norm(q[-1]-previous))
     pieces.append((1.25*straight,np.abs(q[-1]-previous)))
-    knots.append(q[-1]); tangent.append(np.zeros(7))
+    knots.append(q[-1]); tangent.append(np.zeros(joint_count()))
     knots,tangent=np.asarray(knots),np.asarray(tangent)
     cap=np.asarray([p[0] for p in pieces])
     travel=np.asarray([p[1] for p in pieces])

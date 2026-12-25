@@ -17,10 +17,11 @@ from ui.hud import load_local_fonts, apply_hud_style
 from ui.aubo_robot_dialog import AuboRobotDialog
 
 
-REASON = "AUBO ATX available; AT2–AT5 and validated joint export require the six-axis motion adapter."
+REASON = "AUBO six-axis ATX–AT5 · planning-only simulation · live validation required."
 
 
 class AuboWindow(MainWindow):
+    aubo_simulation = True
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
         self.product_file_settings = QSettings("DigitalHeroesRobot","AuboI5PaintingRobot")
@@ -65,9 +66,11 @@ class AuboWindow(MainWindow):
             from core.aubo_atx import identity
             if getattr(self,"_aubo_atx_model_sha",None) and self._aubo_atx_model_sha!=identity()[1]:
                 self._atx_handoff=None
+                self._confirmed_x_export_state=None
                 self._side_optimization_handoff=None
                 self._refresh_workflow_ui()
                 self.status_bar.showMessage("AUBO TCP changed. Run ATX again before reusing waypoints.",15000)
+            self._trajectory_runtime_ready=False
             self.runtime_readiness_label.setText("AUBO TCP preview closed · recheck after any changes\n"+REASON)
         except Exception as exc:
             QMessageBox.warning(self,"AUBO robot / TCP",str(exc))
@@ -75,10 +78,7 @@ class AuboWindow(MainWindow):
     def _gate(self):
         # The original analysis implementations and callbacks remain in place;
         # only this new AUBO window prevents entry into the legacy runtime.
-        for name in ("standard_waypoints_button","merge_at4_button","at5_import_button",
-                     "analyse_trajectory_button","analyse_trajectory_2_button",
-                     "analyse_trajectory_3_button","analyse_trajectory_4_button",
-                     "analyse_trajectory_5_button","standard_waypoint_report_button"):
+        for name in ("standard_waypoints_button","analyse_trajectory_button","standard_waypoint_report_button"):
             button=getattr(self,name,None)
             if button is not None:
                 button.setEnabled(False)
@@ -97,14 +97,42 @@ class AuboWindow(MainWindow):
         return False
 
     _generate_standard_waypoints = _blocked
-    _analyse_interactive_trajectory = _analyse_fixed_x_trajectory = _blocked
-    _analyse_trajectory_3 = _analyse_trajectory_4 = _analyse_trajectory_5 = _blocked
-    _merge_at4_trajectories = _export_confirmed_x_jobs = _blocked
+    def _analyse_interactive_trajectory(self, *, fixed_x=False, **kwargs):
+        if not fixed_x:
+            return self._blocked()
+        from core.confirmed_world_x import FIELD
+        records=getattr(self.viewer,"_interactive_spray_records",[])
+        if not records or not all(FIELD in r for r in records):
+            QMessageBox.warning(self,"AUBO AT2 / AT3","Apply ATX groups and finish the spray path first.")
+            return
+        try:
+            from core.aubo_atx import identity,validate_profile
+            validate_profile(self.sprayer_profile)
+            if getattr(self,"_aubo_atx_model_sha",None) not in (None,identity()[1]):
+                raise ValueError("AUBO model/TCP changed; rerun ATX.")
+        except Exception as exc:
+            QMessageBox.warning(self,"AUBO AT2 / AT3",str(exc));return
+        return super()._analyse_interactive_trajectory(fixed_x=True,**kwargs)
+
+    def _export_confirmed_x_jobs(self, *, offer_revalidation=True):
+        # Never reach the legacy controller-ready .plan.json exporter.
+        state=getattr(self,"_confirmed_x_export_state",None)
+        if state and state["mesh"] is self.current_mesh and state["snapshot"]==self._confirmed_x_snapshot():
+            return self._analyse_trajectory_4()
+        if offer_revalidation:
+            return self._analyse_fixed_x_trajectory(export_after=True)
+        return False
 
     def _aubo_recovery_requested(self,mode):
         # Robot1's legacy GUI queues the ATX worker for its old readiness
         # monitor. Start that exact worker; the AUBO adapter itself performs
         # all real live model, domain and scene checks before any scan.
+        if mode=="at5":
+            # The exact AUBO worker performs its own graph and model verification.
+            return self._at5_runtime_finished({"trajectory_ready":True,"trajectory_reason":"AUBO worker will verify model and scene"})
+        if mode in ("fixed_x","fixed_x_export"):
+            QMessageBox.information(self,"AUBO simulation","Start the AUBO MoveIt simulation and click CHECK, then retry.")
+            return
         if mode != "pose_x":
             self._blocked()
             return
@@ -131,7 +159,11 @@ class AuboWindow(MainWindow):
         return super()._validate_atx_handoff(handoff)
 
     def _export_analysis_route_csv(self, *args, **kwargs):
-        return self._export_current_route_csv(REASON)
+        from core.confirmed_world_x import FIELD
+        records=getattr(self.viewer,"_interactive_spray_records",[])
+        if records and all(FIELD in r for r in records) and not self._operation_running:
+            return self._export_confirmed_x_jobs(**kwargs)
+        return self._export_current_route_csv("Geometric route only; run ATX–AT4 for compensated export.")
 
     def check_moveit(self):
         if self._operation_running or self._check.state()!=QProcess.ProcessState.NotRunning:
@@ -147,6 +179,8 @@ class AuboWindow(MainWindow):
 
     def _check_finished(self,code,_):
         result=bytes(self._check.readAllStandardOutput()).decode("utf-8","replace")
+        self._trajectory_runtime_ready=(code==0)
+        self._refresh_analysis_buttons()
         self.runtime_readiness_label.setText(
             ("AUBO simulation smoke test PASSED" if code==0 else "AUBO simulation check FAILED")+"\n"+REASON)
         QMessageBox.information(self,"AUBO MoveIt check",result[-4000:] or f"Exit code {code}. Start the simulation first.")

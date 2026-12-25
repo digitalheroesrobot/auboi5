@@ -1,4 +1,5 @@
 """Bounded, whole-stroke redundant IK search; candidates are not certificates."""
+from Joint_Dimensions import joint_count
 import time
 import numpy as np
 from scipy.spatial.transform import Rotation
@@ -17,9 +18,9 @@ def continuous_paths(model, poses, seeds, velocity, acceleration, speed,
     poses, seeds = np.asarray(poses,float), np.asarray(seeds,float)
     velocity, acceleration = np.asarray(velocity,float), np.asarray(acceleration,float)
     if (poses.ndim!=2 or poses.shape[1]!=7 or len(poses)<2
-            or not np.isfinite(poses).all() or seeds.shape!=(len(poses),7)
+            or not np.isfinite(poses).all() or seeds.shape!=(len(poses),joint_count())
             or not np.isfinite(seeds).all() or not np.isfinite(speed) or speed<=0
-            or any(x.shape!=(7,) or not np.isfinite(x).all() or np.any(x<=0)
+            or any(x.shape!=(joint_count(),) or not np.isfinite(x).all() or np.any(x<=0)
                    for x in (velocity,acceleration))):
         return
     rotations=Rotation.from_quat(poses[:,3:]).as_matrix()

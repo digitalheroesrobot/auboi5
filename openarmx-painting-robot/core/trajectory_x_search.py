@@ -109,7 +109,10 @@ def complete_result(result, n, x, source_rows=None, robot_name="robot1"):
             or plan.get("robot")!=robot_name or plan.get("status")!="JOINT_GEOMETRY_ONLY"
             or dynamics.get("joint_candidate_error") or not np.isclose(plan.get("world_x_m",np.nan),x,atol=1e-9,rtol=0)):
         return False
-    if robot_name in ("robot2","robot3") and (plan.get("frame")!=f"openarmx_{robot_name}_body_link0" or
+    from core.aubo_motion import worker_context
+    context=worker_context()
+    if context is not None and (plan.get("frame")!=context["base"] or plan.get("joint_names")!=context["joints"]):return False
+    if context is None and robot_name in ("robot2","robot3") and (plan.get("frame")!=f"openarmx_{robot_name}_body_link0" or
             plan.get("joint_names")!=[f"openarmx_{robot_name}_left_joint{i}" for i in range(1,8)]):
         return False
     sections=plan.get("sections") or []
@@ -151,9 +154,12 @@ def _rank_alternatives(scene, rows, source_unit, base, remaining, current, axis,
         from scipy.spatial.transform import Rotation
         from core.trajectory_reachability import _unit_scale_to_meters, _normalized_quaternion
 
-        model = AxialIK(
-            model_context["robot_description"], "openarmx_body_link0",
-            "openarmx_left_hand_tcp", [f"openarmx_left_joint{i}" for i in range(1, 8)])
+        from core.aubo_motion import worker_context
+        context=worker_context()
+        model = AxialIK(model_context["robot_description"],
+            context["base"] if context else "openarmx_body_link0",
+            context["tip"] if context else "openarmx_left_hand_tcp",
+            context["joints"] if context else [f"openarmx_left_joint{i}" for i in range(1, 8)])
         p = np.asarray([r["nozzle_point_product"] for r in rows], float)
         p = (p * _unit_scale_to_meters(source_unit)) @ base[:3, :3].T + base[:3, 3]
         orientations = base[:3, :3] @ Rotation.from_quat(
@@ -186,10 +192,14 @@ def search(records, product_transform, source_unit, reachability_dir, *,
     robot_name=kwargs.get("robot_name")
     if robot_name not in ("robot1","robot2","robot3") or not kwargs.get("fixed_x_filter"):
         raise ValueError("Stationary analysis requires Robot 1, 2 or 3.")
+    from core.aubo_motion import enabled,worker_context
+    aubo=enabled()
+    context=worker_context()
+    if context and context["station"]!=robot_name:raise RuntimeError("AUBO station mismatch")
     active=os.environ.get("OPENARMX_ANALYSIS_ROBOT")
     if production and active in ("robot2","robot3") and active!=robot_name:
         raise RuntimeError("Stationary request does not match the active isolated robot")
-    if robot_name in ("robot2","robot3") and production and active!=robot_name:
+    if production and ((aubo and context is None) or (not aubo and robot_name in ("robot2","robot3") and active!=robot_name)):
         from core.robot3_stationary import run_stationary
         return run_stationary(records,product_transform,source_unit,reachability_dir,
             robot_product_transform=robot_product_transform,product_world_x_m=product_world_x_m,
@@ -442,14 +452,14 @@ def search(records, product_transform, source_unit, reachability_dir, *,
                             plan=result["painting_plan"],robot_product_transform=target.tolist(),
                             source_records=copy.deepcopy(job_rows), approved_tilt_deg=float(kwargs.get("fixed_x_max_tilt_deg",10.)))
                     break
-                if len(report["attempts"])==1 and len(remaining)>1 and production and robot_name=="robot1" and not stopped():
+                if len(report["attempts"])==1 and len(remaining)>1 and production and (aubo or robot_name=="robot1") and not stopped():
                     remaining = _rank_alternatives(
                         scene, rows, source_unit, base, remaining, current, axis,
                         result, report, stopped, log)
                     # Only the dedicated hardware-free runtime can be cloned.
                     # Fake-hardware or custom injected scenes stay sequential.
                     if (len(remaining)>1 and getattr(scene,"runtime_mode",None)=="hardware_free"
-                            and isinstance(scene,SceneSession) and not stopped()):
+                            and isinstance(scene,SceneSession) and not aubo and not stopped()):
                         from core.at3_parallel import Pool, same_context, worker_count
                         if worker_count()>=2:
                             try:
@@ -504,7 +514,8 @@ class SceneSession:
             mesh=Path(self.temp.name)/"mesh.npz"
             np.savez(mesh,vertices=self.vertices,faces=self.faces,base=self.base)
             runtime=Robot1ReachabilityRuntime(self.directory.parent)
-            if os.environ.get("OPENARMX_ANALYSIS_ROBOT") in ("robot2","robot3"):
+            from core.aubo_motion import worker_context
+            if worker_context() is not None or os.environ.get("OPENARMX_ANALYSIS_ROBOT") in ("robot2","robot3"):
                 # The isolated parent selected and probed this interpreter.
                 self.python_env=(sys.executable,os.environ.copy())
             else:

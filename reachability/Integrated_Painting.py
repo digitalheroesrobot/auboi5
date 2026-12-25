@@ -5,6 +5,7 @@ sinusoidal time profile are optimized together. The result is a hypothesis:
 the existing retimer, geometry checks and MoveIt collision checks still own
 certification. No speed or limit relaxation is permitted.
 """
+from Joint_Dimensions import joint_count
 import time
 import numpy as np
 from scipy.interpolate import CubicSpline, PchipInterpolator
@@ -52,13 +53,13 @@ def chord_chain_rule(derivatives, length_jacobian):
     m,n_minus_one=derivatives.shape
     n=n_minus_one+1
     idx=np.arange(n_minus_one)
-    blocks=length_jacobian.reshape(n_minus_one,n,7)
+    blocks=length_jacobian.reshape(n_minus_one,n,joint_count())
     left=blocks[idx,idx]
     right=blocks[idx,idx+1]
-    out=np.zeros((m,n,7),dtype=np.float64)
+    out=np.zeros((m,n,joint_count()),dtype=np.float64)
     out[:,:-1]=derivatives[:,:,None]*left[None,:,:]
     out[:,1:]+=derivatives[:,:,None]*right[None,:,:]
-    return csr_matrix(out.reshape(m,n*7))
+    return csr_matrix(out.reshape(m,n*joint_count()))
 
 
 def optimize_integrated_hole(model, targets, poses, seed, velocity, acceleration,
@@ -72,14 +73,14 @@ def optimize_integrated_hole(model, targets, poses, seed, velocity, acceleration
     n=len(p)
     if candidate_validator is None:
         raise PlanRejected("Integrated candidate requires independent certification")
-    if (n<4 or n>120 or p.shape!=(n,7) or len(targets)!=n or q0.shape!=(n,7) or allowance.shape!=(n,)
+    if (n<4 or n>120 or p.shape!=(n,7) or len(targets)!=n or q0.shape!=(n,joint_count()) or allowance.shape!=(n,)
             or not np.isfinite(p).all() or not np.isfinite(q0).all()
             or not np.isfinite(allowance).all() or np.any(allowance<0.)
             or np.any(allowance>.002) or allowance[0]!=0. or allowance[-1]!=0.
             or not np.isfinite(speed) or speed<=0.):
         raise PlanRejected("Invalid integrated hole optimization input")
     velocity=np.asarray(velocity,float); acceleration=np.asarray(acceleration,float)
-    if any(x.shape!=(7,) or not np.isfinite(x).all() or np.any(x<=0)
+    if any(x.shape!=(joint_count(),) or not np.isfinite(x).all() or np.any(x<=0)
            for x in (velocity,acceleration)):
         raise PlanRejected("Invalid dynamic limits")
     if strict_bore and np.any(allowance!=0.):
@@ -102,7 +103,7 @@ def optimize_integrated_hole(model, targets, poses, seed, velocity, acceleration
     deadline=time.monotonic()+budget
     inverse=_profile_inverse(.9)
     lo=np.tile(model.lower,n); hi=np.tile(model.upper,n)
-    q0=np.clip(q0.ravel(),lo,hi).reshape(n,7)
+    q0=np.clip(q0.ravel(),lo,hi).reshape(n,joint_count())
     # The approximate source seeds may be outside the strict 10 µm endpoint
     # corridor (e.g. from MoveIt's Cartesian sampling). Project endpoints to
     # the original selected TCP/axis before optimizing the entire interior.
@@ -123,7 +124,7 @@ def optimize_integrated_hole(model, targets, poses, seed, velocity, acceleration
             sol=solve(p[i,:3],selected_r[i],q0[i],regularization=1e-6)
             if sol is not None:
                 q1=np.asarray(sol[0],float)
-                if (q1.shape==(7,) and np.isfinite(q1).all()
+                if (q1.shape==(joint_count(),) and np.isfinite(q1).all()
                         and np.all(q1>=model.lower) and np.all(q1<=model.upper)
                         and endpoint_ok(i,q1)):
                     q0[i]=q1
@@ -136,10 +137,10 @@ def optimize_integrated_hole(model, targets, poses, seed, velocity, acceleration
     # Legacy hole mode retains feasible endpoint configurations exactly.
     # Strict bores may change redundant endpoint joints while retaining their
     # exact TCP and axis; the independent live approach is then revalidated.
-    free=np.ones(n*7,dtype=bool)
+    free=np.ones(n*joint_count(),dtype=bool)
     for i in (0,n-1):
         if not strict_bore and endpoint_ok(i,q0[i]):
-            free[i*7:(i+1)*7]=False
+            free[i*joint_count():(i+1)*joint_count()]=False
     def expand(x):
         full=q0.ravel().copy()
         full[free]=x
@@ -155,7 +156,7 @@ def optimize_integrated_hole(model, targets, poses, seed, velocity, acceleration
                 raise TimeoutError("Integrated optimization time budget")
             if 'x' in cache and np.array_equal(flat,cache['x']):
                 return cache['r'],cache['j']
-            q=flat.reshape(n,7)
+            q=flat.reshape(n,joint_count())
             xyz,rotations,jp,ja=optimizer_fk_batch(model,q,backend,stop)
             axis=rotations[:,:,2]
             e=xyz-p[:,:3]
@@ -177,11 +178,11 @@ def optimize_integrated_hole(model, targets, poses, seed, velocity, acceleration
             actual=np.linalg.norm(edges,axis=1)
             lengths=np.maximum(actual,1e-7)
             # d(log chord length)/dq, through the exact FK Jacobians.
-            j_len=np.zeros((n-1,n*7))
+            j_len=np.zeros((n-1,n*joint_count()))
             for i,edge in enumerate(edges):
                 if actual[i]>1e-7:
-                    j_len[i,i*7:(i+1)*7]=-edge@jp[i]/lengths[i]**2
-                    j_len[i,(i+1)*7:(i+2)*7]=edge@jp[i+1]/lengths[i]**2
+                    j_len[i,i*joint_count():(i+1)*joint_count()]=-edge@jp[i]/lengths[i]**2
+                    j_len[i,(i+1)*joint_count():(i+2)*joint_count()]=edge@jp[i+1]/lengths[i]**2
             def dynamics(l,z):
                 return _timed_derivatives(l,speed,.9,z,inverse)
             vv,aa=dynamics(lengths,q)
@@ -190,8 +191,8 @@ def optimize_integrated_hole(model, targets, poses, seed, velocity, acceleration
             # retiming knots themselves. Finite differences only on n-1
             # scalar lengths, not on all seven joint configurations.
             Mv,Ma=dynamics(lengths,np.eye(n))
-            Jv=kron(csr_matrix(Mv),eye(7),format="csr")
-            Ja=kron(csr_matrix(Ma),eye(7),format="csr")
+            Jv=kron(csr_matrix(Mv),eye(joint_count()),format="csr")
+            Ja=kron(csr_matrix(Ma),eye(joint_count()),format="csr")
             dv=np.empty((vv.size,n-1)); da=np.empty((aa.size,n-1))
             eps=1e-5
             if dense_corridor:
@@ -216,7 +217,7 @@ def optimize_integrated_hole(model, targets, poses, seed, velocity, acceleration
             # one; live collision and geometry gates remain mandatory.
             reg=.02*(flat-q0.ravel())
             r=np.r_[geom,rv,ra,reg]
-            jac=vstack((j_geom,Jv,Ja,eye(n*7,format="csr")*.02),format="csr")
+            jac=vstack((j_geom,Jv,Ja,eye(n*joint_count(),format="csr")*.02),format="csr")
             if dense_corridor:
                 # Source-knot accuracy alone cannot guarantee the original
                 # corridor between poses. Penalize actual natural-cubic FK
@@ -224,7 +225,7 @@ def optimize_integrated_hole(model, targets, poses, seed, velocity, acceleration
                 # Independent dense certification remains authoritative.
                 mid_xyz,_,mid_j,_=optimizer_fk_batch(model,mid,backend,stop)
                 mid_error=mid_xyz-arc_target
-                M=kron(csr_matrix(mid_basis),eye(7),format="csr")+chord_chain_rule(dmid,j_len)
+                M=kron(csr_matrix(mid_basis),eye(joint_count()),format="csr")+chord_chain_rule(dmid,j_len)
                 residual=mid_error*100.
                 jacobians=mid_j*100.
                 for k,e in enumerate(mid_error):
@@ -246,7 +247,7 @@ def optimize_integrated_hole(model, targets, poses, seed, velocity, acceleration
         except TimeoutError:
             if 'x' in cache:
                 current=cache['x']
-        q=current.reshape(n,7)
+        q=current.reshape(n,joint_count())
         corrected=[]
         bad=None
         for i,joints in enumerate(q):

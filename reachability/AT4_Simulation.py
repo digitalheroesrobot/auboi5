@@ -27,7 +27,9 @@ def simulation_limits(model, original_limits, parameter_type, runtime_mode):
     # numerical acceleration envelope. Position, velocity and jerk stay live.
     velocity,live_acceleration,jerk,_=resolve_joint_limits(
         model,original_limits,parameter_type,1.,1.)
-    acceleration=np.full_like(live_acceleration,SIMULATION_ACCELERATION_LIMIT_RAD_S2,dtype=float)
+    from Joint_Dimensions import aubo_context
+    acceleration=(live_acceleration.copy() if aubo_context() is not None else
+                  np.full_like(live_acceleration,SIMULATION_ACCELERATION_LIMIT_RAD_S2,dtype=float))
     return (velocity,acceleration,jerk),live_acceleration
 
 
@@ -119,7 +121,12 @@ def _run(directory,log,progress):
     if robot!=ANALYSIS_ROBOT: raise PlanRejected("AT4 runtime does not match requested robot")
     frame=FRAME
     scene_type=MovingScene
-    if robot in ("robot2","robot3"):
+    from Joint_Dimensions import aubo_context
+    context=aubo_context()
+    if context is not None:
+        from Aubo_Motion_Scene import AuboMotionScene
+        frame=context["base"];scene_type=AuboMotionScene
+    elif robot in ("robot2","robot3"):
         if robot=="robot2":
             from Robot2_Analysis import BASE as frame
             from Robot2_ATX_Scene import Robot2Scene as ScopedScene
@@ -127,8 +134,10 @@ def _run(directory,log,progress):
             from Robot3_Analysis import BASE as frame
             from Robot3_ATX_Scene import Robot3Scene as ScopedScene
         scene_type=scoped_at4_scene_class(ScopedScene)
+    if context is not None and any(g["validated_job"]["plan"].get("robot_model_sha256")!=context["sha256"] for g in groups):
+        raise PlanRejected("AUBO model/TCP differs from AT2/AT3; reanalyse")
     joints=LEFT_JOINTS
-    if robot in ("robot2","robot3") and any(g["validated_job"]["plan"].get("frame")!=frame or
+    if (context is not None or robot in ("robot2","robot3")) and any(g["validated_job"]["plan"].get("frame")!=frame or
             g["validated_job"]["plan"].get("joint_names")!=list(joints) for g in groups):
         raise PlanRejected(f"{robot} stationary joint order or base frame differs")
     if any(g["validated_job"]["plan"].get("robot")!=robot for g in groups):
@@ -187,7 +196,7 @@ def _run(directory,log,progress):
             session.place(target)
             collision_timing["place"]+=time.monotonic()-begin
             check=GetStateValidity.Request()
-            check.group_name=GROUP_NAME
+            check.group_name="" if context is not None else GROUP_NAME
             check.robot_state=set_left_positions(session.original.robot_state,q.tolist())
             progress.detail(f"waiting for /check_state_validity at X={x:.6f}m")
             begin=time.monotonic()
@@ -230,12 +239,16 @@ def _run(directory,log,progress):
                 start_x_m=settings["current_x"]+settings["conveyor"]*start,
                 end_x_m=settings["current_x"]+settings["conveyor"]*(start+plan["duration"]),
                 target_mm_s=1000*item["speed"] if item else 0.,rows=item["rows"] if item else 0,
-                simulation_acceleration_limit_rad_s2=SIMULATION_ACCELERATION_LIMIT_RAD_S2,
+                simulation_acceleration_limit_rad_s2=(limits[1].tolist() if context is not None else SIMULATION_ACCELERATION_LIMIT_RAD_S2),
                 validation_scope="PAINT_ONLY_SIMULATION",execution_preflight_required=True))
+        if context is not None:
+            for entry in report:
+                entry.update(robot_family="aubo_i5_proxy",robot_model_sha256=context["sha256"],
+                             model_signature=model_signature(model),joint_names=list(joints))
         with progress.stage("Exporting validated AT4 result"):
             export_csv(directory/"result.csv",phases,model,settings)
             (directory/"result.json").write_text(json.dumps(report,allow_nan=False),encoding="utf-8")
-        log("[AT4] Complete sampled painting-only validation; original scene restored. Independent groups; approach, transfers and stopping NOT validated. Compensated painting samples ready for CSV and joint JSON export; 25 rad/s² simulation acceleration envelope, not hardware authorization.")
+        log("[AT4] Complete sampled painting-only validation; original scene restored. Independent groups; approach, transfers and stopping NOT validated. Compensated painting samples ready for CSV and joint JSON export; configured simulation acceleration envelope, not hardware authorization.")
     finally:
         try:
             if session is not None:

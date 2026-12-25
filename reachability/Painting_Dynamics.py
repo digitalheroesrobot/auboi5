@@ -3,6 +3,7 @@
 Numerical hypotheses are never execution certificates. The caller must validate
 the exact retimed spline, source geometry and live planning scene.
 """
+from Joint_Dimensions import joint_count
 import time
 import numpy as np
 from scipy.interpolate import BSpline, make_interp_spline
@@ -69,7 +70,7 @@ def optimize_configurations(model, targets, poses, seed, constraints, velocity,
     poses=np.asarray(poses,float)
     n=len(targets)
     seed=np.asarray(seed,float)
-    if n<4 or seed.shape!=(n,7) or poses.shape!=(n,7):
+    if n<4 or seed.shape!=(n,joint_count()) or poses.shape!=(n,7):
         raise PlanRejected("Too few distinct source configurations for smoothing")
     spacing=np.linalg.norm(np.diff(poses[:,:3],axis=0),axis=1)
     if min(spacing)<1e-8:
@@ -174,7 +175,7 @@ def recover_strict_bore(model, targets, poses, seeds, velocity, acceleration,
     initials=[]
     for seed in seeds:
         seed=np.asarray(seed,float)
-        if (seed.shape==(n,7) and np.isfinite(seed).all()
+        if (seed.shape==(n,joint_count()) and np.isfinite(seed).all()
                 and not any(np.max(np.abs(seed-x))<1e-5 for x in initials)):
             initials.append(seed.copy())
     if not initials:
@@ -182,7 +183,7 @@ def recover_strict_bore(model, targets, poses, seeds, velocity, acceleration,
     def check(q,corrected,distance,radius):
         # Every proposal, including the coupled optimizer, retains all original
         # TCPs and axes at the existing strict optimizer tolerance.
-        if (q.shape!=(n,7) or not np.isfinite(q).all()
+        if (q.shape!=(n,joint_count()) or not np.isfinite(q).all()
                 or np.any(q<model.lower) or np.any(q>model.upper)
                 or np.any(radius!=0.) or np.any(distance!=0.)):
             raise PlanRejected("Invalid strict bore candidate")
@@ -208,9 +209,9 @@ def recover_strict_bore(model, targets, poses, seeds, velocity, acceleration,
             for width in (2.,5.):
                 stop()
                 if time.monotonic()>=deadline:break
-                sampled=np.column_stack([np.interp(uniform,arc,seed[:,j]) for j in range(7)])
+                sampled=np.column_stack([np.interp(uniform,arc,seed[:,j]) for j in range(joint_count())])
                 smoothed=gaussian_filter1d(sampled,width,axis=0,mode="nearest")
-                reference=np.column_stack([np.interp(arc,uniform,smoothed[:,j]) for j in range(7)])
+                reference=np.column_stack([np.interp(arc,uniform,smoothed[:,j]) for j in range(joint_count())])
                 q=[]
                 for i in range(n):
                     stop()
@@ -340,10 +341,10 @@ def sparse_pose_jacobian(basis, rows, derivatives):
     """Exact nonzero 7x7 spline blocks, rather than a dense four-axis tensor."""
     if not np.isfinite(derivatives).all() or not np.isfinite(basis.data).all():
         dense=derivatives[:,None,:, :]*basis.toarray()[:,:,None,None]
-        return csr_matrix(dense.transpose(0,2,1,3).reshape(basis.shape[0]*7,basis.shape[1]*7))
+        return csr_matrix(dense.transpose(0,2,1,3).reshape(basis.shape[0]*7,basis.shape[1]*joint_count()))
     blocks=derivatives[rows]*basis.data[:,None,None]
     out=bsr_matrix((blocks,basis.indices,basis.indptr),
-                   shape=(basis.shape[0]*7,basis.shape[1]*7)).tocsr()
+                   shape=(basis.shape[0]*7,basis.shape[1]*joint_count())).tocsr()
     out.eliminate_zeros()
     return out
 
@@ -369,7 +370,7 @@ def project_strict_bore_knots(model, poses, q, stop=lambda:None, budget=4.):
         if item is None:
             raise PlanRejected(f"Exact bore projection failed at knot {i+1}")
         candidate=np.asarray(item[0],float)
-        if (candidate.shape!=(7,) or not np.isfinite(candidate).all()
+        if (candidate.shape!=(joint_count(),) or not np.isfinite(candidate).all()
                 or np.any(candidate<model.lower) or np.any(candidate>model.upper)):
             raise PlanRejected(f"Exact bore projection outside joint bounds at knot {i+1}")
         p,r,_,_=model.fk(candidate)
@@ -386,7 +387,7 @@ def _optimize_once(model,targets,poses,seed,constraints,velocity,acceleration,
     poses=np.asarray(poses,float)
     seed=np.asarray(seed,float)
     n=len(targets)
-    if n<4 or seed.shape!=(n,7):
+    if n<4 or seed.shape!=(n,joint_count()):
         raise PlanRejected("Too few distinct source configurations for smoothing")
     spacing=np.linalg.norm(np.diff(poses[:,:3],axis=0),axis=1)
     if min(spacing)<1e-8:
@@ -432,7 +433,7 @@ def _optimize_once(model,targets,poses,seed,constraints,velocity,acceleration,
     max_cos=np.cos(np.radians(tilt_deg))
     lo=model.lower+1e-7; hi=model.upper-1e-7
     c=np.clip(np.linalg.lstsq(B,seed,rcond=None)[0],lo,hi)
-    fixed=np.zeros((count,7),dtype=bool)
+    fixed=np.zeros((count,joint_count()),dtype=bool)
     if adaptive:
         # A clamped basis interpolates its first and last control point.
         # Retain exact feasible pose-only endpoints rather than trading them
@@ -454,9 +455,9 @@ def _optimize_once(model,targets,poses,seed,constraints,velocity,acceleration,
                 fixed[k]=True
                 c[k]=q0
     # Sparse analytic Jacobian: only local spline control points affect each pose.
-    Jv=kron(csr_matrix(D),eye(7),format="csr")
-    Ja=kron(csr_matrix(A),eye(7),format="csr")
-    Jr=kron(csr_matrix(B),eye(7),format="csr")*.03
+    Jv=kron(csr_matrix(D),eye(joint_count()),format="csr")
+    Ja=kron(csr_matrix(A),eye(joint_count()),format="csr")
+    Jr=kron(csr_matrix(B),eye(joint_count()),format="csr")*.03
     vscale=np.tile(velocity,len(grid)); ascale=np.tile(acceleration,len(grid))
     cache={}
     def evaluate(flat):
@@ -465,7 +466,7 @@ def _optimize_once(model,targets,poses,seed,constraints,velocity,acceleration,
             raise TimeoutError("Acceleration optimization budget exhausted")
         if 'x' in cache and np.array_equal(flat,cache['x']):
             return cache['r'],cache['j']
-        coeff=flat.reshape(count,7)
+        coeff=flat.reshape(count,joint_count())
         q=B@coeff
         p,rotations,jp,ja=optimizer_fk_batch(model,q,backend,stop)
         axis=rotations[:,:,2]
@@ -528,7 +529,7 @@ def _optimize_once(model,targets,poses,seed,constraints,velocity,acceleration,
         # A bounded trial may have found a feasible iterate before the
         # numerical solver converged. It still faces all hard checks below.
         flat=cache["x"]
-    q=B@flat.reshape(count,7)
+    q=B@flat.reshape(count,joint_count())
     if strict_bore:
         q=project_strict_bore_knots(model,poses,q,stop)
     corrected=[]

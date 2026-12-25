@@ -4,6 +4,7 @@ Original surface hits and per-knot standoff are retained. The caller must
 certify all edges, exact fixed-speed timing, live approach and collision state.
 This module never changes limits, other route methods or the conveyor clock.
 """
+from Joint_Dimensions import joint_count
 import time
 import numpy as np
 from scipy.spatial.transform import Rotation
@@ -39,7 +40,7 @@ def common_axis_candidates(model, targets, reference, seed, constraints, tilt_de
     """
     reference, seed = np.asarray(reference,float), np.asarray(seed,float)
     n = len(targets)
-    if (not 4<=n<=120 or reference.shape!=(n,7) or seed.shape!=(n,7)
+    if (not 4<=n<=120 or reference.shape!=(n,7) or seed.shape!=(n,joint_count())
             or not np.isfinite(reference).all() or not np.isfinite(seed).all()
             or not 0<=tilt_deg<=45. or not 0<=roll_limit<=180.
             or not np.isfinite(jump_limit) or jump_limit<=0
@@ -78,7 +79,7 @@ def common_axis_candidates(model, targets, reference, seed, constraints, tilt_de
                     item=model.solve(xyz[i],rotation,q[-1] if q else initial)
                     if item is None:break
                     joints=np.asarray(item[0],float)
-                    if (joints.shape!=(7,) or not np.isfinite(joints).all()
+                    if (joints.shape!=(joint_count(),) or not np.isfinite(joints).all()
                             or np.any(joints<model.lower) or np.any(joints>model.upper)
                             or (q and np.max(np.abs(joints-q[-1]))>jump_limit+1e-9)):
                         break
@@ -121,10 +122,10 @@ def exact_side_candidates(model,targets,seed,initial,velocity,acceleration,speed
         dt=np.diff(times)
     if np.any(dt<1e-7):return
     seed=np.asarray(seed,float) if seed is not None else None
-    if seed is not None and (seed.shape!=(n,7) or not np.isfinite(seed).all()):seed=None
+    if seed is not None and (seed.shape!=(n,joint_count()) or not np.isfinite(seed).all()):seed=None
     initial=np.asarray(initial,float)
     velocity,acceleration=np.asarray(velocity,float),np.asarray(acceleration,float)
-    if (initial.shape!=(7,) or any(a.shape!=(7,) or not np.isfinite(a).all() or np.any(a<=0)
+    if (initial.shape!=(joint_count(),) or any(a.shape!=(joint_count(),) or not np.isfinite(a).all() or np.any(a<=0)
             for a in (velocity,acceleration))):return
     span=np.maximum(model.upper-model.lower,1e-9)
     deadline=time.monotonic()+(max(25.,min(80.,n*.22)) if budget is None else budget)
@@ -135,7 +136,7 @@ def exact_side_candidates(model,targets,seed,initial,velocity,acceleration,speed
             sol=model.solve(ref[i,:3],rotations[i],np.clip(guess,model.lower,model.upper))
             if sol is None:return None
             q=np.asarray(sol[0],float)
-            if q.shape!=(7,) or not np.isfinite(q).all() or np.any(q<model.lower) or np.any(q>model.upper):return None
+            if q.shape!=(joint_count(),) or not np.isfinite(q).all() or np.any(q<model.lower) or np.any(q>model.upper):return None
             p,r,*_=model.fk(q)
             ep=np.linalg.norm(p-ref[i,:3]);ea=np.linalg.norm(r[:,2]-rotations[i,:,2])
             roll=axial_roll_deg(rotations[i],r)

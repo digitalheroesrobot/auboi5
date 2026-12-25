@@ -1,4 +1,5 @@
 """Live analysis-only integration of the shared stationary controller retimer."""
+from Joint_Dimensions import joint_count, aubo_context
 import copy
 from dataclasses import replace
 import numpy as np
@@ -71,7 +72,7 @@ def source_seeds(model, points, poses, stop=lambda:None, log=lambda _:None):
         raise PlanRejected("Degenerate TCP length for ordered dynamics seeds")
     progress=source_s/source_s[-1]*path_s[-1]
     keep=np.r_[True,np.diff(path_s)>1e-12]
-    seeds=np.column_stack([np.interp(progress,path_s[keep],q[keep,j]) for j in range(7)])
+    seeds=np.column_stack([np.interp(progress,path_s[keep],q[keep,j]) for j in range(joint_count())])
     seeds[0],seeds[-1]=q[0],q[-1]
     delta=np.linalg.norm(fk_points(seeds)-source,axis=1)
     log(f"Using approximate ordered arc-length seeds; max TCP deviation {np.max(delta)*1000:.3f} mm (not certified)")
@@ -98,7 +99,7 @@ def get_limits(node):
 
 
 def _robot3_side(model,node,rows):
-    return (list(getattr(model,"names",[])) in ([f"openarmx_{r}_left_joint{i}" for i in range(1,8)] for r in ("robot2","robot3"))
+    return ((list(getattr(model,"names",[])) in ([f"openarmx_{r}_left_joint{i}" for i in range(1,8)] for r in ("robot2","robot3")) or (aubo_context() is not None and list(model.names)==aubo_context()["joints"]))
         and bool(rows) and all(i in getattr(node,"fixed_x_side_windows",{}) for i in rows)
         and not any(i in getattr(node,"fixed_x_hole_rows",set()) or
                     i in getattr(node,"fixed_x_internal_rows",set()) for i in rows))
@@ -120,7 +121,7 @@ def _exterior_surface_arc(model,node,rows):
     """
     joint_names=([f"{prefix}_left_joint{i}" for i in range(1,8)]
                  for prefix in ("openarmx","openarmx_robot1","openarmx_robot2","openarmx_robot3"))
-    return (list(getattr(model,"names",[])) in joint_names
+    return ((list(getattr(model,"names",[])) in joint_names or (aubo_context() is not None and list(model.names)==aubo_context()["joints"]))
         and bool(rows) and all(i in getattr(node,"alternative_constraints",{}) for i in rows)
         and not any(i in getattr(node,"fixed_x_hole_rows",set()) or
                     i in getattr(node,"fixed_x_internal_rows",set()) for i in rows))
@@ -523,7 +524,7 @@ def recover_side_surface(node,start,targets,reference,seeds,limits,speed):
     # acceleration/deceleration ramps, which are NOT scheduled on the
     # conveyor. Apply the same contract to Robot 3 side recovery as to the
     # normal AT2 fast path; never skip its full stationary dynamic checks.
-    robot3=list(getattr(model,"names",[])) in ([f"openarmx_{r}_left_joint{i}" for i in range(1,8)] for r in ("robot2","robot3"))
+    robot3=(list(getattr(model,"names",[])) in ([f"openarmx_{r}_left_joint{i}" for i in range(1,8)] for r in ("robot2","robot3")) or (aubo_context() is not None and list(model.names)==aubo_context()["joints"]))
     log=lambda msg:node.get_logger().info(f"[FIXED X SIDE] {msg}")
     for q,poses,distance in common_axis_candidates(model,targets,reference,seeds,constraints,
             node.args.fixed_x_max_tilt_deg,node.args.orientation_limit_deg,

@@ -134,7 +134,9 @@ def run_stationary(records,product_transform,source_unit,reachability_dir, *,
                    progress_callback=None,stop_event=None,search_context,**kwargs):
     from core.robot1_reachability_runtime import Robot1ReachabilityRuntime
     robot=kwargs.get("robot_name")
-    if robot not in ("robot2","robot3"): raise ValueError("Unsupported scoped stationary robot")
+    from core.aubo_motion import enabled,environment,command as aubo_command
+    aubo=enabled()
+    if robot not in (("robot1","robot2","robot3") if aubo else ("robot2","robot3")): raise ValueError("Unsupported scoped stationary robot")
     log=progress_callback or (lambda _:None)
     directory=Path(reachability_dir).resolve()
     with tempfile.TemporaryDirectory(prefix=robot+"_stationary_") as tmp:
@@ -145,11 +147,11 @@ def run_stationary(records,product_transform,source_unit,reachability_dir, *,
                      search_context=context,kwargs=kwargs)
         (root/"request.json").write_text(json.dumps(request,default=json_default,allow_nan=False))
         runtime=Robot1ReachabilityRuntime(directory.parent)
-        python,env=stationary_environment(runtime,directory,log,stage="AT2" if kwargs.get("confirmed_only") else "AT3",robot_name=robot)
+        python,env=(environment(directory,robot) if aubo else stationary_environment(runtime,directory,log,stage="AT2" if kwargs.get("confirmed_only") else "AT3",robot_name=robot))
         if stop_event is not None and stop_event.is_set():
             return dict(trajectory_x_search=True,stopped=True,groups=[])
-        command=runtime.sourced_command(
-            [python,"-u",str(directory/f"{robot.capitalize()}_Analysis.py"),str(directory/f"{robot.capitalize()}_Stationary.py"),str(root)])
+        command=(aubo_command(directory,python,directory/"Aubo_Motion.py","stationary",root) if aubo else runtime.sourced_command(
+            [python,"-u",str(directory/f"{robot.capitalize()}_Analysis.py"),str(directory/f"{robot.capitalize()}_Stationary.py"),str(root)]))
         done=threading.Event()
         def watch():
             while not done.wait(.1):

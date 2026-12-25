@@ -25,7 +25,8 @@ def load_at5_groups(paths, conveyor_mm_s, robot_name):
     paths=[Path(p) for p in paths]
     if not paths or len({p.resolve() for p in paths})!=len(paths):
         raise ValueError("Select different AT4 CSV files")
-    expected=[f"openarmx_{robot_name}_left_joint{i}" if robot_name!="robot1" else f"openarmx_left_joint{i}" for i in range(1,8)]
+    from core.aubo_motion import export_identity
+    expected,digest=export_identity(robot_name)
     imported=[]
     for path in paths:
         if path.suffix.lower()!=".csv":raise ValueError("Select compensated CSV files")
@@ -56,6 +57,8 @@ def load_at5_groups(paths, conveyor_mm_s, robot_name):
                     or g.get("robot_name","robot1")!=robot_name
                     or g.get("joint_names",expected if robot_name=="robot1" else None)!=expected):
                 raise ValueError(f"{path.name}: wrong robot/joint order or not an AT4 painting-only export")
+            if digest and (g.get("robot_model_sha256")!=digest or not g.get("model_signature")):
+                raise ValueError("AT4 export belongs to another AUBO model/TCP")
             vel=_number(g.get("velocity"),"paint speed")
             if not 0<vel<=Decimal(".35"):raise ValueError("Invalid painting speed")
             joints=g.get("joints");ts=g.get("time_s");xs=g.get("world_x_m")
@@ -67,10 +70,10 @@ def load_at5_groups(paths, conveyor_mm_s, robot_name):
                 if (abs(_number(jt,"joint time")-t)>Decimal("0.000000001")
                         or abs(_number(jx,"joint World X")-x)>Decimal("0.000000002")
                         or abs(x-first_x-(t-first_t)*speed)>Decimal("0.000000003")
-                        or not isinstance(q,list) or len(q)!=7):
+                        or not isinstance(q,list) or len(q)!=len(expected)):
                     raise ValueError("CSV and JSON timing, conveyor speed or joint shape differs")
                 clean.append([float(_number(v,"joint")) for v in q])
-            imported.append(dict(group_id=gid,velocity=str(vel),joints=clean,entries=entries))
+            imported.append(dict(group_id=gid,velocity=str(vel),joints=clean,entries=entries,**({"robot_model_sha256":digest,"model_signature":g["model_signature"]} if digest else {})))
     imported.sort(key=lambda g:g["entries"][0][1])
     if len(imported)<2:raise ValueError("AT5 requires at least two painting groups (one or multiple CSV pairs)")
     origin=imported[0]["entries"][0][1];result=[];previous_end=None
@@ -93,7 +96,8 @@ def build_at5_payload(phases, robot_name, source_groups):
     origin=source_groups[0]["world_x_m"][0]
     speed=float(phases[0]["conveyor_mm_s"])/1000.
     if not math.isfinite(speed) or speed<=0:raise ValueError("Invalid AT5 conveyor speed")
-    names=[f"openarmx_{robot_name}_left_joint{i}" if robot_name!="robot1" else f"openarmx_left_joint{i}" for i in range(1,8)]
+    from core.aubo_motion import export_identity
+    names,digest=export_identity(robot_name)
     for i,g in enumerate(phases):
         paint=i%2==0
         if (g.get("phase")!=("PAINT" if paint else "TRANSFER") or g.get("validation_scope")!=SCOPE
@@ -106,6 +110,8 @@ def build_at5_payload(phases, robot_name, source_groups):
                 or g.get("joint_names")!=names or abs(float(g["conveyor_mm_s"])/1000-speed)>3e-9
                 or type(g.get("live_dynamics_passed")) is not bool):
             raise ValueError("Invalid AT5 result scope or phase")
+        if digest and (g.get("robot_model_sha256")!=digest or g.get("model_signature")!=source_groups[0].get("model_signature")):
+            raise ValueError("AT5 model identity differs from source AT4")
         if paint:
             original=source_groups[i//2]
             for key in ("group_id","time_s","world_x_m","joints","poses","velocity"):
@@ -114,7 +120,7 @@ def build_at5_payload(phases, robot_name, source_groups):
             analysis_acc=np.asarray(g.get("transfer_acceleration_limit_rad_s2"),float)
             live_acc=np.asarray(g.get("live_acceleration_limit_rad_s2"),float)
             sim=g.get("transfer_acceleration_simulation_only")
-            if (analysis_acc.shape!=(7,) or live_acc.shape!=(7,)
+            if (analysis_acc.shape!=(len(names),) or live_acc.shape!=(len(names),)
                     or not np.isfinite(analysis_acc).all() or not np.isfinite(live_acc).all()
                     or np.any(analysis_acc<=0) or np.any(live_acc<=0) or type(sim) is not bool
                     or (sim and not np.all(analysis_acc==20.))
@@ -122,7 +128,7 @@ def build_at5_payload(phases, robot_name, source_groups):
                 raise ValueError("Invalid AT5 transfer acceleration scope")
             endpoint_acc=np.asarray([phases[i-1]["joint_acceleration_rad_s2"][-1],
                                      phases[i+1]["joint_acceleration_rad_s2"][0]],float)
-            if (endpoint_acc.shape!=(2,7) or not np.isfinite(endpoint_acc).all()
+            if (endpoint_acc.shape!=(2,len(names)) or not np.isfinite(endpoint_acc).all()
                     or np.any(np.abs(endpoint_acc)>analysis_acc+1e-9)
                     or (g["live_dynamics_passed"] and np.any(np.abs(endpoint_acc)>live_acc+1e-9))):
                 raise ValueError("AT5 transfer boundary contradicts declared acceleration scope")
@@ -136,7 +142,7 @@ def build_at5_payload(phases, robot_name, source_groups):
             raise ValueError("AT5 result sample counts differ")
         for j,(t,x,pose,q,v,acc,on) in enumerate(zip(g["time_s"],g["world_x_m"],g["poses"],g["joints"],
                                   g["joint_velocity_rad_s"],g["joint_acceleration_rad_s2"],g["spray_on"])):
-            if (not np.isfinite([t,x,*pose,*q,*v,*acc]).all() or len(pose)!=7 or any(len(y)!=7 for y in (q,v,acc))
+            if (not np.isfinite([t,x,*pose,*q,*v,*acc]).all() or len(pose)!=7 or any(len(y)!=len(names) for y in (q,v,acc))
                     or abs(np.linalg.norm(pose[3:])-1)>1e-7
                     or (previous is not None and (t<=previous or x<=previous_world))
                     or abs(x-origin-speed*t)>3e-9
@@ -167,6 +173,8 @@ def run_at5(paths, vertices, faces, base, settings, reachability_dir, *,
             robot_name, stop_event=None, progress_callback=None):
     from core.robot1_reachability_runtime import Robot1ReachabilityRuntime
     from core.robot3_stationary import stationary_environment
+    from core.aubo_motion import enabled,environment,command as aubo_command
+    aubo=enabled()
     log=progress_callback or (lambda _:None)
     def cancelled():return stop_event is not None and stop_event.is_set()
     if cancelled():raise RuntimeError("AT5 cancelled")
@@ -178,15 +186,15 @@ def run_at5(paths, vertices, faces, base, settings, reachability_dir, *,
         np.savez(root/"mesh.npz",vertices=vertices,faces=faces,base=base)
         (root/"request.json").write_text(json.dumps(dict(groups=groups,settings=settings,robot_name=robot_name),allow_nan=False))
         scripts=[str(directory/"AT5_Simulation.py"),str(root)]
-        if robot_name!="robot1":scripts.insert(0,str(directory/f"{robot_name.capitalize()}_Analysis.py"))
-        python,env=stationary_environment(runtime,directory,log,stage="AT5",robot_name=robot_name)
+        if not aubo and robot_name!="robot1":scripts.insert(0,str(directory/f"{robot_name.capitalize()}_Analysis.py"))
+        python,env=(environment(directory,robot_name) if aubo else stationary_environment(runtime,directory,log,stage="AT5",robot_name=robot_name))
         if cancelled():raise RuntimeError("AT5 cancelled")
         done=threading.Event()
         def watch():
             while not done.wait(.1):
                 if cancelled():
                     (root/"stop").touch();return
-        with subprocess.Popen(runtime.sourced_command([python,"-u",*scripts]),stdout=subprocess.PIPE,
+        with subprocess.Popen(aubo_command(directory,python,directory/"Aubo_Motion.py","at5",root) if aubo else runtime.sourced_command([python,"-u",*scripts]),stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT,text=True,encoding="utf-8",errors="replace",env=env) as proc:
             thread=threading.Thread(target=watch,daemon=True);thread.start()
             last=""
@@ -203,4 +211,8 @@ def run_at5(paths, vertices, faces, base, settings, reachability_dir, *,
 
 def save_at5_exports(path,result):
     """Reuse exclusive paired-file publication; no legacy controller artifact."""
+    from core.aubo_motion import export_identity
+    names,digest=export_identity(result["robot_name"])
+    if digest and any(p.get("robot_model_sha256")!=digest or p.get("joint_names")!=names for p in json.loads(result["joints"])):
+        raise ValueError("AUBO TCP/model changed; rerun AT5")
     return save_merged_at4(path,result)

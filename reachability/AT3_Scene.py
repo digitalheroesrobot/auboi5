@@ -20,8 +20,18 @@ from scipy.spatial.transform import Rotation
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/"openarmx-control/scripts"))
-from openarmx_validated_painting import (FRAME, MESH_ID, JOINTS, compare_meshes,
-    scene_fingerprints, verify_fake_hardware_components, _scene_fields)
+from Joint_Dimensions import aubo_context
+_context=aubo_context()
+if _context is None:
+    from openarmx_validated_painting import (FRAME, MESH_ID, JOINTS, compare_meshes,
+        scene_fingerprints, verify_fake_hardware_components, _scene_fields)
+else:
+    FRAME,JOINTS=_context["base"],_context["joints"]
+    MESH_ID="aubo_isolated_product"
+    # Legacy scene classes must never be used by the AUBO worker.
+    def _legacy_scene_unavailable(*args,**kwargs):
+        raise RuntimeError("Legacy OpenArmX collision scene is unavailable for AUBO")
+    compare_meshes=scene_fingerprints=verify_fake_hardware_components=_scene_fields=_legacy_scene_unavailable
 
 
 
@@ -566,7 +576,11 @@ def respond(ok,error=None,mode=None,**extra):
 def main():
     import rclpy
     import os
+    from Joint_Dimensions import aubo_context
     scene_type=StationaryAnalysisScene
+    if aubo_context() is not None:
+        from Aubo_Motion_Scene import AuboMotionScene
+        scene_type=AuboMotionScene
     if os.environ.get("OPENARMX_ANALYSIS_ROBOT") in ("robot2","robot3") and os.environ.get("ROS_LOCALHOST_ONLY")!="1":
         raise RuntimeError("Scoped collision scene requires localhost isolation")
     if os.environ.get("OPENARMX_ANALYSIS_ROBOT")=="robot2":

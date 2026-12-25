@@ -1,4 +1,5 @@
 """Simulation-only moving-product scheduling, separate from stationary AT2/AT3."""
+from Joint_Dimensions import joint_count
 import csv
 import math
 import os
@@ -243,7 +244,7 @@ def optimize_fixed_time_spline(ts, targets, seed, model, limits, stop, log, dead
                          np.linspace(0.,duration,min(1500,max(50,int(duration/.008)+1)))])
     target_p=np.column_stack([np.interp(grid,ts,xyz[:,j]) for j in range(3)])
     target_r=Slerp(ts,Rotation.from_matrix(rotations))(grid).as_matrix()
-    seed_grid=np.column_stack([np.interp(grid,ts,seed[:,j]) for j in range(7)])
+    seed_grid=np.column_stack([np.interp(grid,ts,seed[:,j]) for j in range(joint_count())])
     counts=list(dict.fromkeys(min(130,max(4,int(np.ceil(duration/step))+3))
                               for step in (.12,.08,.055,.035,.025)))
     # Original guide times may include tightly clustered waypoints. They stay
@@ -280,10 +281,10 @@ def optimize_fixed_time_spline(ts, targets, seed, model, limits, stop, log, dead
             if not np.isfinite(limit).any(): continue
             D=basis(dynamic_grid,order)
             scale=np.tile(np.where(np.isfinite(limit),limit,np.inf),len(dynamic_grid))
-            J=kron(csr_matrix(D),eye(7),format="csr")
+            J=kron(csr_matrix(D),eye(joint_count()),format="csr")
             derivatives.append((D,scale,J,weight))
         initial=np.clip(np.linalg.lstsq(B,seed_grid if prior is None else prior(grid),rcond=None)[0],low,high)
-        Jref=kron(sparse,eye(7),format="csr")*.03
+        Jref=kron(sparse,eye(joint_count()),format="csr")*.03
         cache={}; best={}
         trial_deadline=min(deadline,time.monotonic()+max(5.,(deadline-time.monotonic())/max(1,len(counts)-stage)))
         def evaluate(flat):
@@ -292,7 +293,7 @@ def optimize_fixed_time_spline(ts, targets, seed, model, limits, stop, log, dead
                 raise TimeoutError("fixed-time spline optimization budget")
             if "x" in cache and np.array_equal(flat,cache["x"]):
                 return cache["res"],cache["jac"]
-            c=flat.reshape(count,7); q=B@c
+            c=flat.reshape(count,joint_count()); q=B@c
             # GPU/NumPy batched FK for proposals. Full orientation Jacobian
             # includes axial roll, unlike the axial IK recovery kernel.
             p,r,jp,jr=optimizer_fk_batch(model,q,backend,stop,full_orientation=True)
@@ -304,7 +305,7 @@ def optimize_fixed_time_spline(ts, targets, seed, model, limits, stop, log, dead
                 pose=np.column_stack(((p-target_p)/.00005,(r-target_r).reshape(-1,9)/.001))*weights[:,None]
             blocks=local[rows]*sparse.data[:,None,None]
             Jpose=bsr_matrix((blocks,sparse.indices,sparse.indptr),
-                             shape=(len(grid)*local.shape[1],count*7)).tocsr()
+                             shape=(len(grid)*local.shape[1],count*joint_count())).tocsr()
             residual=[pose.ravel()]; jac=[Jpose]
             for D,scale,J,weight in derivatives:
                 ratio=(D@c).ravel()/scale
@@ -323,10 +324,10 @@ def optimize_fixed_time_spline(ts, targets, seed, model, limits, stop, log, dead
             fit=least_squares(lambda z:evaluate(z)[0],initial.ravel(),jac=lambda z:evaluate(z)[1],
                 bounds=(np.tile(low,count),np.tile(high,count)),max_nfev=120,
                 ftol=1e-8,xtol=1e-9,gtol=1e-8)
-            coeff=fit.x.reshape(count,7)
+            coeff=fit.x.reshape(count,joint_count())
         except TimeoutError:
             if "x" not in best: continue
-            coeff=best["x"].reshape(count,7)
+            coeff=best["x"].reshape(count,joint_count())
         curve=BSpline(knots,coeff,3)
         prior=curve
         p,r,_,_=optimizer_fk_batch(model,curve(grid[anchors]),backend,stop)
@@ -895,7 +896,7 @@ def moving_pose_reference(points, poses, model, duration, speed, stop, spacing=.
             raise PlanRejected("Malformed adaptive side joint guide") from exc
         if (gt.ndim!=1 or not 2<=len(gt)<=2048 or not np.isfinite(gt).all()
                 or abs(gt[0])>1e-9 or abs(gt[-1]-duration)>1e-8 or np.any(np.diff(gt)<=0)
-                or any(z.shape!=(len(gt),7) or not np.isfinite(z).all() for z in (gq,gv,ga))
+                or any(z.shape!=(len(gt),joint_count()) or not np.isfinite(z).all() for z in (gq,gv,ga))
                 or not np.allclose(gq[[0,-1]],q[[0,-1]],atol=1e-8,rtol=0)):
             raise PlanRejected("Invalid adaptive side joint guide")
         spline=BPoly.from_derivatives(gt,np.stack([gq,gv,ga],axis=1))
@@ -982,7 +983,7 @@ def moving_side_reference(section,source,transform,x,settings,model,timing,stop)
     saved=np.asarray(section["moving_source_times_s"],float)
     if (not np.isclose(timing["window"],timing["nominal"],atol=1e-8,rtol=0)
             or saved.shape!=clock.shape or not np.allclose(saved,clock,atol=1e-8,rtol=0)
-            or q.shape!=(len(source),7) or not np.isfinite(q).all()
+            or q.shape!=(len(source),joint_count()) or not np.isfinite(q).all()
             or np.any(q<model.lower) or np.any(q>model.upper)):
         raise PlanRejected("Invalid moving side AT2 seed or clock")
     # Check every saved seed against the actual moving source pose again.
@@ -1386,7 +1387,7 @@ def export_csv(path, phases, model, settings):
         raise ValueError("Paint-only export cannot include transfers")
     fields=["at4_time_s","phase","surface_group_id","stroke_id","spray_on","product_world_x_m",
             "conveyor_mm_s","target_paint_mm_s","relative_tcp_mm_s","robot_tcp_x_m","robot_tcp_y_m","robot_tcp_z_m",
-            "qx","qy","qz","qw",*[f"joint{i}_rad" for i in range(1,8)]]
+            "qx","qy","qz","qw",*[f"joint{i}_rad" for i in range(1,joint_count()+1)]]
     if paint_only:
         fields.extend(["validation_scope","execution_preflight_required"])
     fd,name=tempfile.mkstemp(prefix=".at4-",dir=path.parent,text=True)

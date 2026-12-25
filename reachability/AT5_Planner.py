@@ -4,6 +4,7 @@ Imported samples are immutable. Reconstruct the joint interpolation explicitly
 and certify it again. No ROS calls, controller commands or hardware authority
 in this module. Collision and optional MoveIt proposal callbacks are injected.
 """
+from Joint_Dimensions import joint_count
 import math
 import numpy as np
 from scipy.interpolate import BPoly, CubicSpline
@@ -70,7 +71,7 @@ def reconstruct(group, model, limits, stop):
     ts=np.asarray(group["time_s"],float)
     q=np.asarray(group["joints"],float)
     xyz=np.asarray(group["poses"],float)
-    if (ts.ndim!=1 or len(ts)<2 or q.shape!=(len(ts),7)
+    if (ts.ndim!=1 or len(ts)<2 or q.shape!=(len(ts),joint_count())
             or xyz.shape!=(len(ts),7) or not all(np.isfinite(a).all() for a in (ts,q,xyz))
             or np.any(np.diff(ts)<=0)):
         raise PlanRejected("Invalid imported painting samples")
@@ -128,7 +129,7 @@ def waypoint_proposal(nodes, start, end, duration, model, limits, clock_power=1.
     Original boundary q/v/a are pinned, including nonzero painting velocity.
     """
     q=np.asarray(nodes,float)
-    if q.ndim!=2 or q.shape[1]!=7 or len(q)<2 or not np.isfinite(q).all():
+    if q.ndim!=2 or q.shape[1]!=joint_count() or len(q)<2 or not np.isfinite(q).all():
         raise PlanRejected("Invalid transfer proposal")
     q[0]=start[0]; q[-1]=end[0]
     keep=[q[0]]

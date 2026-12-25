@@ -5,6 +5,7 @@ One continuous C2 polynomial traverses the painting interval at cruise speed;
 the two loops allow acceleration without adding any spray waypoints to CSV.
 The caller must collision-check the ENTIRE polynomial, not only its paint window.
 """
+from Joint_Dimensions import joint_count
 import numpy as np
 from scipy.interpolate import BPoly, CubicSpline
 from scipy.optimize import least_squares
@@ -29,7 +30,7 @@ def interior_surface_seeds(model, poses, seed, speed, stop=lambda:None, *, budge
     and entire spray-off lead paths before accepting any hypothesis.
     """
     poses, seed = np.asarray(poses,float), np.asarray(seed,float)
-    if not short_surface_stroke(poses,speed) or seed.shape != (len(poses),7):
+    if not short_surface_stroke(poses,speed) or seed.shape != (len(poses),joint_count()):
         return
     rotations = Rotation.from_quat(poses[:,3:]).as_matrix()
     deadline = time.monotonic()+budget
@@ -42,7 +43,7 @@ def interior_surface_seeds(model, poses, seed, speed, stop=lambda:None, *, budge
             stop()
             if time.monotonic()>=deadline:
                 raise TimeoutError("Short surface seed budget")
-            q=flat.reshape(-1,7)
+            q=flat.reshape(-1,joint_count())
             fk=[model.fk(x) for x in q]
             p=np.array([x[0] for x in fk]); r=np.array([x[1] for x in fk])
             return np.r_[((p-poses[:,:3])*1e4).ravel(),
@@ -53,7 +54,7 @@ def interior_surface_seeds(model, poses, seed, speed, stop=lambda:None, *, budge
                 bounds=(np.tile(lo,len(poses)),np.tile(hi,len(poses))),max_nfev=70)
         except TimeoutError:
             return
-        q=fit.x.reshape(-1,7)
+        q=fit.x.reshape(-1,joint_count())
         # Reject inaccurate initializers before costly scene queries.
         fk=[model.fk(x) for x in q]
         if (np.max(np.linalg.norm(np.array([x[0] for x in fk])-poses[:,:3],axis=1))<=1e-5
@@ -66,7 +67,7 @@ def lead_candidates(points, model, velocity, acceleration, jerk, *, speeds=(.15,
     q=clean_positions(points)
     velocity=np.asarray(velocity,float); acceleration=np.asarray(acceleration,float)
     if (len(q)<2 or len(q)>120 or np.any(q<model.lower) or np.any(q>model.upper)
-            or any(a.shape!=(7,) or not np.isfinite(a).all() or np.any(a<=0)
+            or any(a.shape!=(joint_count(),) or not np.isfinite(a).all() or np.any(a<=0)
                    for a in (velocity,acceleration))):
         raise PlanRejected("Invalid short-stroke lead geometry or limits")
     lengths=np.linalg.norm(np.diff([model.fk(x)[0] for x in q],axis=0),axis=1)
@@ -75,7 +76,7 @@ def lead_candidates(points, model, velocity, acceleration, jerk, *, speeds=(.15,
     s=np.r_[0.,np.cumsum(lengths)]
     if s[-1]>.03:
         raise PlanRejected("Lead fallback restricted to short strokes (<=30 mm)")
-    zero=np.zeros(7)
+    zero=np.zeros(joint_count())
     for speed in speeds:
         if not ((0<speed<=.35) if fixed_adaptive_speed else (.10<=speed<=.15)):
             raise PlanRejected("Lead cruise outside adaptive policy")

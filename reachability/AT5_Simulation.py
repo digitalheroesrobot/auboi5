@@ -38,7 +38,12 @@ def run(directory):
         raise PlanRejected("Invalid conveyor axis")
     if not np.isfinite(float(settings["current_x"])):raise PlanRejected("Invalid current product World X")
     frame=FRAME;scene_type=MovingScene
-    if robot=="robot2":
+    from Joint_Dimensions import aubo_context
+    context=aubo_context()
+    if context is not None:
+        from Aubo_Motion_Scene import AuboMotionScene
+        frame=context["base"];scene_type=AuboMotionScene
+    elif robot=="robot2":
         from Robot2_Analysis import BASE as frame
         from Robot2_ATX_Scene import Robot2Scene
         scene_type=scoped_at4_scene_class(Robot2Scene)
@@ -62,7 +67,7 @@ def run(directory):
             # Future motion is always relative to the USER-selected base,
             # not the live object's old pose.
             selected_base=rigid(mesh["base"]).copy()
-            session=at5_scene_class(scene_type)(node,mesh["vertices"],mesh["faces"],selected_base,budget)
+            session=(scene_type if context is not None else at5_scene_class(scene_type))(node,mesh["vertices"],mesh["faces"],selected_base,budget)
         if session.runtime_mode not in ("hardware_free","fake_hardware"):
             raise PlanRejected("AT5 requires verified offline MoveIt")
         model=AxialIK(session.read_description("move_group"),frame,TCP_LINK,LEFT_JOINTS)
@@ -75,10 +80,12 @@ def run(directory):
         # Live parameters, position/velocity/jerk limits and AT4 painting
         # envelope remain unchanged. Independently report actual live bounds.
         limits=resolve_joint_limits(model,original,ParameterType,1.,1.)[:3]
-        paint_limits=(limits[0],np.full_like(limits[1],SIMULATION_ACCELERATION_LIMIT_RAD_S2),limits[2])
-        settings["painting_acceleration_envelope_rad_s2"]=SIMULATION_ACCELERATION_LIMIT_RAD_S2
-        transfer_limits=simulation_transfer_limits(limits)
+        paint_limits=limits if context is not None else (limits[0],np.full_like(limits[1],SIMULATION_ACCELERATION_LIMIT_RAD_S2),limits[2])
+        settings["painting_acceleration_envelope_rad_s2"]=limits[1].tolist() if context is not None else SIMULATION_ACCELERATION_LIMIT_RAD_S2
+        transfer_limits=None if context is not None else simulation_transfer_limits(limits)
         signature=model_signature(model)
+        if context is not None and any(g.get("robot_model_sha256")!=context["sha256"] or g.get("model_signature")!=signature for g in request["groups"]):
+            raise PlanRejected("AT4 painting samples belong to a different robot/TCP; reanalyse AT4")
         validity=node.create_client(GetStateValidity,SERVICE_NAMESPACE+"/check_state_validity")
         motion=node.create_client(GetMotionPlan,SERVICE_NAMESPACE+"/plan_kinematic_path")
         def place(x):
@@ -95,7 +102,7 @@ def run(directory):
             place(x)
             timings["place"]+=time.monotonic()-begin
             query=GetStateValidity.Request()
-            query.group_name=GROUP_NAME;query.robot_state=state(q)
+            query.group_name="" if context is not None else GROUP_NAME;query.robot_state=state(q)
             begin=time.monotonic()
             valid=session.call(validity,query).valid
             timings["validity"]+=time.monotonic()-begin
@@ -129,16 +136,16 @@ def run(directory):
                 log(f"[AT5] MoveIt proposal failed at World X={x:.6f}: error {answer.error_code.val}")
                 return None
             jt=answer.trajectory.joint_trajectory
-            if len(jt.joint_names)!=7 or set(jt.joint_names)!=set(LEFT_JOINTS) or not jt.points:return None
+            if len(jt.joint_names)!=len(LEFT_JOINTS) or set(jt.joint_names)!=set(LEFT_JOINTS) or not jt.points:return None
             indices=[list(jt.joint_names).index(j) for j in LEFT_JOINTS]
-            if any(len(p.positions)!=7 for p in jt.points):return None
+            if any(len(p.positions)!=len(LEFT_JOINTS) for p in jt.points):return None
             path=np.asarray([[p.positions[i] for i in indices] for p in jt.points],float)
             if not np.isfinite(path).all():return None
             # Preserve the geometry of the proposal, including close points
             # around corners. AT5 resamples by weighted joint path length,
             # rather than by arbitrary point index, before bounded fitting.
             return np.vstack((q0,path,q1))
-        log(f"[AT5] {robot}: offline planning only, fixed conveyor clock, transfer acceleration simulation cap {TRANSFER_SIMULATION_ACCELERATION_LIMIT_RAD_S2:g} rad/s²; live dynamics checked separately, AT4 simulation painting envelope, no execution")
+        log(f"[AT5] {robot}: offline planning only, fixed conveyor clock; "+(f"configured AUBO acceleration limits {limits[1].tolist()} rad/s² for painting and transfers; no execution" if context is not None else f"transfer acceleration simulation cap {TRANSFER_SIMULATION_ACCELERATION_LIMIT_RAD_S2:g} rad/s²; live dynamics checked separately, AT4 simulation painting envelope, no execution"))
         started=time.monotonic()
         phases=build_schedule(request["groups"],settings,model,limits,collision,
                               stop=stop,reserve=budget.reserve_collision_samples,log=log,propose=propose,paint_limits=paint_limits,transfer_limits=transfer_limits)
@@ -152,6 +159,7 @@ def run(directory):
         for entry in result:
             entry["model_signature"]=signature
             entry["robot_base_frame"]=frame
+            if context is not None:entry.update(robot_family="aubo_i5_proxy",robot_model_sha256=context["sha256"])
         stop()
         final=session.call(param,req).values
         verify_live_limits(req.names,snapshot,final,ParameterType)

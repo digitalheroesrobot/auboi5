@@ -3,6 +3,7 @@
 Only proposes numerical trajectories. The caller MUST check exact bounds
 and every moving-scene collision sample before accepting any candidate.
 """
+from Joint_Dimensions import joint_count
 import math
 from functools import lru_cache
 import numpy as np
@@ -42,7 +43,7 @@ def boundary_check(a, b, duration, model, limits, *, limit_label="live"):
 def resample_guide(nodes, velocity, count):
     """Resample by velocity-weighted path length, not MoveIt point index."""
     q = np.asarray(nodes, float)
-    if q.ndim != 2 or q.shape[1] != 7 or len(q) < 2 or not np.isfinite(q).all():
+    if q.ndim != 2 or q.shape[1] != joint_count() or len(q) < 2 or not np.isfinite(q).all():
         raise PlanRejected("Invalid transfer optimization guide")
     lengths = np.max(np.abs(np.diff(q, axis=0))/velocity, axis=1)
     keep = np.r_[True, lengths > 1e-8]
@@ -52,7 +53,7 @@ def resample_guide(nodes, velocity, count):
     lengths = np.max(np.abs(np.diff(q, axis=0))/velocity, axis=1)
     arc = np.r_[0., np.cumsum(lengths)]
     u = np.linspace(0., arc[-1], count)
-    return np.column_stack([np.interp(u, arc, q[:,j]) for j in range(7)])
+    return np.column_stack([np.interp(u, arc, q[:,j]) for j in range(joint_count())])
 
 
 def _split(c):
@@ -103,8 +104,8 @@ def optimize_guide(nodes, a, b, duration, model, limits, stop, *,
     u = np.linspace(0.,1.,count)
     times = u + warp*u*(1.-u)
     hulls = _hulls(times)
-    deriv = np.empty((count,3,7))
-    for j in range(7):
+    deriv = np.empty((count,3,joint_count()))
+    for j in range(joint_count()):
         stop()
         # Normalize position and derivatives for conditioning. Variables
         # are q, dq/du and d²q/du², where u = seconds / duration.

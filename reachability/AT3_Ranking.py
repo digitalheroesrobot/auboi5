@@ -1,4 +1,5 @@
 """Bounded CPU/CUDA numerical ordering for AT3; never a feasibility filter."""
+from Joint_Dimensions import joint_count
 import time
 import numpy as np
 from Compute_Backend import _batch_fk, damped_axial_proposals
@@ -46,13 +47,13 @@ def rank_positions(model, joints, positions, orientations, candidates, current, 
         goal=np.broadcast_to(goal[:,:,None,:],(*shape,3)).reshape(-1,3)
         direction=np.broadcast_to(a[None,:,None,:],(*shape,3)).reshape(-1,3)
         if warm is None:
-            third=np.broadcast_to(list(model.seeds(joints,3))[2],(len(p),7))
+            third=np.broadcast_to(list(model.seeds(joints,3))[2],(len(p),joint_count()))
         else:
             third=warm
             warm_count+=len(xs)*len(p)
-        seeds=np.stack((np.broadcast_to(joints,(len(p),7)),
-                        np.broadcast_to(model.center,(len(p),7)),third),axis=1)
-        seeds=np.broadcast_to(seeds,(len(xs),*seeds.shape)).reshape(-1,7).copy()
+        seeds=np.stack((np.broadcast_to(joints,(len(p),joint_count())),
+                        np.broadcast_to(model.center,(len(p),joint_count())),third),axis=1)
+        seeds=np.broadcast_to(seeds,(len(xs),*seeds.shape)).reshape(-1,joint_count()).copy()
         def kernel(xp):
             lo=xp.asarray(model.lower); hi=xp.asarray(model.upper)
             q=damped_axial_proposals(xp,model,seeds,goal,direction,
@@ -68,16 +69,16 @@ def rank_positions(model, joints, positions, orientations, candidates, current, 
         if not np.isfinite(out).all():
             raise ValueError("Nonfinite AT3 rank output")
         out=out.reshape(*shape,10)
-        err=out[...,7]+.25*out[...,8]
+        err=out[...,joint_count()]+.25*out[...,8]
         best=err.argmin(axis=2)
         chosen=np.take_along_axis(out,best[:,:,None,None],axis=2)[:,:,0,:]
         for x,values in zip(xs,chosen):
-            ep,ea,margin=values[:,7],values[:,8],values[:,9]
+            ep,ea,margin=values[:,joint_count()],values[:,8],values[:,9]
             quality=ep+.25*ea
             scores[x]=(-int(np.count_nonzero((ep<=.002)&(ea<=.02))),
                        float(np.max(quality)),float(np.mean(quality)),
                        -float(np.min(margin)),abs(x-current),x)
-        warm=chosen[-1,:,:7].copy()
+        warm=chosen[-1,:,:joint_count()].copy()
     ranked=sorted(scores,key=scores.get)
     # Budget exhaustion is not a rejection: test untouched positions too.
     ranked.extend(x for x in original if x not in scores)

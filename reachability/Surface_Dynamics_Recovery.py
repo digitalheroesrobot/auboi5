@@ -5,6 +5,7 @@ chord lengths. It can change redundant joint configurations and approved
 nozzle tilt, never the original hit points, standoff limits, or speed.
 All candidates require independent dense geometry, timing and live checks.
 """
+from Joint_Dimensions import joint_count
 import time
 import numpy as np
 from scipy.optimize import least_squares
@@ -35,16 +36,16 @@ def chord_dynamics(q, xyz, jp, speed):
     unit=edge/length[:,None]
     dl=-np.einsum("ni,nij->nj",unit,jp[:-1])/speed
     dr=np.einsum("ni,nij->nj",unit,jp[1:])/speed
-    identity=np.eye(7)
+    identity=np.eye(joint_count())
     vl=(-identity[None,:,:]-vel[:,:,None]*dl[:,None,:])/dt[:,None,None]
     vr=(identity[None,:,:]-vel[:,:,None]*dr[:,None,:])/dt[:,None,None]
     def sparse_blocks(blocks):
         # Each residual depends on 2 or 3 adjacent seven-joint knots.
         m,k=blocks.shape[:2]
-        rows=np.broadcast_to(np.arange(m*7).reshape(m,1,7,1),(m,k,7,7))
-        cols=np.broadcast_to((np.arange(m)[:,None]+np.arange(k)[None,:])[:,:,None,None]*7+
-                             np.arange(7)[None,None,None,:],(m,k,7,7))
-        return csr_matrix((blocks.ravel(),(rows.ravel(),cols.ravel())),shape=(m*7,n*7))
+        rows=np.broadcast_to(np.arange(m*joint_count()).reshape(m,1,joint_count(),1),(m,k,joint_count(),joint_count()))
+        cols=np.broadcast_to((np.arange(m)[:,None]+np.arange(k)[None,:])[:,:,None,None]*joint_count()+
+                             np.arange(joint_count())[None,None,None,:],(m,k,joint_count(),joint_count()))
+        return csr_matrix((blocks.ravel(),(rows.ravel(),cols.ravel())),shape=(m*joint_count(),n*joint_count()))
     jv=sparse_blocks(np.stack((vl,vr),axis=1))
     h=.5*(dt[:-1]+dt[1:])
     acc=np.diff(vel,axis=0)/h[:,None]
@@ -209,10 +210,10 @@ def surface_dynamics_candidates(model,targets,reference,seed,constraints,velocit
     adaptive=adaptive_window is not None
     n=len(targets)
     v,a=np.asarray(velocity,float),np.asarray(acceleration,float)
-    if (not 4<=n<=512 or reference.shape!=(n,7) or seed.shape!=(n,7)
+    if (not 4<=n<=512 or reference.shape!=(n,7) or seed.shape!=(n,joint_count())
             or not np.isfinite(reference).all() or not np.isfinite(seed).all()
             or not np.isfinite(speed) or speed<=0.
-            or any(x.shape!=(7,) or not np.isfinite(x).all() or np.any(x<=0) for x in (v,a))
+            or any(x.shape!=(joint_count(),) or not np.isfinite(x).all() or np.any(x<=0) for x in (v,a))
             or not 0<=tilt_deg<=MAX_FIXED_X_TILT_DEG or not 0<=roll_limit<=180.
             or any(t.row_index not in constraints for t in targets)):
         return
@@ -242,7 +243,7 @@ def surface_dynamics_candidates(model,targets,reference,seed,constraints,velocit
     u=frac[:,None]; m=len(edges)
     B=csr_matrix((np.r_[1.-frac,frac],(np.tile(np.arange(m),2),
                           np.r_[edges,edges+1])),shape=(m,n))
-    T=kron(B,eye(7),format='csr')
+    T=kron(B,eye(joint_count()),format='csr')
     h=hits[edges]*(1-u)+hits[edges+1]*u
     d=dist[edges]*(1-frac)+dist[edges+1]*frac
     orig_axis=np.vstack([Slerp([0.,1.],rotation[i:i+2])(fractions[i]).as_matrix()[:,:,2]
@@ -262,7 +263,7 @@ def surface_dynamics_candidates(model,targets,reference,seed,constraints,velocit
     # not the authoritative limits or the accepted source geometry.
     margin=np.minimum(.01,.005*(upper-lower))
     active=np.min(np.minimum(seed-lower,upper-seed),axis=0)<2.*margin
-    padding=margin*active if interior else np.zeros(7)
+    padding=margin*active if interior else np.zeros(joint_count())
     if np.any(padding):
         log("Sparse surface search: interior clearance on joints "+
             ", ".join(str(i+1) for i in np.flatnonzero(active)))
@@ -289,7 +290,7 @@ def surface_dynamics_candidates(model,targets,reference,seed,constraints,velocit
         angle=np.arctan2(size,np.clip(np.sum(base*axis,axis=1),-1.,1.))
         rv=np.divide(cross,size[:,None],out=np.zeros_like(cross),where=size[:,None]>1e-12)*angle[:,None]
         guide_rotation=Rotation.from_rotvec(rv).as_matrix()@selected
-        fitted=x.reshape(n,7).copy()
+        fitted=x.reshape(n,joint_count()).copy()
         until=min(deadline,time.monotonic()+min(8.,budget*.2))
         count=0
         for i in range(n):
@@ -305,7 +306,7 @@ def surface_dynamics_candidates(model,targets,reference,seed,constraints,velocit
             log(f"Curvature-aware nozzle guide: {count}/{n} IK seeds; pending joint optimization")
         else:log(f"Curvature-aware nozzle guide: {count}/{n} IK seeds; retaining original branch")
     backend=get_backend()
-    reg=eye(n*7,format='csr')*.02
+    reg=eye(n*joint_count(),format='csr')*.02
     seen=[]
     cos_limit=np.cos(np.radians(max(0.,tilt_deg-.05)))
     for trial,weight in enumerate((1.,3.,8.)):
@@ -321,14 +322,14 @@ def surface_dynamics_candidates(model,targets,reference,seed,constraints,velocit
             # Collocate cubic samples as well as the straight joint-edge
             # witnesses. Keeping both avoids a source-only fit that passes
             # at all knots but cuts inside the surface at a sharp turn.
-            p_ref,_,_,_=optimizer_fk_batch(model,x.reshape(n,7),backend,stop)
+            p_ref,_,_,_=optimizer_fk_batch(model,x.reshape(n,joint_count()),backend,stop)
             lengths=np.linalg.norm(np.diff(p_ref,axis=0),axis=1)
             if np.min(lengths)>1e-8:
                 # First fit uses the curvature-informed target arc clock;
                 # subsequent fits rebuild it from the actual candidate TCP.
                 if adaptive:
                     from Painting_Timing import exterior_proposal_clock
-                    try:clock=exterior_proposal_clock(x.reshape(n,7),p_ref,v,a,adaptive_window,adaptive_cap,stop)
+                    try:clock=exterior_proposal_clock(x.reshape(n,joint_count()),p_ref,v,a,adaptive_window,adaptive_cap,stop)
                     except PlanRejected as exc:
                         log(str(exc));return
                     bc=((1,np.zeros(n)),(1,np.zeros(n)))
@@ -351,17 +352,17 @@ def surface_dynamics_candidates(model,targets,reference,seed,constraints,velocit
                     sample=np.sort(np.r_[clock,(clock[1:]+clock[:-1])*.5])
                     acc_basis=spline_basis(sample,2)*(1. if adaptive else speed**2)
                     acc_basis[np.abs(acc_basis)<1e-7]=0.
-                    spline_acc=kron(csr_matrix(acc_basis),eye(7),format='csr')
+                    spline_acc=kron(csr_matrix(acc_basis),eye(joint_count()),format='csr')
         def check():
             stop()
             if time.monotonic()>until:raise TimeoutError("Sparse surface trial budget")
         def evaluate(flat):
             check()
             if 'x' in cache and np.array_equal(flat,cache['x']):return cache['r'],cache['jac']
-            q=flat.reshape(n,7)
+            q=flat.reshape(n,joint_count())
             p,r,jp,ja=optimizer_fk_batch(model,B@q,backend,check,**({"full_orientation":True} if adaptive else {}))
             if adaptive:
-                full_ja=ja.reshape(m,3,3,7)
+                full_ja=ja.reshape(m,3,3,joint_count())
                 ja=full_ja[:,:,2,:]
             axis=r[:,:,2]
             # Exact surface aim objective, including between-node samples.
@@ -389,7 +390,7 @@ def surface_dynamics_candidates(model,targets,reference,seed,constraints,velocit
                 i=np.arange(n-2)
                 E=csr_matrix((np.r_[-1./half,1./half],(np.tile(i,2),np.r_[i,i+1])),shape=(n-2,n-1))
                 vv=D@q;aa=E@vv
-                Jv=kron(D,eye(7),format='csr');Ja=kron(E@D,eye(7),format='csr')
+                Jv=kron(D,eye(joint_count()),format='csr');Ja=kron(E@D,eye(joint_count()),format='csr')
             else:
                 vv,aa,Jv,Ja=chord_dynamics(q,p0,jp0,speed)
             # Retain a smooth low-demand branch with headroom for the exact
@@ -413,7 +414,7 @@ def surface_dynamics_candidates(model,targets,reference,seed,constraints,velocit
             e=np.diff(p0,axis=0)
             ln=np.linalg.norm(e,axis=1)
             direction=e/ln[:,None]
-            gl=np.zeros((n,7))
+            gl=np.zeros((n,joint_count()))
             gl[:-1]-=np.einsum('ni,nij->nj',direction,jp0[:-1])
             gl[1:]+=np.einsum('ni,nij->nj',direction,jp0[1:])
             length_err=(ln.sum()-ref_len)*100.
@@ -432,27 +433,27 @@ def surface_dynamics_candidates(model,targets,reference,seed,constraints,velocit
                 # Every original hit stays in the optimization and the sum
                 # is constrained separately to retain the original slot.
                 k=(16000. if trial==0 else 10000.) if task_space else (12000. if trial==0 else 6000.)
-                edge_rows=np.repeat(np.arange(n-1),7)
-                col_l=np.arange((n-1)*7)
+                edge_rows=np.repeat(np.arange(n-1),joint_count())
+                col_l=np.arange((n-1)*joint_count())
                 jl=-np.einsum('ni,nij->nj',direction,jp0[:-1])
                 jr=np.einsum('ni,nij->nj',direction,jp0[1:])
                 lj=csr_matrix((np.r_[jl.ravel(),jr.ravel()],
-                               (np.r_[edge_rows,edge_rows],np.r_[col_l,col_l+7])),shape=(n-1,n*7))
+                               (np.r_[edge_rows,edge_rows],np.r_[col_l,col_l+joint_count()])),shape=(n-1,n*joint_count()))
                 rr=np.r_[rr,k*(ln-desired),8000.*(ln.sum()-ref_len)]
                 jac=vstack((jac,lj*k,csr_matrix(gl.ravel()[None,:]*8000.)),format='csr')
                 if spline_acc is not None:
-                    ac=(spline_acc@flat).reshape(-1,7)/a
+                    ac=(spline_acc@flat).reshape(-1,joint_count())/a
                     rr=np.r_[rr,penalty(ac,.2,60.).ravel()]
                     jac=vstack((jac,spline_acc.multiply(grad(ac,.2,60.,a))),format='csr')
             if adaptive and spline_acc is not None:
-                ac=(spline_acc@flat).reshape(-1,7)/a
+                ac=(spline_acc@flat).reshape(-1,joint_count())/a
                 rr=np.r_[rr,penalty(ac,.25,150.).ravel()]
                 jac=vstack((jac,spline_acc.multiply(grad(ac,.25,150.,a))),format='csr')
             if cubic is not None:
                 basis,idx=cubic
                 cp,cr,cjp,cja=optimizer_fk_batch(model,basis@q,backend,check,**({"full_orientation":True} if adaptive else {}))
                 if adaptive:
-                    full_cja=cja.reshape(len(idx),3,3,7)
+                    full_cja=cja.reshape(len(idx),3,3,joint_count())
                     cja=full_cja[:,:,2,:]
                 caxis=cr[:,:,2]
                 p_a,p_b=p0[idx],p0[idx+1]
@@ -477,9 +478,9 @@ def surface_dynamics_candidates(model,targets,reference,seed,constraints,velocit
                 count=len(idx); row=np.arange(count)
                 La=csr_matrix((np.ones(count),(row,idx)),shape=(count,n))
                 Lb=csr_matrix((np.ones(count),(row,idx+1)),shape=(count,n))
-                cj=(block_diag(list(cp_j),format='csr')@kron(basis,eye(7),format='csr')
-                   +block_diag(list(ca_j),format='csr')@kron(La,eye(7),format='csr')
-                   +block_diag(list(cb_j),format='csr')@kron(Lb,eye(7),format='csr'))
+                cj=(block_diag(list(cp_j),format='csr')@kron(basis,eye(joint_count()),format='csr')
+                   +block_diag(list(ca_j),format='csr')@kron(La,eye(joint_count()),format='csr')
+                   +block_diag(list(cb_j),format='csr')@kron(Lb,eye(joint_count()),format='csr'))
                 # Only this is a soft shaping target, not an acceptance
                 # tolerance. The existing 0.1 mm surface gate stays exact.
                 cgain=aim_gain*(2.5 if adaptive else 1.5 if curvature else .7)
@@ -501,13 +502,13 @@ def surface_dynamics_candidates(model,targets,reference,seed,constraints,velocit
                     cross[:,1,0]=rv[:,2];cross[:,1,2]=-rv[:,0]
                     cross[:,2,0]=-rv[:,1];cross[:,2,1]=rv[:,0]
                     d_alpha=-(expected@cross).reshape(count,9)
-                    full0=full_ja[source_idx].reshape(n,9,7)
-                    rc=full_cja.reshape(count,9,7)+d_alpha[:,:,None]*np.einsum('ni,nij->nj',dc,cjp)[:,None,:]
+                    full0=full_ja[source_idx].reshape(n,9,joint_count())
+                    rc=full_cja.reshape(count,9,joint_count())+d_alpha[:,:,None]*np.einsum('ni,nij->nj',dc,cjp)[:,None,:]
                     ra_j=-(1.-alpha)[:,None,None]*full0[idx]+d_alpha[:,:,None]*np.einsum('ni,nij->nj',da,jp0[idx])[:,None,:]
                     rb_j=-alpha[:,None,None]*full0[idx+1]+d_alpha[:,:,None]*np.einsum('ni,nij->nj',db,jp0[idx+1])[:,None,:]
-                    rj=(block_diag(list(rc),format='csr')@kron(basis,eye(7),format='csr')
-                        +block_diag(list(ra_j),format='csr')@kron(La,eye(7),format='csr')
-                        +block_diag(list(rb_j),format='csr')@kron(Lb,eye(7),format='csr'))
+                    rj=(block_diag(list(rc),format='csr')@kron(basis,eye(joint_count()),format='csr')
+                        +block_diag(list(ra_j),format='csr')@kron(La,eye(joint_count()),format='csr')
+                        +block_diag(list(rb_j),format='csr')@kron(Lb,eye(joint_count()),format='csr'))
                     rg=250.*weight
                     rr=np.r_[rr,(er_rot*rg).ravel()]
                     jac=vstack((jac,rj*rg),format='csr')
@@ -522,7 +523,7 @@ def surface_dynamics_candidates(model,targets,reference,seed,constraints,velocit
         except (PlanRejected,ValueError,np.linalg.LinAlgError) as exc:
             log(f"Sparse surface trial {trial+1}: {exc}")
             continue
-        q=x.reshape(n,7).copy()
+        q=x.reshape(n,joint_count()).copy()
         corrected=[]
         for i,(t,value) in enumerate(zip(targets,q)):
             stop()

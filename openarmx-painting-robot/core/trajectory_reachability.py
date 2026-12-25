@@ -312,7 +312,12 @@ def analyze_interactive_trajectory(
     position_robot_m = transform_robot_product[:3, 3].copy()
     rpy_deg = Rotation.from_matrix(rotation).as_euler("xyz", degrees=True)
     base_frame = str(getattr(config_module, "DEFAULT_FRAME", "openarmx_body_link0"))
-    if robot_name in ("robot2","robot3"):
+    from core.aubo_motion import worker_context
+    context=worker_context()
+    if context is not None:
+        if not fixed_x_filter or context["station"]!=robot_name:raise ValueError("AUBO requires isolated stationary analysis")
+        base_frame=context["base"]
+    elif robot_name in ("robot2","robot3"):
         if not fixed_x_filter or os.environ.get("OPENARMX_ANALYSIS_ROBOT")!=robot_name:
             raise ValueError(f"{robot_name} requires its isolated stationary analysis runtime.")
         base_frame=f"openarmx_{robot_name}_body_link0"
@@ -491,6 +496,8 @@ def analyze_interactive_trajectory(
         # the actual analysis client uses the same setup/domain as readiness.
         from core.robot1_reachability_runtime import Robot1ReachabilityRuntime
         runtime=Robot1ReachabilityRuntime(Path(reachability_dir).parent)
+        if context is not None and ros_python_environment is None:
+            raise RuntimeError("AUBO stationary analysis requires verified scene owner")
         if ros_python_environment is None:
             from core.robot3_stationary import stationary_environment
             ros_python_environment=stationary_environment(runtime,Path(reachability_dir),progress_callback or print,

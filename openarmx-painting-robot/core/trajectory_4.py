@@ -59,6 +59,8 @@ def at4_source_records(records):
 def run_at4(groups, vertices, faces, base, settings, reachability_dir, *,
             stop_event=None, progress_callback=None, robot_name="robot1"):
     from core.robot1_reachability_runtime import Robot1ReachabilityRuntime
+    from core.aubo_motion import enabled,environment,command as aubo_command
+    aubo=enabled()
     log=progress_callback or (lambda _:None)
     if not groups or any(not g.get("validated_job",{}).get("source_records") for g in groups):
         raise ValueError("Run complete confirmed-X AT2 or AT3 again to capture original surface constraints.")
@@ -83,12 +85,12 @@ def run_at4(groups, vertices, faces, base, settings, reachability_dir, *,
                      approved_tilt_deg=j["approved_tilt_deg"],robot_product_transform=j["robot_product_transform"])))
         (root/"request.json").write_text(json.dumps(dict(groups=jobs,settings=settings,robot_name=robot_name),default=encode,allow_nan=False),encoding="utf-8")
         scripts=[str(directory/"AT4_Simulation.py"),str(root)]
-        if robot_name in ("robot2","robot3"): scripts.insert(0,str(directory/f"{robot_name.capitalize()}_Analysis.py"))
+        if not aubo and robot_name in ("robot2","robot3"): scripts.insert(0,str(directory/f"{robot_name.capitalize()}_Analysis.py"))
         from core.robot3_stationary import stationary_environment
         runtime=Robot1ReachabilityRuntime(directory.parent)
-        python,env=stationary_environment(runtime,directory,log,stage="AT4",robot_name=robot_name)
+        python,env=(environment(directory,robot_name) if aubo else stationary_environment(runtime,directory,log,stage="AT4",robot_name=robot_name))
         if stop_event is not None and stop_event.is_set(): raise RuntimeError("AT4 cancelled")
-        command=runtime.sourced_command([python,"-u",*scripts])
+        command=(aubo_command(directory,python,directory/"Aubo_Motion.py","at4",root) if aubo else runtime.sourced_command([python,"-u",*scripts]))
         done=threading.Event()
         def watch():
             while not done.wait(.1):
@@ -176,7 +178,11 @@ def compensated_export_rows(result):
 
     source = csv.DictReader(io.StringIO(result["csv"].decode("utf-8")))
     pose_fields = ("robot_tcp_x_m", "robot_tcp_y_m", "robot_tcp_z_m", "qx", "qy", "qz", "qw")
-    joint_fields = tuple(f"joint{i}_rad" for i in range(1, 8))
+    from core.aubo_motion import export_identity
+    names,digest=export_identity(result.get("robot_name","robot1"))
+    if digest and any(p.get("robot_model_sha256")!=digest or p.get("joint_names")!=names or not p.get("model_signature") for p in phases):
+        raise ValueError("AT4 certificate does not match the AUBO model/TCP")
+    joint_fields = tuple(f"joint{i}_rad" for i in range(1,len(names)+1))
     required = {"at4_time_s", "product_world_x_m", "surface_group_id", "stroke_id",
                 "phase", "spray_on", "conveyor_mm_s", "target_paint_mm_s",
                 "validation_scope", "execution_preflight_required", *pose_fields, *joint_fields}
@@ -220,8 +226,10 @@ def compensated_export_rows(result):
                 execution_preflight_required=True, executable=False)
         group = groups[gid]
         robot=result.get("robot_name","robot1")
-        if robot in ("robot2","robot3"):
-            group.update(robot_name=robot,joint_names=[f"openarmx_{robot}_left_joint{i}" for i in range(1,8)])
+        if digest:
+            group.update(robot_name=robot,joint_names=names,robot_family="aubo_i5_proxy",robot_model_sha256=digest,model_signature=p["model_signature"])
+        elif robot in ("robot2","robot3"):
+            group.update(robot_name=robot,joint_names=names)
         if group["time_s"] and t <= group["time_s"][-1]:
             raise ValueError("AT4 sample times must increase within a painting group")
         group["joints"].append(values[7:])
@@ -273,6 +281,10 @@ def save_at4_exports(path, result):
                 Path(str(analysis_path)+".plan.json"), Path(str(analysis_path)+".joints.json"))
     if any(p.exists() or p.is_symlink() for p in reserved):
         raise ValueError("Choose a new export filename; existing CSV or JSON files will not be overwritten")
+    from core.aubo_motion import export_identity
+    names,digest=export_identity(result.get("robot_name","robot1"))
+    if digest and any(p.get("robot_model_sha256")!=digest or p.get("joint_names")!=names for p in result["phases"]):
+        raise ValueError("AUBO TCP/model changed after AT4; reanalyse before exporting")
     payload = result.get("_export_payload")
     if payload is None:
         payload = build_at4_export_payload(result)

@@ -3,6 +3,7 @@
 Numerical recovery only: every candidate requires original surface edge checks,
 exact controller re-timing and live MoveIt collision/approach certification.
 """
+from Joint_Dimensions import joint_count
 import time
 import numpy as np
 from scipy.optimize import minimize
@@ -36,7 +37,7 @@ def integrated_surface_candidates(model,targets,poses,seed,constraints,velocity,
     they are ranking objectives, NOT substitutes for polynomial certification.
     """
     poses=np.asarray(poses,float); seed=np.asarray(seed,float); n=len(targets)
-    if (n<2 or n>80 or seed.shape!=(n,7) or poses.shape!=(n,7)
+    if (n<2 or n>80 or seed.shape!=(n,joint_count()) or poses.shape!=(n,7)
             or not np.isfinite(seed).all() or not np.isfinite(poses).all()
             or not 0<=tilt_deg<=MAX_FIXED_X_TILT_DEG or not 0<=roll_limit<=180.
             or any(t.row_index not in constraints for t in targets)):
@@ -45,7 +46,7 @@ def integrated_surface_candidates(model,targets,poses,seed,constraints,velocity,
         return
     free=n-frozen_suffix
     v=np.asarray(velocity,float); a=np.asarray(acceleration,float)
-    if any(x.shape!=(7,) or np.any(x<=0) or not np.isfinite(x).all() for x in (v,a)):
+    if any(x.shape!=(joint_count(),) or np.any(x<=0) or not np.isfinite(x).all() for x in (v,a)):
         return
     source=[pose_geometry(t,constraints[t.row_index]) for t in targets]
     hits=np.asarray([x[0] for x in source]); original=np.asarray([x[1] for x in source])
@@ -59,10 +60,10 @@ def integrated_surface_candidates(model,targets,poses,seed,constraints,velocity,
     lo=np.tile(model.lower,n); hi=np.tile(model.upper,n)
     if frozen_suffix:
         tail=seed[free:].ravel()
-        if np.any(tail<lo[free*7:]) or np.any(tail>hi[free*7:]):
+        if np.any(tail<lo[free*joint_count():]) or np.any(tail>hi[free*joint_count():]):
             return
-        lo[free*7:]=tail
-        hi[free*7:]=tail
+        lo[free*joint_count():]=tail
+        hi[free*joint_count():]=tail
     x=np.clip(seed.ravel(),lo,hi)
     axis0=original[:,:,2]; cos_limit=np.cos(np.radians(tilt_deg))
     cos_roll=np.cos(np.radians(roll_limit))
@@ -79,7 +80,7 @@ def integrated_surface_candidates(model,targets,poses,seed,constraints,velocity,
             break
         trial_deadline=time.monotonic()+(deadline-time.monotonic())/(3-trial)
         # Recompute the actual FK TCP arc length after each optimization.
-        p0,_,_,_=optimizer_fk_batch(model,x.reshape(n,7),backend,stop)
+        p0,_,_,_=optimizer_fk_batch(model,x.reshape(n,joint_count()),backend,stop)
         dt=np.maximum(np.linalg.norm(np.diff(p0,axis=0),axis=1)/.10,1e-3)
         D=np.diff(np.eye(n),axis=0)/dt[:,None]
         A=np.diff(D,axis=0)/(.5*(dt[:-1]+dt[1:]))[:,None]
@@ -90,14 +91,14 @@ def integrated_surface_candidates(model,targets,poses,seed,constraints,velocity,
             if time.monotonic()>trial_deadline:
                 raise TimeoutError("integrated surface budget")
             if 'x' not in cache or not np.array_equal(cache['x'],flat):
-                q=flat.reshape(n,7)
+                q=flat.reshape(n,joint_count())
                 p,r,jp,ja=optimizer_fk_batch(model,q,backend,stop)
                 cache.update(x=flat.copy(),q=q,p=p,r=r,jp=jp,ja=ja)
             return cache
         def block(values):
-            out=np.zeros((n*values.shape[1],n*7))
+            out=np.zeros((n*values.shape[1],n*joint_count()))
             for i,b in enumerate(values):
-                out[i*values.shape[1]:(i+1)*values.shape[1],i*7:(i+1)*7]=b
+                out[i*values.shape[1]:(i+1)*values.shape[1],i*joint_count():(i+1)*joint_count()]=b
             return out
         def aim(flat):
             z=evaluate(flat)
@@ -116,7 +117,7 @@ def integrated_surface_candidates(model,targets,poses,seed,constraints,velocity,
             return np.array([np.cos(np.radians(axial_roll_deg(o,r)))-cos_roll
                              for o,r in zip(original[:free],z['r'][:free])])
         def roll_jac(flat):
-            z=evaluate(flat); rows=np.zeros((n,1,7))
+            z=evaluate(flat); rows=np.zeros((n,1,joint_count()))
             b=roll_constraint(flat)
             def check():
                 stop()
@@ -126,7 +127,7 @@ def integrated_surface_candidates(model,targets,poses,seed,constraints,velocity,
             # Only independent FK hypotheses are batched.
             perturbed=[]; steps=[]
             for i,q in enumerate(z['q'][:free]):
-                for j in range(7):
+                for j in range(joint_count()):
                     check()
                     zz=q.copy(); h=1e-6 if q[j]+1e-6<=model.upper[j] else -1e-6
                     zz[j]+=h
@@ -134,7 +135,7 @@ def integrated_surface_candidates(model,targets,poses,seed,constraints,velocity,
             _,rotations,_,_=optimizer_fk_batch(model,perturbed,backend,check)
             for k,(r,h) in enumerate(zip(rotations,steps)):
                 check()
-                i,j=divmod(k,7)
+                i,j=divmod(k,joint_count())
                 value=np.cos(np.radians(axial_roll_deg(original[i],r)))-cos_roll
                 rows[i,0,j]=(value-b[i])/h
             return block(rows)[:free]
@@ -167,7 +168,7 @@ def integrated_surface_candidates(model,targets,poses,seed,constraints,velocity,
         if not np.isfinite(trial_x).all():
             continue
         x=np.clip(trial_x,lo,hi)
-        q=x.reshape(n,7).copy()
+        q=x.reshape(n,joint_count()).copy()
         corrected=[]
         for i,(t,joints) in enumerate(zip(targets,q)):
             stop()

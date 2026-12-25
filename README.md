@@ -149,7 +149,7 @@ not three independently running MoveIt sessions.
 - Click **SAVE TCP CONFIGURATION**.
 - Restart the MoveIt simulation in its terminal to apply the same settings.
 - On the simulation stage, **CHECK** runs the read-only AUBO smoke test on
-  domain 85; it does not enable the original seven-axis analysis.
+  domain 85; it does not start the original seven-axis analysis.
 - Run **ANALYSE TRAJECTORY X** using the original manual or automatic
   painting workflow. Launch the dedicated MoveIt simulation before ATX.
   The six-axis ATX worker uses clean ROS system Python, the live AUBO
@@ -160,6 +160,9 @@ not three independently running MoveIt sessions.
   OpenArmX catalogues cannot be reused. Restart MoveIt after TCP edits.
 - ATX is pose feasibility only, not continuous motion certification.
   GPU acceleration is not enabled for the AUBO adapter yet.
+- Apply the selected ATX groups and finish the spray path. Run **ANALYSE TRAJECTORY 2** for the fixed-X preflight, or **ANALYSE TRAJECTORY 3** to search candidate X stations. Then run **ANALYSE TRAJECTORY 4** for moving-conveyor painting validation and the matched compensated CSV/joint JSON.
+- Use **MERGE AT4 CSV** (optional) and **ANALYSE SPRAY-OFF TRANSFERS** (AT5) with matching AT4 pairs for the selected station. AT5 preserves the painting clock and validates inter-group spray-off motion; it exports a matched complete CSV and joint JSON.
+- AUBO 1, 2 and 3 share the same dedicated simulation, using each configured station transform. Analyses are serialized; simultaneous robot motion is not validated.
 
 The TCP configuration is shared using
 `~/.config/digitalheroesrobot/auboi5/sprayer_tcp.json` (or the corresponding
@@ -200,9 +203,7 @@ integration will require an explicit matching model adapter. The simulated
 velocity and acceleration caps are test values, not manufacturer specifications.
 
 Run the AUBO GUI via `bash run.sh`, not the historical `app.main` entry point
-(which starts the OpenArmX-specific runtime). AT2–AT5, standard
-reachability-driven waypoint generation and validated joint export remain
-deliberately gated until their six-axis adapters are tested. Legacy OpenArmX
+(which starts the OpenArmX-specific runtime). AT2–AT5 and matched six-joint CSV/JSON export use the AUBO six-axis adapter. Standard reachability-driven waypoint generation and legacy executable plan export remain deliberately gated. All AUBO dynamics checks use the live configured simulation limits, not the historical OpenArmX 25/20 rad/s² hypothetical envelopes. Legacy OpenArmX
 ATX JSON is rejected; new AUBO ATX JSON is supported. Custom i5FB models
 are not yet supported by the GUI ATX adapter. Unvalidated geometric route CSVs may still
 be saved; they are not execution files. Neither the model preview nor a
@@ -216,7 +217,7 @@ PYTHONPATH=. python3 -m unittest discover -s test -v
 cd ~/aubo_ros_ws/openarmx-painting-robot
 venv/bin/python -m unittest discover -s tests -p "test_aubo*.py" -v
 cd ~/aubo_ros_ws/reachability
-PYTHONPATH=../src/auboi5_painting_moveit python3 -m unittest test_aubo_atx -v
+PYTHONPATH=../src/auboi5_painting_moveit:../openarmx-painting-robot python3 -m unittest test_aubo_atx test_aubo_motion -v
 ```
 
 For tests against the pinned vendor model, set `AUBO_TEST_MODEL_DIR` to a

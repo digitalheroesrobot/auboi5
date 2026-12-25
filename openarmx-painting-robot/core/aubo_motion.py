@@ -1,0 +1,51 @@
+"""AUBO-specific worker launch and export identity; never starts hardware."""
+import json
+import os
+from pathlib import Path
+import shlex
+
+
+def enabled():
+    return os.environ.get("AUBO_PAINTING_MODE")=="1"
+
+
+def selected_context(workspace=None):
+    from core.aubo_preview import load_model
+    from auboi5_painting_moveit.tcp import model_identity
+    root=Path(workspace) if workspace else Path(__file__).resolve().parents[2]
+    model,_=load_model(root)
+    return dict(joints=model["joints"],base=model["base"],tip=model["tip"],
+                group=model["group"],sha256=model_identity(model))
+
+
+def environment(directory,robot):
+    if robot not in ("robot1","robot2","robot3"):raise ValueError("Unknown AUBO station")
+    context=selected_context(Path(directory).parent)
+    env=dict(os.environ)
+    for name in ("PYTHONPATH","PYTHONHOME","VIRTUAL_ENV","CONDA_PREFIX","OPENARMX_ANALYSIS_ROBOT"):env.pop(name,None)
+    env.update(ROS_DOMAIN_ID="85",ROS_LOCALHOST_ONLY="1",PYTHONNOUSERSITE="1",
+               AUBO_ANALYSIS_STATION=robot,AUBO_MOTION_CONTEXT=json.dumps(context),
+               OPENARMX_COMPUTE_BACKEND="cpu",OPENBLAS_NUM_THREADS="1",OMP_NUM_THREADS="1",MKL_NUM_THREADS="1")
+    return "/usr/bin/python3",env
+
+
+def command(directory,python,*args):
+    setup=shlex.quote(str(Path(directory).parent/"install/setup.bash"))
+    return ["/bin/bash","-c","source /opt/ros/humble/setup.bash && source "+setup+
+            ' && export ROS_DOMAIN_ID=85 ROS_LOCALHOST_ONLY=1 && exec "$@"',
+            "aubo-ros",python,"-u",*map(str,args)]
+
+
+def worker_context():
+    value=os.environ.get("AUBO_ANALYSIS_STATION")
+    if not value:return None
+    if value not in ("robot1","robot2","robot3") or os.environ.get("ROS_DOMAIN_ID")!="85" or os.environ.get("ROS_LOCALHOST_ONLY")!="1":
+        raise RuntimeError("Invalid AUBO worker isolation")
+    return dict(json.loads(os.environ["AUBO_MOTION_CONTEXT"]),station=value)
+
+
+def export_identity(robot):
+    if enabled():
+        context=selected_context()
+        return context["joints"],context["sha256"]
+    return [f"openarmx_{robot}_left_joint{i}" if robot!="robot1" else f"openarmx_left_joint{i}" for i in range(1,8)],None

@@ -141,7 +141,7 @@ def _batch_fk_prepared(xp, chain, q, *, full_orientation=False):
     if full_orientation:
         # Angular derivative of each rotation-matrix column about the
         # spatial joint axis. Flatten in row-major matrix order (9 x 7).
-        ja=xp.cross(axes[:,:,None,:],r.transpose(0,2,1)[:,None,:,:]).transpose(0,3,2,1).reshape(n,9,7)
+        ja=xp.cross(axes[:,:,None,:],r.transpose(0,2,1)[:,None,:,:]).transpose(0,3,2,1).reshape(n,9,q.shape[1])
     else:
         ja = xp.cross(axes, r[:, None, :, 2]).transpose(0, 2, 1)
     return p, r, jp, ja
@@ -339,20 +339,22 @@ def optimizer_fk_batch(model, points, backend, stop=lambda:None, *, full_orienta
     """
     from Axial_IK import AxialIK
     q=np.asarray(points,dtype=np.float64)
-    if q.ndim!=2 or q.shape[1]!=7:
+    if q.ndim!=2 or q.shape[1] not in (6,7):
         raise ValueError("Invalid optimizer joint batch")
     # Do not bypass custom or overridden FK implementations.
     supported=(type(model) is AxialIK and getattr(model.fk,"__func__",None) is AxialIK.fk
                and hasattr(model,"chain"))
     rows_orientation=9 if full_orientation else 3
-    columns=33+rows_orientation*7
+    dof=q.shape[1]
+    start_orientation=12+3*dof
+    columns=start_orientation+rows_orientation*dof
     out=[]
     for start in range(0,len(q),512):
         stop()
         batch=q[start:start+512]
         def pack(xp,values):
             p,r,jp,ja=_batch_fk(xp,model.chain,values,full_orientation=full_orientation)
-            return xp.concatenate((p,r.reshape(-1,9),jp.reshape(-1,21),ja.reshape(-1,rows_orientation*7)),axis=1)
+            return xp.concatenate((p,r.reshape(-1,9),jp.reshape(-1,3*dof),ja.reshape(-1,rows_orientation*dof)),axis=1)
         def scalar():
             rows=[]
             for joints in batch:
@@ -361,7 +363,7 @@ def optimizer_fk_batch(model, points, backend, stop=lambda:None, *, full_orienta
                 if full_orientation:
                     # Custom models keep their own FK, including test models.
                     eps=1e-6
-                    ja=np.column_stack([(model.fk(joints+eps*d)[1]-r).ravel()/eps for d in np.eye(7)])
+                    ja=np.column_stack([(model.fk(joints+eps*d)[1]-r).ravel()/eps for d in np.eye(dof)])
                 rows.append(np.r_[p,r.ravel(),jp.ravel(),ja.ravel()])
             return np.asarray(rows)
         if not supported or (len(batch)<16 and not full_orientation):
@@ -377,4 +379,4 @@ def optimizer_fk_batch(model, points, backend, stop=lambda:None, *, full_orienta
                 check=lambda a:a.shape==(len(batch),columns) and np.isfinite(a).all())
         out.append(values)
     data=np.concatenate(out,axis=0) if out else np.empty((0,columns))
-    return data[:,:3],data[:,3:12].reshape(-1,3,3),data[:,12:33].reshape(-1,3,7),data[:,33:].reshape(-1,rows_orientation,7)
+    return data[:,:3],data[:,3:12].reshape(-1,3,3),data[:,12:start_orientation].reshape(-1,3,dof),data[:,start_orientation:].reshape(-1,rows_orientation,dof)

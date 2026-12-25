@@ -63,17 +63,19 @@ def _read_pair(path, speed, robot_name="robot1"):
         times.append(t); positions.append(x)
     if len(by_group)!=len(groups):
         raise ValueError(f"{path.name}: CSV/JSON group count mismatch")
+    from core.aubo_motion import export_identity
+    names,digest=export_identity(robot_name)
     for (gid,indices),group in zip(by_group.items(),groups):
         if (not isinstance(group,dict) or str(group.get("group_id"))!=gid
                 or group.get("validation_scope")!="PAINT_ONLY_SIMULATION"
                 or group.get("execution_preflight_required") is not True
                 or group.get("executable") is not False):
             raise ValueError(f"{path.name}: JSON is not a matching painting-only export")
-        if group.get("robot_name","robot1")!=robot_name or (robot_name in ("robot2","robot3") and
-                group.get("joint_names")!=[f"openarmx_{robot_name}_left_joint{i}" for i in range(1,8)]):
+        if group.get("robot_name","robot1")!=robot_name or ((digest or robot_name in ("robot2","robot3")) and group.get("joint_names")!=names):
             raise ValueError(f"{path.name}: robot identity or joint order differs")
+        if digest and (group.get("robot_model_sha256")!=digest or not group.get("model_signature")):raise ValueError("AT4 export has a different AUBO model/TCP")
         velocity=_number(group.get("velocity"),"painting velocity")
-        if not (Decimal(".03")<=velocity<=Decimal(".3") if robot_name=="robot1" else 0<velocity<=Decimal(".35")):
+        if not (Decimal(".03")<=velocity<=Decimal(".3") if robot_name=="robot1" and not digest else 0<velocity<=Decimal(".35")):
             raise ValueError(f"{path.name}: invalid painting velocity")
         joints=group.get("joints"); ts=group.get("time_s"); xs=group.get("world_x_m")
         if (len(indices)<2 or any(not isinstance(v,list) or len(v)!=len(indices)
@@ -83,8 +85,8 @@ def _read_pair(path, speed, robot_name="robot1"):
             if not _close(_number(t,"JSON time"),times[index],"0.000000001") or not _close(
                     _number(x,"JSON World X"),positions[index],"0.000000002"):
                 raise ValueError(f"{path.name}: CSV/JSON time or World X mismatch")
-            if not isinstance(joint,list) or len(joint)!=7:
-                raise ValueError(f"{path.name}: invalid seven-joint sample")
+            if not isinstance(joint,list) or len(joint)!=len(names):
+                raise ValueError(f"{path.name}: invalid joint sample")
             for value in joint:
                 _number(value,"joint position")
     return dict(path=path,rows=rows,groups=groups,times=times,positions=positions,by_group=by_group)

@@ -67,8 +67,15 @@ TCP_LINK = "openarmx_left_hand_tcp"
 GROUP_NAME = "left_arm"
 ANALYSIS_ROBOT = "robot1"
 SERVICE_NAMESPACE = ""
+from Joint_Dimensions import aubo_context
+_aubo=aubo_context()
 _scoped_robot=os.environ.get("OPENARMX_ANALYSIS_ROBOT")
-if _scoped_robot in ("robot2","robot3"):
+if _aubo is not None:
+    LEFT_JOINTS=_aubo["joints"]
+    TCP_LINK=_aubo["tip"]
+    GROUP_NAME=_aubo["group"]
+    ANALYSIS_ROBOT=_aubo["station"]
+elif _scoped_robot in ("robot2","robot3"):
     if os.environ.get("ROS_LOCALHOST_ONLY")!="1":
         raise RuntimeError("Scoped analysis requires localhost isolation")
     if _scoped_robot=="robot2":
@@ -258,6 +265,8 @@ def state_joint_map(robot_state):
 
 
 def set_left_positions(robot_state, positions):
+    if aubo_context() is not None and (len(positions)!=len(LEFT_JOINTS) or not all(math.isfinite(float(v)) for v in positions)):
+        raise ValueError("Invalid AUBO joint state")
     out = copy.deepcopy(robot_state)
 
     js = out.joint_state
@@ -805,7 +814,7 @@ class SequentialPathBuilder(Node):
         req = GetStateValidity.Request()
 
         req.robot_state = state
-        req.group_name = GROUP_NAME
+        req.group_name = "" if _aubo is not None else GROUP_NAME
 
         response = self.call(
             self.check_validity,
@@ -2134,7 +2143,7 @@ class SequentialPathBuilder(Node):
 
             required_dt = 0.0
 
-            for i in range(7):
+            for i in range(len(LEFT_JOINTS)):
 
                 delta = abs(
                     positions[i] - previous_positions[i]

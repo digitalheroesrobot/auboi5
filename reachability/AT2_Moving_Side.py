@@ -102,7 +102,7 @@ def preflight(session,request,stop=lambda:None):
             check_side_corridor(p,axis,corridor)
             placed=transform.copy();placed[:3,3]+=axis*settings["conveyor"]*t
             session.place(placed)
-            query=GetStateValidity.Request();query.group_name=GROUP_NAME
+            query=GetStateValidity.Request();query.group_name="" if getattr(session,"model",{}).get("tip")=="sprayer_tcp" else GROUP_NAME
             query.robot_state=set_left_positions(session.original.robot_state,q.tolist())
             good=session.call(validity,query).valid
             session.verify()

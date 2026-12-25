@@ -1,4 +1,5 @@
 """Bounded dynamics-aware selection; cached geometry is never an execution plan."""
+from Joint_Dimensions import joint_count
 import hashlib
 import json
 import time
@@ -85,7 +86,7 @@ def cached_candidate(node,start,targets,entry):
         model=node._fixed_x_live_limits[0]
         poses=np.asarray(entry["poses"],float)
         points=np.asarray(entry["positions"],float)
-        if (poses.shape!=(len(targets),7) or points.ndim!=2 or points.shape[1]!=7
+        if (poses.shape!=(len(targets),7) or points.ndim!=2 or points.shape[1]!=joint_count()
                 or len(points)>30000 or not np.isfinite(poses).all() or not np.isfinite(points).all()):
             return None
         q=source_seeds(model,points,poses,node.check_stop)

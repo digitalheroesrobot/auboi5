@@ -2,6 +2,7 @@
 import math
 import numpy as np
 from Painting_Timing import PlanRejected
+from Joint_Dimensions import aubo_context
 
 JOINTS=[f"openarmx_left_joint{i}" for i in range(1,8)]
 
@@ -17,13 +18,16 @@ def resolve_joint_limits(model, values, PT, velocity_scale, acceleration_scale):
     explicitly enabled; no replacement velocity/acceleration is invented.
     """
     joints=list(getattr(model,"names",JOINTS))
-    if joints not in (JOINTS,*([f"openarmx_{robot}_left_joint{i}" for i in range(1,8)] for robot in ("robot2","robot3"))):
+    context=aubo_context()
+    if context is not None:
+        if joints!=context["joints"]:raise PlanRejected("Live joint names differ from the selected AUBO model")
+    elif joints not in (JOINTS,*([f"openarmx_{robot}_left_joint{i}" for i in range(1,8)] for robot in ("robot2","robot3"))):
         joints=JOINTS
     if len(values)!=len(joints)*len(LIMIT_KEYS):
         raise PlanRejected("Incomplete live joint limits")
     lower=np.asarray(model.lower,dtype=float).copy()
     upper=np.asarray(model.upper,dtype=float).copy()
-    if (lower.shape!=(len(JOINTS),) or upper.shape!=lower.shape
+    if (lower.shape!=(len(joints),) or upper.shape!=lower.shape
             or not np.isfinite(lower).all() or not np.isfinite(upper).all()
             or np.any(lower>=upper)):
         raise PlanRejected("Invalid live URDF joint position bounds")
