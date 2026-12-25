@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch, Mock
 
-from Aubo_Simulation import REQUIRED, SERVICES, graph_state, ensure_simulation
+from Aubo_Simulation import REQUIRED, SERVICES, LAUNCH_FILE, graph_state, ensure_simulation
 
 
 class Node:
@@ -33,6 +33,8 @@ class StartupTests(unittest.TestCase):
                          and k.value.value=="move_group" for k in n.keywords)]
         self.assertEqual(len(calls),1)
         self.assertNotIn("name",{kw.arg for kw in calls[0].keywords})
+        args=next(ast.literal_eval(k.value) for k in calls[0].keywords if k.arg=="arguments")
+        self.assertEqual(args,["--ros-args","-r","moveit_simple_controller_manager:__node:=auboi5_sim_moveit_helper"])
 
     def test_graph_states(self):
         n=Node()
@@ -70,7 +72,7 @@ class StartupTests(unittest.TestCase):
         n=Node()
         calls=self.exercise(n,lambda *a,**k:n.ready())
         self.assertEqual(len(calls),1)
-        self.assertEqual(calls[0].args[0][1:],["launch","auboi5_painting_moveit","painting_simulation.launch.py",
+        self.assertEqual(calls[0].args[0][1:],["launch",str(LAUNCH_FILE),
                                                "domain_id:=85","rviz:=false","with_sprayer:=true"])
         self.assertTrue(calls[0].kwargs["start_new_session"])
         self.assertEqual(calls[0].kwargs["env"]["ROS_DOMAIN_ID"],"85")

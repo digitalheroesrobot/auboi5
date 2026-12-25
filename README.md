@@ -14,6 +14,13 @@ validation and trajectory export workflow for three logical AUBO stations.
 
 ## 1. Prerequisites
 
+**No AUBO hardware SDK is needed for ATX–AT5 or RViz in this workspace.**
+The pinned [official AUBO ROS 2 driver](https://github.com/AuboRobot/aubo_ros2_driver)
+contains a nested robot description submodule used by our simulation.
+The driver itself downloads/links the AUBO SDK when built; it is intentionally
+not built or launched here. Do not connect a physical controller for these
+offline checks. The standard i5 model is a proxy, not a verified i5FB model.
+
 Ubuntu 22.04 and ROS 2 Humble with the official ROS apt repository configured.
 If ROS itself is missing, follow the [ROS 2 Humble Ubuntu installation
 guide](https://docs.ros.org/en/humble/Installation/Ubuntu-Install-Debs.html)
@@ -93,14 +100,27 @@ The automatically launched simulation remains running between analyses.
 Its startup log is `~/.cache/auboi5/simulation/moveit.log`. If startup fails,
 inspect that log and verify that the workspace was built and sourced. If an older launch reports duplicate `move_group` nodes, rebuild
 `auboi5_painting_moveit` after pulling updates and restart only that dedicated
-simulation; the MoveIt executable supplies its own node name. For
+simulation; the MoveIt executable supplies its own node name. Automatic startup
+uses the launch file in the current source checkout, not a potentially stale
+installed copy. The launch log prints its path and SHA256 prefix. To diagnose
+a conflicting graph, in a sourced shell run:
+
+```bash
+export ROS_DOMAIN_ID=85 ROS_LOCALHOST_ONLY=1
+ros2 node list --no-daemon
+ps -C move_group -o pid,ppid,args
+ros2 pkg prefix auboi5_painting_moveit
+```
+
+One /move_group is required. The distinctly named MoveIt helper is expected;
+do not relax duplicate-node or controller checks. For
 manual RViz startup, stop any existing instance first, then run:
 
 ```bash
 cd ~/aubo_ros_ws
 source /opt/ros/humble/setup.bash
 source install/setup.bash
-ros2 launch auboi5_painting_moveit painting_simulation.launch.py
+ros2 launch "$PWD/src/auboi5_painting_moveit/launch/painting_simulation.launch.py"
 ```
 
 The default tool is attached to the flange by a fixed joint. MoveIt uses

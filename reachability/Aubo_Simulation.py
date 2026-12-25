@@ -4,6 +4,7 @@ No driver, motion command, controller, scene update or process termination.
 A live model and scene must still be verified by the analysis worker.
 """
 import fcntl
+import hashlib
 import os
 from pathlib import Path
 import shutil
@@ -11,6 +12,8 @@ import subprocess
 import time
 
 PUBLISHERS = ("auboi5_sim_joint_state_publisher", "auboi5_sim_robot_state_publisher")
+LAUNCH_FILE = (Path(__file__).resolve().parents[1]/
+               "src/auboi5_painting_moveit/launch/painting_simulation.launch.py")
 REQUIRED = frozenset(("move_group", *PUBLISHERS))
 SERVICES = frozenset(("/move_group/get_parameters", "/get_planning_scene",
                       "/apply_planning_scene", "/check_state_validity"))
@@ -74,15 +77,18 @@ def ensure_simulation(node, *, stop=lambda: None, timeout=90., discovery_grace=4
                             ros2 = shutil.which("ros2")
                             if not ros2:
                                 raise RuntimeError("ROS 2 launch unavailable. Source ROS and build/source the AUBO workspace.")
+                            if not LAUNCH_FILE.is_file():
+                                raise RuntimeError(f"Missing current AUBO launch source: {LAUNCH_FILE}")
+                            digest = hashlib.sha256(LAUNCH_FILE.read_bytes()).hexdigest()[:12]
                             env = dict(os.environ, ROS_DOMAIN_ID="85", ROS_LOCALHOST_ONLY="1")
                             with log_path.open("w") as log:
                                 launch = subprocess.Popen(
-                                    [ros2, "launch", "auboi5_painting_moveit", "painting_simulation.launch.py",
+                                    [ros2, "launch", str(LAUNCH_FILE),
                                      "domain_id:=85", "rviz:=false", "with_sprayer:=true"],
                                     env=env, stdin=subprocess.DEVNULL, stdout=log,
                                     stderr=subprocess.STDOUT, start_new_session=True,
                                     pass_fds=(lock.fileno(),))
-                            print(f"[AUBO] Starting dedicated planning-only MoveIt. Log: {log_path}", flush=True)
+                            print(f"[AUBO] Starting dedicated planning-only MoveIt (launch PID {launch.pid}, source {digest}). Log: {log_path}", flush=True)
                         else:
                             fcntl.flock(lock, fcntl.LOCK_UN)
             else:

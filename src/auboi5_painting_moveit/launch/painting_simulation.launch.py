@@ -1,5 +1,6 @@
 """Offline planning services only: no physical driver, SDK, ros2_control or motion actions."""
 from pathlib import Path
+import hashlib
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import (DeclareLaunchArgument, EmitEvent, LogInfo, OpaqueFunction,
@@ -45,9 +46,13 @@ def setup(context):
     # A launch-wide __node remap also renames its internal helper/logger nodes,
     # creating duplicate graph identities that our strict ATX check rejects.
     move = Node(package="moveit_ros_move_group", executable="move_group",
-        output="screen", parameters=[params])
+        output="screen", parameters=[params],
+        # Scope this rule only to the Humble controller-manager helper; no
+        # global __node:=move_group remap is permitted.
+        arguments=["--ros-args", "-r", "moveit_simple_controller_manager:__node:=auboi5_sim_moveit_helper"])
     nodes = [jsp, rsp, move]
-    actions = [SetEnvironmentVariable("ROS_DOMAIN_ID", str(domain)),
+    actions = [LogInfo(msg=f"AUBO launch source: {Path(__file__).resolve()} | SHA256 {hashlib.sha256(Path(__file__).read_bytes()).hexdigest()[:12]}"),
+               SetEnvironmentVariable("ROS_DOMAIN_ID", str(domain)),
                SetEnvironmentVariable("ROS_LOCALHOST_ONLY", "1"),
                LogInfo(msg=("STANDARD i5 PROXY — not a verified i5FB model" if proxy else
                             "User-supplied static model — not certified for hardware execution")
