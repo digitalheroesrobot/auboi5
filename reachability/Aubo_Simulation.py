@@ -134,6 +134,7 @@ def ensure_simulation(node, *, stop=lambda: None, timeout=90., discovery_grace=4
     deadline = time.monotonic()+timeout
     empty_since = None
     launch = None
+    previous_state = None
     # Retain this distinct lock in the launcher (not the analysis scene lock)
     # so another app cannot auto-launch while DDS discovery is still pending.
     try:
@@ -141,6 +142,12 @@ def ensure_simulation(node, *, stop=lambda: None, timeout=90., discovery_grace=4
             while True:
                 stop()
                 state = graph_state(node)
+                if managed and state != previous_state:
+                    previous_state = state
+                    if state == "occupied":
+                        print(f"[AUBO] Waiting for domain 85 graph: {node.get_node_names_and_namespaces()!r}", flush=True)
+                    elif state == "empty":
+                        print("[AUBO] Domain 85 empty; checking for a stable discovery window.", flush=True)
                 if launch is not None and launch.poll() is not None:
                     raise RuntimeError(f"AUBO MoveIt launch exited ({launch.returncode}). Check {log_path}")
                 if state == "ready" and (not managed or launch is not None):

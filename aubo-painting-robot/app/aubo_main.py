@@ -46,6 +46,7 @@ class AuboWindow(MainWindow):
         self._supervisor_lines = ""
         self._supervisor_tail = ""
         self._check_popup = False
+        self._check_tail = ""
         self._supervisor = QProcess(self)
         self._supervisor.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
         self._supervisor.readyReadStandardOutput.connect(self._supervisor_output)
@@ -53,6 +54,7 @@ class AuboWindow(MainWindow):
         self._supervisor.errorOccurred.connect(self._supervisor_error)
         self._check = QProcess(self)
         self._check.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+        self._check.readyReadStandardOutput.connect(self._check_output)
         self._check.finished.connect(self._check_finished)
         self._check.errorOccurred.connect(self._check_error)
         self.runtime_readiness_label.setText("AUBO i5 proxy · MoveIt not checked\n"+REASON)
@@ -101,11 +103,17 @@ class AuboWindow(MainWindow):
                 button.setEnabled(False)
                 button.setToolTip(REASON)
         if getattr(self,"_simulation_starting",False):
-            for name in ("atx_button","analyse_trajectory_2_button","analyse_trajectory_3_button",
+            for name in ("analyse_trajectory_2_button","analyse_trajectory_3_button",
                          "analyse_trajectory_4_button","analyse_trajectory_5_button","runtime_retry_button"):
                 button=getattr(self,name,None)
                 if button is not None:
                     button.setEnabled(False)
+
+        # Keep the normal geometry/manual-group ATX gate. Operators may select
+        # surfaces during startup; the actual worker is deferred until ready.
+        button=getattr(self,"atx_button",None)
+        if button is not None:
+            button.setToolTip("Select ATX surfaces / groups now. Analysis waits for the verified AUBO MoveIt session.")
 
     def _refresh_workflow_ui(self):
         super()._refresh_workflow_ui()
@@ -159,16 +167,23 @@ class AuboWindow(MainWindow):
         if mode != "pose_x":
             self._blocked()
             return
-        worker=self._atx_pending_worker
-        if worker is None:return
-        self._atx_pending_worker=None
-        if self._atx_stop.is_set():
-            worker.deleteLater()
-            self._atx_failed("ATX cancelled.")
+        if self._atx_pending_worker is None:
             return
-        self._atx_progress.stage.setText("Verifying dedicated AUBO simulation…")
-        self._worker=worker
-        worker.start()
+        if self._trajectory_runtime_ready and self._supervisor_ready and not self._simulation_starting:
+            return self._atx_runtime_finished({
+                "trajectory_ready":True,
+                "trajectory_reason":"App-owned AUBO simulation verified on local domain 85."})
+        self._atx_progress.stage.setText("Waiting for dedicated AUBO MoveIt…")
+        self._atx_progress.update_progress("[MOVEIT] ATX queued; no analysis starts until the app-owned simulation is verified.")
+        if not self._simulation_starting:
+            if self._supervisor_ready:
+                self._run_moveit_check()
+            else:
+                self._start_supervisor()
+
+    def _finish_pending_atx(self, ready, reason):
+        if getattr(self,"_atx_pending_worker",None) is not None:
+            self._atx_runtime_finished({"trajectory_ready":ready,"trajectory_reason":reason})
 
     def _atx_completed(self,result):
         self._aubo_atx_model_sha=result[0].get("robot_model_sha256")
@@ -220,6 +235,8 @@ class AuboWindow(MainWindow):
     def _supervisor_output(self):
         output=bytes(self._supervisor.readAllStandardOutput()).decode("utf-8","replace")
         self._supervisor_tail=(self._supervisor_tail+output)[-4000:]
+        if output and not self._closing:
+            self.runtime_readiness_label.setToolTip(self._supervisor_tail)
         lines=(self._supervisor_lines+output).split("\n")
         self._supervisor_lines=lines.pop()
         for line in lines:
@@ -227,6 +244,11 @@ class AuboWindow(MainWindow):
                     and self._supervisor.state()!=QProcess.ProcessState.NotRunning):
                 self._supervisor_ready=True
                 self._run_moveit_check()
+            elif line.startswith("[AUBO]") and not self._closing:
+                if self._simulation_starting:
+                    self.status_bar.showMessage(line,10000)
+                if getattr(self,"_atx_pending_worker",None) is not None:
+                    self._atx_progress.update_progress(line)
 
     def _supervisor_error(self,_):
         if self._closing:return
@@ -239,9 +261,17 @@ class AuboWindow(MainWindow):
         self._simulation_starting=False
         self._trajectory_runtime_ready=False
         if self._closing:return
+        # Do not leave an old check process running into a new session.
+        if self._check.state()!=QProcess.ProcessState.NotRunning:
+            self._check.kill()
+            self._check.waitForFinished(1000)
         self._refresh_workflow_ui()
+        detail=self._supervisor_tail.strip() or f"Exit code {code}"
         self.runtime_readiness_label.setText("AUBO MoveIt stopped or startup failed · START / CHECK")
-        self.runtime_readiness_label.setToolTip(self._supervisor_tail or f"Exit code {code}")
+        self.runtime_readiness_label.setToolTip(detail)
+        self.status_bar.showMessage(detail.splitlines()[-1],20000)
+        self._finish_pending_atx(False,detail)
+        self._check_popup=False
 
     def check_moveit(self):
         if self._closing or self._operation_running or self._simulation_starting:
@@ -253,13 +283,29 @@ class AuboWindow(MainWindow):
             self._run_moveit_check()
 
     def _run_moveit_check(self):
-        if self._closing or self._check.state()!=QProcess.ProcessState.NotRunning:
+        if self._closing or not self._supervisor_ready or self._check.state()!=QProcess.ProcessState.NotRunning:
             return
         self._simulation_starting=True
+        self._trajectory_runtime_ready=False
+        self._check_tail=""
         self.runtime_readiness_label.setText("Checking AUBO MoveIt on local domain 85…")
         self._refresh_workflow_ui()
-        self._ros_process(self._check,
-            "timeout 60s ros2 run auboi5_painting_moveit check_simulation.py --require-sprayer")
+        # Match the source launch and model; a stale installed checker must
+        # not keep the UI waiting after a pull.
+        self._ros_process(self._check,shlex.join([
+            "timeout","60s","/usr/bin/python3","-u",
+            str(WORKSPACE/"src/auboi5_painting_moveit/scripts/check_simulation.py"),
+            "--require-sprayer"]))
+
+    def _check_output(self):
+        output=bytes(self._check.readAllStandardOutput()).decode("utf-8","replace")
+        self._check_tail=(self._check_tail+output)[-4000:]
+        if self._closing or not output:
+            return
+        self.runtime_readiness_label.setToolTip(self._check_tail)
+        self.status_bar.showMessage(output.strip().splitlines()[-1] if output.strip() else "Checking AUBO MoveIt…",10000)
+        if getattr(self,"_atx_pending_worker",None) is not None:
+            self._atx_progress.update_progress(output.strip())
 
     def _check_error(self,_):
         if self._closing:return
@@ -267,7 +313,8 @@ class AuboWindow(MainWindow):
             self._check_finished(-1,None)
 
     def _check_finished(self,code,_):
-        result=bytes(self._check.readAllStandardOutput()).decode("utf-8","replace")
+        self._check_output()
+        result=self._check_tail
         self._simulation_starting=False
         self._trajectory_runtime_ready=(code==0 and self._supervisor_ready)
         if self._closing:return
@@ -276,6 +323,13 @@ class AuboWindow(MainWindow):
             ("AUBO simulation READY · owned by app" if self._trajectory_runtime_ready else
              "AUBO simulation check FAILED · START / CHECK")+"\n"+REASON)
         self.runtime_readiness_label.setToolTip(result[-4000:])
+        if self._trajectory_runtime_ready:
+            self.status_bar.showMessage("AUBO MOVEIT READY",10000)
+            self._finish_pending_atx(True,"App-owned simulation verified; beginning ATX.")
+        else:
+            detail=result.strip() or f"MoveIt readiness check exited with code {code}."
+            self.status_bar.showMessage(detail.splitlines()[-1],20000)
+            self._finish_pending_atx(False,detail)
         if self._check_popup:
             QMessageBox.information(self,"AUBO MoveIt check",result[-4000:] or f"Exit code {code}")
         self._check_popup=False

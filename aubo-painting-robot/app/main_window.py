@@ -7139,14 +7139,14 @@ class MainWindow(QMainWindow):
             worker.failed.connect(self._atx_failed)
             worker.finished.connect(self._on_worker_thread_finished)
             # Preserve the selected request while the supervisor verifies MoveIt.
-            if self.selected_robot in ("robot2","robot3"):
+            if self.selected_robot in ("robot2","robot3") and not getattr(self,"aubo_simulation",False):
                 self._worker=worker
                 self._atx_progress.stage.setText(f"Preparing dedicated {self.selected_robot.upper()} MoveIt…")
                 worker.start()
             else:
                 self._atx_pending_worker=worker
-                self._atx_progress.stage.setText("Verifying Robot 1 MoveIt readiness…")
-                self._atx_progress.update_progress("[MOVEIT] Verifying Robot 1 model and collision services.")
+                self._atx_progress.stage.setText(f"Verifying {self.selected_robot.upper()} MoveIt readiness…")
+                self._atx_progress.update_progress(f"[MOVEIT] Verifying {self.selected_robot.upper()} model and collision services.")
                 self.runtime_recovery_requested.emit("pose_x")
         except Exception as exc:
             self._atx_failed(str(exc))
