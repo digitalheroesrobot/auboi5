@@ -123,7 +123,8 @@ def preflight(session,request,stop=lambda:None):
     poses=np.c_[local@rot.T+transform[:3,3],Rotation.from_matrix(rotations).as_quat()]
     clock=source_clock(poses,timing["window"],timing["speed"])
     corridor=side_corridor(rows,transform,x,axis)
-    model=AxialIK(session.read_description("move_group"),session.frame,TCP_LINK,LEFT_JOINTS)
+    description=session.read_description("move_group")
+    model=AxialIK(description,session.frame,TCP_LINK,LEFT_JOINTS)
     signature=model_signature(model)
     params=session.node.create_client(GetParameters,session.namespace+"/move_group/get_parameters")
     validity=session.node.create_client(GetStateValidity,session.namespace+"/check_state_validity")
@@ -148,8 +149,19 @@ def preflight(session,request,stop=lambda:None):
             good=session.call(validity,query).valid
             session.verify()
             return bool(good)
-        q=solve_moving(model,poses,clock,axis,settings["conveyor"],session.arm,v,a,
-                       request["roll"],stop,valid,start_x=x)
+        try:
+            q=solve_moving(model,poses,clock,axis,settings["conveyor"],session.arm,v,a,
+                           request["roll"],stop,valid,start_x=x)
+        except PlanRejected as exc:
+            # Exact model, timing and targets make the failed numerical IK
+            # case reproducible without copying the CAD or starting ROS.
+            from AT2_Side_Diagnostics import save_failure
+            try:
+                capture=save_failure(request,description,session.frame,TCP_LINK,
+                    LEFT_JOINTS,signature,poses,clock,session.arm,v,a,str(exc))
+            except (OSError,ValueError,TypeError) as error:
+                raise PlanRejected(f"{exc}; AT2 diagnostic save failed: {error}") from exc
+            raise PlanRejected(f"{exc}; AT2 diagnostic saved to {capture}") from exc
         # Keep original TCP and spray axis. Use actual free axial rolls as
         # AT4's warm-start orientation, not a fabricated stationary solution.
         poses[:,3:]=Rotation.from_matrix([model.fk(j)[1] for j in q]).as_quat()
