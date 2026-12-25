@@ -2,16 +2,16 @@
 
 An incremental six-axis port of the OpenArmX painting application. The current
 milestone includes the planning-only MoveIt simulation, robot/TCP preview inside
-the painting GUI, and a shared configurable sprayer tool. The original
-ATX–AT5 implementations are preserved unchanged; the six-axis analysis adapter
-is a separate future milestone.
+the painting GUI, a shared configurable sprayer tool, and a six-axis ATX
+pose-feasibility adapter. The original analysis algorithms are reused; AT2–AT5
+still require six-axis integration and validation.
 
 ## Layout
 
 - `src/aubo_ros2_driver/`: pinned official AuboRobot driver/description submodules.
 - `src/auboi5_painting_moveit/`: isolated MoveIt simulation and shared TCP model.
 - `openarmx-painting-robot/`: painting application, AUBO GUI entry point, TCP/robot preview.
-- `reachability/`: unchanged original ATX, AT2, AT3, AT4 and AT5 code.
+- `reachability/`: original ATX–AT5 code plus the isolated AUBO ATX adapter.
 - `scripts/`: unchanged legacy scripts.
 - `docs/openarmx-legacy-setup.md`: historical OpenArmX installation reference, **not** the AUBO installation guide.
 
@@ -24,7 +24,7 @@ first. Install the remaining prerequisites if not already present:
 
 ```bash
 sudo apt update
-sudo apt install git python3-venv python3-pip python3-rosdep python3-colcon-common-extensions \
+sudo apt install git python3-venv python3-pip python3-rosdep python3-colcon-common-extensions python3-numpy python3-scipy \
   ros-humble-moveit ros-humble-joint-state-publisher ros-humble-robot-state-publisher ros-humble-rviz2
 ```
 
@@ -150,6 +150,16 @@ not three independently running MoveIt sessions.
 - Restart the MoveIt simulation in its terminal to apply the same settings.
 - On the simulation stage, **CHECK** runs the read-only AUBO smoke test on
   domain 85; it does not enable the original seven-axis analysis.
+- Run **ANALYSE TRAJECTORY X** using the original manual or automatic
+  painting workflow. Launch the dedicated MoveIt simulation before ATX.
+  The six-axis ATX worker uses clean ROS system Python, the live AUBO
+  sprayer TCP, collision scene and the existing numerical pose search.
+- ATX uses one isolated simulation session, serializes scene ownership,
+  and preserves the selected X window, conveyor timing and side-surface
+  optimizer. Saved AUBO ATX JSON is bound to the exact robot and TCP model;
+  OpenArmX catalogues cannot be reused. Restart MoveIt after TCP edits.
+- ATX is pose feasibility only, not continuous motion certification.
+  GPU acceleration is not enabled for the AUBO adapter yet.
 
 The TCP configuration is shared using
 `~/.config/digitalheroesrobot/auboi5/sprayer_tcp.json` (or the corresponding
@@ -190,10 +200,11 @@ integration will require an explicit matching model adapter. The simulated
 velocity and acceleration caps are test values, not manufacturer specifications.
 
 Run the AUBO GUI via `bash run.sh`, not the historical `app.main` entry point
-(which starts the OpenArmX-specific runtime). ATX–AT5, standard
-reachability-driven waypoint generation, legacy ATX result loading, and
-validated joint export are deliberately gated in the AUBO window until the
-six-axis adapter is implemented. Unvalidated geometric route CSVs may still
+(which starts the OpenArmX-specific runtime). AT2–AT5, standard
+reachability-driven waypoint generation and validated joint export remain
+deliberately gated until their six-axis adapters are tested. Legacy OpenArmX
+ATX JSON is rejected; new AUBO ATX JSON is supported. Custom i5FB models
+are not yet supported by the GUI ATX adapter. Unvalidated geometric route CSVs may still
 be saved; they are not execution files. Neither the model preview nor a
 successful smoke test certifies coating or physical robot motion.
 
@@ -203,7 +214,9 @@ successful smoke test certifies coating or physical robot motion.
 cd ~/aubo_ros_ws/src/auboi5_painting_moveit
 PYTHONPATH=. python3 -m unittest discover -s test -v
 cd ~/aubo_ros_ws/openarmx-painting-robot
-venv/bin/python -m unittest discover -s tests -p test_aubo_preview.py -v
+venv/bin/python -m unittest discover -s tests -p "test_aubo*.py" -v
+cd ~/aubo_ros_ws/reachability
+PYTHONPATH=../src/auboi5_painting_moveit python3 -m unittest test_aubo_atx -v
 ```
 
 For tests against the pinned vendor model, set `AUBO_TEST_MODEL_DIR` to a

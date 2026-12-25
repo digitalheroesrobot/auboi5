@@ -1,5 +1,6 @@
 """AUBO GUI entry point; legacy seven-axis algorithms remain isolated."""
 from pathlib import Path
+import os
 import shlex
 import sys
 import numpy as np
@@ -16,7 +17,7 @@ from ui.hud import load_local_fonts, apply_hud_style
 from ui.aubo_robot_dialog import AuboRobotDialog
 
 
-REASON = "AUBO six-axis analysis adapter not yet integrated. No ATX–AT5 validation or joint export."
+REASON = "AUBO ATX available; AT2–AT5 and validated joint export require the six-axis motion adapter."
 
 
 class AuboWindow(MainWindow):
@@ -30,6 +31,7 @@ class AuboWindow(MainWindow):
         for index in range(self.viewer.robot_selector.count()):
             self.viewer.robot_selector.setItemText(index,f"AUBO {index+1}")
         self.viewer.robot_selector.setToolTip("Select the logical installation station; preview uses the standard i5 proxy.")
+        self.runtime_recovery_requested.connect(self._aubo_recovery_requested)
         self.runtime_retry_button.setText("CHECK")
         self.runtime_retry_button.clicked.connect(self.check_moveit)
         self._check = QProcess(self)
@@ -60,6 +62,12 @@ class AuboWindow(MainWindow):
                 product=(vertices,np.asarray(self.current_mesh.faces,int).copy())
             dialog=AuboRobotDialog(WORKSPACE,self,product,self.selected_robot)
             dialog.exec()
+            from core.aubo_atx import identity
+            if getattr(self,"_aubo_atx_model_sha",None) and self._aubo_atx_model_sha!=identity()[1]:
+                self._atx_handoff=None
+                self._side_optimization_handoff=None
+                self._refresh_workflow_ui()
+                self.status_bar.showMessage("AUBO TCP changed. Run ATX again before reusing waypoints.",15000)
             self.runtime_readiness_label.setText("AUBO TCP preview closed · recheck after any changes\n"+REASON)
         except Exception as exc:
             QMessageBox.warning(self,"AUBO robot / TCP",str(exc))
@@ -67,8 +75,7 @@ class AuboWindow(MainWindow):
     def _gate(self):
         # The original analysis implementations and callbacks remain in place;
         # only this new AUBO window prevents entry into the legacy runtime.
-        for name in ("standard_waypoints_button","atx_button","atx_load_button",
-                     "optimize_side_surface_button","merge_at4_button","at5_import_button",
+        for name in ("standard_waypoints_button","merge_at4_button","at5_import_button",
                      "analyse_trajectory_button","analyse_trajectory_2_button",
                      "analyse_trajectory_3_button","analyse_trajectory_4_button",
                      "analyse_trajectory_5_button","standard_waypoint_report_button"):
@@ -89,11 +96,39 @@ class AuboWindow(MainWindow):
         QMessageBox.information(self,"AUBO integration",REASON)
         return False
 
-    _choose_atx_method = _analyse_trajectory_x = _load_atx_result = _blocked
-    _generate_standard_waypoints = _optimize_side_surface = _blocked
+    _generate_standard_waypoints = _blocked
     _analyse_interactive_trajectory = _analyse_fixed_x_trajectory = _blocked
     _analyse_trajectory_3 = _analyse_trajectory_4 = _analyse_trajectory_5 = _blocked
     _merge_at4_trajectories = _export_confirmed_x_jobs = _blocked
+
+    def _aubo_recovery_requested(self,mode):
+        # Robot1's legacy GUI queues the ATX worker for its old readiness
+        # monitor. Start that exact worker; the AUBO adapter itself performs
+        # all real live model, domain and scene checks before any scan.
+        if mode != "pose_x":
+            self._blocked()
+            return
+        worker=self._atx_pending_worker
+        if worker is None:return
+        self._atx_pending_worker=None
+        if self._atx_stop.is_set():
+            worker.deleteLater()
+            self._atx_failed("ATX cancelled.")
+            return
+        self._atx_progress.stage.setText("Verifying dedicated AUBO simulation…")
+        self._worker=worker
+        worker.start()
+
+    def _atx_completed(self,result):
+        self._aubo_atx_model_sha=result[0].get("robot_model_sha256")
+        return super()._atx_completed(result)
+
+    def _validate_atx_handoff(self,handoff):
+        from core.aubo_atx import identity
+        if getattr(self,"_aubo_atx_model_sha",None)!=identity()[1]:
+            self._atx_handoff=None
+            raise ValueError("AUBO TCP or model changed; rerun ATX.")
+        return super()._validate_atx_handoff(handoff)
 
     def _export_analysis_route_csv(self, *args, **kwargs):
         return self._export_current_route_csv(REASON)
@@ -124,6 +159,7 @@ class AuboWindow(MainWindow):
 
 
 def main():
+    os.environ["AUBO_PAINTING_MODE"]="1"
     app=QApplication(sys.argv)
     app.setApplicationName("AUBO i5 Painting Control System")
     fonts=load_local_fonts(PROJECT_ROOT)

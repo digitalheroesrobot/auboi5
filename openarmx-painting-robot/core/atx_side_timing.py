@@ -77,6 +77,8 @@ def joint_timing_weights(parts, catalogue, stop=lambda:None):
     No model is available at this stage; AT2 and AT4 still certify everything.
     """
     import numpy as np
+    dimension=len(catalogue.get("joint_names",range(7)))
+    if dimension not in (6,7):raise ValueError("Unsupported ATX joint dimension")
     poses=catalogue["poses"]
     by_id={p["pose_id"]:i for i,p in enumerate(poses)}
     samples={}
@@ -89,7 +91,7 @@ def joint_timing_weights(parts, catalogue, stop=lambda:None):
         solutions={}
         for solution in station["solutions"]:
             q=np.asarray(solution.get("joints_rad",[]),float)
-            if q.shape==(7,) and np.isfinite(q).all():
+            if q.shape==(dimension,) and np.isfinite(q).all():
                 solutions[solution["pose_index"]]=q
         samples[x]=solutions
     features=[]
@@ -105,7 +107,7 @@ def joint_timing_weights(parts, catalogue, stop=lambda:None):
         for x,station in samples.items():
             if not lo-1e-9<=x<=hi+1e-9 or any(i not in station for i in ids):continue
             slopes=np.diff(np.asarray([station[i] for i in ids]),axis=0)/ds[:,None]
-            curvature=(np.diff(slopes,axis=0)/(.5*(ds[1:]+ds[:-1]))[:,None] if len(ds)>1 else np.zeros((1,7)))
+            curvature=(np.diff(slopes,axis=0)/(.5*(ds[1:]+ds[:-1]))[:,None] if len(ds)>1 else np.zeros((1,dimension)))
             values.append((float(np.max(np.abs(slopes))),float(np.sqrt(np.max(np.abs(curvature))))))
         features.append(np.quantile(values,.25,axis=0) if values else None)
     valid=[v for v in features if v is not None]

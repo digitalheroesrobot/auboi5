@@ -282,42 +282,49 @@ def generate_and_scan(vertices,faces,labels,allowed,selected,profile,spacing,pro
     if not np.isfinite(request["budget_s"]) or request["budget_s"]<=0:
         raise ValueError("ATX budget must be a positive finite number of seconds")
     progress_callback(f"[ATX] {len(poses)} sparse {'hole insertion-plane' if hole_ik_only else 'CAD'} controls; no trajectory interpolation")
-    with tempfile.TemporaryDirectory(prefix=robot_name+"_atx_") as tmp:
-        root=Path(tmp)
-        req=root/"request.json"; mesh=root/"mesh.npz"; output=root/"result.json"; cancel=root/"stop"
-        req.write_text(json.dumps(request,allow_nan=False),encoding="utf-8")
-        np.savez(mesh,vertices=vertices,faces=faces)
-        script=[directory/"ATX_Pose_Feasibility.py",req,mesh,output,cancel]
-        if robot_name in ("robot2","robot3"): script.insert(0,directory/f"{robot_name.capitalize()}_Analysis.py")
-        from core.robot3_stationary import stationary_environment
-        runtime=Robot1ReachabilityRuntime(directory.parent)
-        python,env=stationary_environment(runtime,directory,progress_callback,stage="ATX",robot_name=robot_name)
-        stop()
-        cmd=runtime.sourced_command([python,"-u",*script])
-        env.update(OPENBLAS_NUM_THREADS="1",OMP_NUM_THREADS="1",MKL_NUM_THREADS="1")
-        with open(root/"log","w",encoding="utf-8") as log, open(root/"log","r",encoding="utf-8",errors="replace") as reader:
-            proc=subprocess.Popen(cmd,stdout=log,stderr=subprocess.STDOUT,env=env)
-            tail=[]
-            try:
-                while proc.poll() is None:
-                    if cancel_event.is_set(): cancel.touch()
-                    for line in reader.readlines():
-                        tail.append(line); tail=tail[-30:]
-                        progress_callback(line.rstrip())
-                    time.sleep(.1)
-            finally:
-                # Never kill while a temporary collision scene may be active.
-                if proc.poll() is None:
-                    cancel.touch(); proc.wait()
-            for line in reader.readlines():
-                tail.append(line); progress_callback(line.rstrip())
+    aubo_mode=os.environ.get("AUBO_PAINTING_MODE")=="1"
+    if aubo_mode:
+        from core.aubo_atx import run_scan, validate_profile
+        validate_profile(profile)
+        request["robot_name"]=robot_name
+        result=run_scan(request,vertices,faces,directory,cancel_event,progress_callback)
+    else:
+        with tempfile.TemporaryDirectory(prefix=robot_name+"_atx_") as tmp:
+            root=Path(tmp)
+            req=root/"request.json"; mesh=root/"mesh.npz"; output=root/"result.json"; cancel=root/"stop"
+            req.write_text(json.dumps(request,allow_nan=False),encoding="utf-8")
+            np.savez(mesh,vertices=vertices,faces=faces)
+            script=[directory/"ATX_Pose_Feasibility.py",req,mesh,output,cancel]
+            if robot_name in ("robot2","robot3"): script.insert(0,directory/f"{robot_name.capitalize()}_Analysis.py")
+            from core.robot3_stationary import stationary_environment
+            runtime=Robot1ReachabilityRuntime(directory.parent)
+            python,env=stationary_environment(runtime,directory,progress_callback,stage="ATX",robot_name=robot_name)
             stop()
-            if proc.returncode or not output.is_file():
-                raise RuntimeError("ATX failed; no feasibility result:\n"+"".join(tail[-20:]))
-        result=json.loads(output.read_text(encoding="utf-8"))
+            cmd=runtime.sourced_command([python,"-u",*script])
+            env.update(OPENBLAS_NUM_THREADS="1",OMP_NUM_THREADS="1",MKL_NUM_THREADS="1")
+            with open(root/"log","w",encoding="utf-8") as log, open(root/"log","r",encoding="utf-8",errors="replace") as reader:
+                proc=subprocess.Popen(cmd,stdout=log,stderr=subprocess.STDOUT,env=env)
+                tail=[]
+                try:
+                    while proc.poll() is None:
+                        if cancel_event.is_set(): cancel.touch()
+                        for line in reader.readlines():
+                            tail.append(line); tail=tail[-30:]
+                            progress_callback(line.rstrip())
+                        time.sleep(.1)
+                finally:
+                    # Never kill while a temporary collision scene may be active.
+                    if proc.poll() is None:
+                        cancel.touch(); proc.wait()
+                for line in reader.readlines():
+                    tail.append(line); progress_callback(line.rstrip())
+                stop()
+                if proc.returncode or not output.is_file():
+                    raise RuntimeError("ATX failed; no feasibility result:\n"+"".join(tail[-20:]))
+            result=json.loads(output.read_text(encoding="utf-8"))
     if hole_ik_only and (result.get("status")!="ATX_HOLE_IK_PROVISIONAL" or result.get("collision_validation")!="DEFERRED_TO_AT2"):
         raise RuntimeError("Hole ATX worker did not identify provisional IK results; update both application and reachability scripts.")
-    if robot_name in ("robot2","robot3"):
+    if not aubo_mode and robot_name in ("robot2","robot3"):
         expected=[f"openarmx_{robot_name}_left_joint{i}" for i in range(1,8)]
         if result.get("joint_names")!=expected: raise RuntimeError(f"{robot_name} ATX returned the wrong joint model")
         result["robot_name"]=robot_name

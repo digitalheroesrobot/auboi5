@@ -116,3 +116,11 @@ def assert_tcp_matches(model, settings):
                  (settings["body_diameter_mm"]/2+settings["clearance_mm"])/1000.]
     if len(actual)!=len(expected) or not all(math.isclose(a,b,rel_tol=1e-8,abs_tol=1e-10) for a,b in zip(actual,expected)):
         raise ValueError("Running MoveIt TCP differs from saved settings. Restart the simulation.")
+
+
+def model_identity(model):
+    """Bind saved six-axis catalogues to the exact normalized URDF/SRDF."""
+    import hashlib
+    payload = json.dumps([model["urdf"], model["srdf"], model["joints"]],
+                         separators=(",", ":"), ensure_ascii=True)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()

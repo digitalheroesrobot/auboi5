@@ -1,6 +1,7 @@
 """Read historical ATX catalogues as planning hints, never execution authority."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import numpy as np
 
@@ -68,9 +69,16 @@ def load_catalogue(path,vertices,faces,labels,allowed,profile,spacing,product,ro
     _require(isinstance(result,dict) and result.get("status") in ("ATX_POSE_FEASIBILITY_ONLY","ATX_HOLE_IK_PROVISIONAL")
         and result.get("executable") is False,"Not an independent ATX pose catalogue")
     _require(robot_name in ("robot1","robot2","robot3"),"Unsupported ATX robot")
-    expected=JOINT_NAMES if robot_name=="robot1" else [f"openarmx_{robot_name}_left_joint{i}" for i in range(1,8)]
+    if os.environ.get("AUBO_PAINTING_MODE")=="1":
+        from core.aubo_atx import identity, FAMILY, validate_profile
+        validate_profile(profile)
+        expected,digest=identity()
+        _require(result.get("robot_family")==FAMILY and result.get("robot_model_sha256")==digest,
+                 "ATX catalogue belongs to a different AUBO model/TCP. Rerun ATX.")
+    else:
+        expected=JOINT_NAMES if robot_name=="robot1" else [f"openarmx_{robot_name}_left_joint{i}" for i in range(1,8)]
     _require(result.get("robot_name","robot1")==robot_name and result.get("joint_names")==expected,
-             f"Not a {robot_name} left-arm ATX catalogue")
+             f"Not a compatible {robot_name} ATX catalogue")
     grid=_grid(motion)
     saved=np.asarray(result["world_x_m"],float)
     _require(saved.shape==grid.shape and np.allclose(saved,grid,atol=1e-9,rtol=0),
@@ -171,7 +179,7 @@ def load_catalogue(path,vertices,faces,labels,allowed,profile,spacing,product,ro
         _require(passed|unresolved==checked and not passed&unresolved and len(checked)<=counts[i],
                  "Inconsistent ATX checked/pass counts")
         for r in station["solutions"]:
-            _vector(r["joints_rad"],7);_vector(r["tcp_robot_m"],3)
+            _vector(r["joints_rad"],len(expected));_vector(r["tcp_robot_m"],3)
             _require(abs(np.linalg.norm(_vector(r["quaternion_robot_xyzw"],4))-1)<1e-5,"Invalid solved quaternion")
         if best is None or len(passed)>len(best["solutions"]):best=station
     _require(type(result["complete"]) is bool and np.isfinite(float(result["elapsed_s"])) and result["elapsed_s"]>=0,

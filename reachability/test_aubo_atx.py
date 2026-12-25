@@ -1,0 +1,62 @@
+"""AUBO six-axis scan regression, using upstream model + mock collision service."""
+import os
+from pathlib import Path
+import unittest
+import numpy as np
+from scipy.spatial.transform import Rotation
+from auboi5_painting_moveit.model import prepare_model
+from auboi5_painting_moveit.tcp import attach_tcp, DEFAULT_TCP, model_identity
+from Axial_IK import AxialIK
+from Compute_Backend import get_backend
+from ATX_Pose_Feasibility import scan
+from Aubo_ATX import geometry_matches, rigid, validate_geometry
+
+
+class FakeScene:
+    def __init__(self, q, accepted):
+        self.arm=q
+        self.accepted=accepted
+        self.placements=[]
+    def place(self,t):
+        self.placements.append(t.copy())
+    def verify(self):pass
+    def valid(self,q):return self.accepted
+
+
+class AuboTests(unittest.TestCase):
+    def test_mesh_identity(self):
+        v=np.array([[0,0,0],[1,0,0],[0,1,0],[0,0,1.]])
+        f=np.array([[0,1,2],[0,1,3]])
+        validate_geometry(v,f)
+        order=[2,0,3,1]
+        inv=np.argsort(order)
+        self.assertTrue(geometry_matches(v[order],inv[f][::-1],v,f))
+        self.assertFalse(geometry_matches(v+.001,f,v,f))
+        self.assertFalse(geometry_matches(v,np.array([[0,1,2],[1,2,3]]),v,f))
+        with self.assertRaises(ValueError):rigid(np.diag([2,1,1,1]))
+
+    def test_real_vendor_six_axis_scan(self):
+        vendor=os.environ.get("AUBO_TEST_MODEL_DIR")
+        if not vendor:self.skipTest("Set AUBO_TEST_MODEL_DIR to pinned vendor fixture")
+        p=Path(vendor)
+        bare=prepare_model((p/"model.urdf").read_text(),(p/"model.srdf").read_text())
+        m=prepare_model(*attach_tcp(bare,DEFAULT_TCP))
+        self.assertEqual(model_identity(m),model_identity(prepare_model(m["urdf"],m["srdf"])))
+        changed=prepare_model(*attach_tcp(bare,DEFAULT_TCP|{"xyz_mm":[0,0,221]}))
+        self.assertNotEqual(model_identity(m),model_identity(changed))
+        model=AxialIK(m["urdf"],m["base"],m["tip"],m["joints"])
+        q=np.array([.1,.2,-.2,.3,-.2,.1])
+        p,r,*_=model.fk(q)
+        poses=[dict(pose_id=1,nozzle_mm=(p*1000).tolist(),quat_xyzw=Rotation.from_matrix(r).as_quat().tolist())]
+        for accepted in (True,False):
+            scene=FakeScene(q,accepted)
+            result=scan(model,poses,np.eye(4),np.eye(4),0,0,.005,scene,
+                        workers=1,backend=get_backend("cpu"),joint_names=m["joints"],
+                        budget_s=20,progress=lambda _:None)
+            self.assertTrue(result["complete"])
+            self.assertEqual(result["best_pass_count"],int(accepted))
+            self.assertFalse(result["executable"])
+            self.assertEqual(result["joint_names"],m["joints"])
+            self.assertEqual(len(scene.placements),1)
+            if accepted:self.assertEqual(len(result["stations"][0]["solutions"][0]["joints_rad"]),6)
+            else:self.assertEqual(result["stations"][0]["unresolved_ids"],[0])
