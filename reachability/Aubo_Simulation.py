@@ -23,7 +23,7 @@ def graph_state(node):
     for name in REQUIRED:
         matches = [n for n in nodes if n[0] == name]
         if matches and matches != [(name, "/")]:
-            raise RuntimeError("Duplicate or scoped AUBO planning node: " + name)
+            raise RuntimeError(f"Duplicate or scoped AUBO planning node: {name} ({matches!r}). Restart the dedicated simulation with the current launch file.")
     if any(n == "controller_manager" for n, _ in nodes):
         raise RuntimeError("Controller manager detected; blocked")
     # A ROS CLI daemon and this discovery probe do not own the simulation.
@@ -59,6 +59,7 @@ def ensure_simulation(node, *, stop=lambda: None, timeout=90., discovery_grace=4
                 raise RuntimeError(f"AUBO MoveIt launch exited ({launch.returncode}). Check {log_path}")
             if now >= deadline:
                 raise RuntimeError(f"AUBO MoveIt discovery timed out (domain 85, graph {state}). "
+                                   f"Discovered nodes: {node.get_node_names_and_namespaces()!r}. "
                                    f"Check {log_path}; stop any incomplete simulation in its own terminal.")
             if state == "empty":
                 if empty_since is None:

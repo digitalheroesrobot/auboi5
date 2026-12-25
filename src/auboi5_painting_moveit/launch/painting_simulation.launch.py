@@ -41,8 +41,11 @@ def setup(context):
         parameters=[common, {"rate": 20, "zeros": model["initial"]}])
     rsp = Node(package="robot_state_publisher", executable="robot_state_publisher",
         name="auboi5_sim_robot_state_publisher", output="screen", parameters=[common])
+    # Humble move_group already creates its primary node as "move_group".
+    # A launch-wide __node remap also renames its internal helper/logger nodes,
+    # creating duplicate graph identities that our strict ATX check rejects.
     move = Node(package="moveit_ros_move_group", executable="move_group",
-        name="move_group", output="screen", parameters=[params])
+        output="screen", parameters=[params])
     nodes = [jsp, rsp, move]
     actions = [SetEnvironmentVariable("ROS_DOMAIN_ID", str(domain)),
                SetEnvironmentVariable("ROS_LOCALHOST_ONLY", "1"),

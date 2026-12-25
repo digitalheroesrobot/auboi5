@@ -91,7 +91,9 @@ overwritten. The app never kills existing ROS processes.
 
 The automatically launched simulation remains running between analyses.
 Its startup log is `~/.cache/auboi5/simulation/moveit.log`. If startup fails,
-inspect that log and verify that the workspace was built and sourced. For
+inspect that log and verify that the workspace was built and sourced. If an older launch reports duplicate `move_group` nodes, rebuild
+`auboi5_painting_moveit` after pulling updates and restart only that dedicated
+simulation; the MoveIt executable supplies its own node name. For
 manual RViz startup, stop any existing instance first, then run:
 
 ```bash

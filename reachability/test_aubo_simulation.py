@@ -1,4 +1,5 @@
 """Offline regression for the isolated MoveIt startup policy."""
+import ast
 import os
 from pathlib import Path
 import sys
@@ -24,6 +25,15 @@ class Node:
 
 
 class StartupTests(unittest.TestCase):
+    def test_move_group_launch_avoids_global_node_remap(self):
+        launch = Path(__file__).resolve().parents[1]/"src/auboi5_painting_moveit/launch/painting_simulation.launch.py"
+        calls = [n for n in ast.walk(ast.parse(launch.read_text()))
+                 if isinstance(n,ast.Call) and isinstance(n.func,ast.Name) and n.func.id=="Node"
+                 and any(k.arg=="executable" and isinstance(k.value,ast.Constant)
+                         and k.value.value=="move_group" for k in n.keywords)]
+        self.assertEqual(len(calls),1)
+        self.assertNotIn("name",{kw.arg for kw in calls[0].keywords})
+
     def test_graph_states(self):
         n=Node()
         self.assertEqual(graph_state(n),"empty")
