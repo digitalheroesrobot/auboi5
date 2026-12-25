@@ -8,6 +8,7 @@ import time
 import copy
 
 from auboi5_painting_moveit.model import prepare_model
+from auboi5_painting_moveit.tcp import assert_tcp_matches, load_tcp
 
 
 def run(args):
@@ -52,6 +53,9 @@ def run(args):
               and "MoveGroupMoveAction" in values[1].string_value,
               "Refusing to check a MoveIt node without the expected planning-only parameters.")
         model = prepare_model(values[2].string_value, values[3].string_value)
+        if args.require_sprayer:
+            assert_tcp_matches(model, load_tcp(args.tcp_config or None))
+            print("PASS: configured nozzle-exit TCP and collision envelope", flush=True)
         group, joints = model["group"], model["joints"]
         scene = GetPlanningScene.Request()
         scene.components.components = PlanningSceneComponents.ROBOT_STATE
@@ -134,6 +138,8 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--domain-id", type=int, default=85)
     p.add_argument("--timeout", type=float, default=45.0)
+    p.add_argument("--require-sprayer", action="store_true")
+    p.add_argument("--tcp-config", default="")
     args = p.parse_args()
     if not 0<=args.domain_id<=101 or args.domain_id in (25,26,80) or not math.isfinite(args.timeout) or args.timeout<=0:
         p.error("Choose a dedicated simulation domain and positive timeout.")

@@ -1,71 +1,183 @@
 # AUBO i5 painting robot workspace
 
-This repository ports the existing OpenArmX painting application to a six-axis
-AUBO robot in stages. The first milestone is an isolated ROS 2 Humble / MoveIt 2
-planning simulation; the existing painting application is preserved, not yet
-adapted to the AUBO kinematic chain.
+An incremental six-axis port of the OpenArmX painting application. The current
+milestone includes the planning-only MoveIt simulation, robot/TCP preview inside
+the painting GUI, and a shared configurable sprayer tool. The original
+ATX–AT5 implementations are preserved unchanged; the six-axis analysis adapter
+is a separate future milestone.
 
 ## Layout
 
-- `src/aubo_ros2_driver/` — pinned upstream AuboRobot driver submodule (including its description submodule).
-- `src/auboi5_painting_moveit/` — dedicated hardware-free planning simulation.
-- `openarmx-painting-robot/` — unchanged painting application.
-- `reachability/` — unchanged ATX, AT2, AT3, AT4 and AT5 analysis code.
-- `scripts/` — unchanged legacy scripts.
-- `docs/openarmx-legacy-setup.md` — original OpenArmX setup instructions, retained for reference.
+- `src/aubo_ros2_driver/`: pinned official AuboRobot driver/description submodules.
+- `src/auboi5_painting_moveit/`: isolated MoveIt simulation and shared TCP model.
+- `openarmx-painting-robot/`: painting application, AUBO GUI entry point, TCP/robot preview.
+- `reachability/`: unchanged original ATX, AT2, AT3, AT4 and AT5 code.
+- `scripts/`: unchanged legacy scripts.
+- `docs/openarmx-legacy-setup.md`: historical OpenArmX installation reference, **not** the AUBO installation guide.
 
-## Model status
+## 1. Prerequisites
 
-The pinned upstream description contains a standard **aubo_i5**, not an explicitly
-identified **i5FB** model. The default simulation uses the standard i5 as a proxy;
-it does not establish the i5FB's dimensions, collision geometry, joint limits or
-spray TCP calibration. The simulation supports a verified static six-revolute-joint
-URDF and matching SRDF via `urdf_path` and `srdf_path`. Install the associated mesh
-packages before launching. Do not substitute an unverified model for production.
-
-The launch uses localhost-only ROS domain 85, joint-state and robot-state
-publishers, KDL kinematics, OMPL RRTConnect, and optional RViz. No AUBO hardware
-driver, SDK, ros2_control, configured controllers or trajectory execution is
-started. Use an unoccupied simulation domain; this setting is not a security
-boundary. The simulated velocity and acceleration caps are conservative test
-values, not manufacturer specifications.
-
-## Install and launch (Ubuntu 22.04 / ROS 2 Humble)
-
-With ROS 2 Humble, colcon, rosdep and MoveIt available, clone recursively:
+Ubuntu 22.04 and ROS 2 Humble with the official ROS apt repository configured.
+If ROS itself is missing, follow the [ROS 2 Humble Ubuntu installation
+guide](https://docs.ros.org/en/humble/Installation/Ubuntu-Install-Debs.html)
+first. Install the remaining prerequisites if not already present:
 
 ```bash
-git clone --recurse-submodules https://github.com/digitalheroesrobot/auboi5.git ~/auboi5_ws
-cd ~/auboi5_ws
-source /opt/ros/humble/setup.bash
+sudo apt update
+sudo apt install git python3-venv python3-pip python3-rosdep python3-colcon-common-extensions \
+  ros-humble-moveit ros-humble-joint-state-publisher ros-humble-robot-state-publisher ros-humble-rviz2
+```
+
+Initialize rosdep once (skip init if already initialized):
+
+```bash
+sudo rosdep init
 rosdep update
-rosdep install --from-paths src/aubo_ros2_driver/aubo_description src/auboi5_painting_moveit --ignore-src -r -y --rosdistro humble
-# Upstream helper prepares description assets, including broken legacy mesh symlinks.
+```
+
+## 2. Clone or update
+
+New workspace:
+
+```bash
+git clone --recurse-submodules https://github.com/digitalheroesrobot/auboi5.git ~/aubo_ros_ws
+cd ~/aubo_ros_ws
+```
+
+Existing workspace:
+
+```bash
+cd ~/aubo_ros_ws
+git pull --ff-only origin main
+git submodule sync --recursive
+git submodule update --init --recursive
+git submodule status --recursive
+```
+
+If submodule initialization reports that `src/aubo_ros2_driver` already exists
+and is not empty, **back up** the old unmanaged directory, then retry:
+
+```bash
+cd ~/aubo_ros_ws
+mv src/aubo_ros2_driver ~/aubo_ros2_driver_backup_$(date +%Y%m%d_%H%M%S)
+git submodule sync --recursive
+git submodule update --init --recursive
+git submodule status --recursive
+```
+
+Keep the backup until you have verified any previous local driver changes.
+Do not delete uncommitted work or force-reset your workspace.
+
+## 3. Build the hardware-free simulation
+
+```bash
+cd ~/aubo_ros_ws
+source /opt/ros/humble/setup.bash
+rosdep install --from-paths src/aubo_ros2_driver/aubo_description src/auboi5_painting_moveit \
+    --ignore-src -r -y --rosdistro humble
+# Upstream helper prepares description assets, including legacy mesh symlinks.
 python3 src/aubo_ros2_driver/scripts/prepare_description.py
-# Build ONLY the robot description and offline simulation, not the hardware drivers.
-colcon build --base-paths src/aubo_ros2_driver/aubo_description src/auboi5_painting_moveit --cmake-args -DBUILD_TESTING=OFF
+# Build ONLY the description and simulation, not the physical driver.
+colcon build --base-paths src/aubo_ros2_driver/aubo_description src/auboi5_painting_moveit \
+    --cmake-args -DBUILD_TESTING=OFF
+source install/setup.bash
+```
+
+## 4. Launch MoveIt with the sprayer
+
+Stop any previous instance of the AUBO simulation in its own terminal first.
+
+```bash
+cd ~/aubo_ros_ws
+source /opt/ros/humble/setup.bash
 source install/setup.bash
 ros2 launch auboi5_painting_moveit painting_simulation.launch.py
 ```
 
-For an existing checkout, run `git pull --ff-only origin main` followed by
-`git submodule sync --recursive` and `git submodule update --init --recursive`
-instead of cloning. Initialize rosdep first if necessary.
+The default tool is attached to the flange by a fixed joint. MoveIt uses
+`sprayer_tcp`, the nozzle exit, as the chain tip. The six actuated joints
+remain unchanged. TCP local +Z is the spray direction. The configuration
+also includes a provisional cylindrical collision envelope. To launch the
+bare arm for comparison use `with_sprayer:=false`; headless is `rviz:=false`.
 
-In a second terminal:
+In a second terminal run the planning-only smoke test:
 
 ```bash
-cd ~/auboi5_ws
+cd ~/aubo_ros_ws
 source /opt/ros/humble/setup.bash
 source install/setup.bash
-ROS_DOMAIN_ID=85 ROS_LOCALHOST_ONLY=1 ros2 run auboi5_painting_moveit check_simulation.py
+ROS_DOMAIN_ID=85 ROS_LOCALHOST_ONLY=1 \
+  ros2 run auboi5_painting_moveit check_simulation.py --require-sprayer
 ```
 
-The checker requests state validity, forward/inverse kinematics and a small
-collision-aware motion plan using the service interface only. It never executes
-the trajectory. A failed check is a blocker for the next milestone.
+It checks that the configured TCP is present, checks state validity, FK, IK,
+and requests an OMPL plan. It never sends a motion action. A fail is a blocker
+for the next integration milestone. The isolated launch uses localhost-only
+ROS domain 85, no physical SDK, hardware driver, controllers or trajectory
+execution. Choose an unused domain; localhost isolation is not a security
+boundary.
 
-For an exact model supplied by the manufacturer:
+## 5. Install and run the painting application
+
+Use a separate GUI virtual environment (no ROS imports in the GUI process).
+Install only once, or update whenever requirements change:
+
+```bash
+cd ~/aubo_ros_ws/openarmx-painting-robot
+/usr/bin/python3 -m venv venv
+venv/bin/python -m pip install --upgrade pip
+venv/bin/python -m pip install -r requirements.txt
+bash run.sh
+```
+
+If the dependencies are already installed in another Python environment,
+`bash run.sh` will detect it; optionally set
+`OPENARMX_APP_PYTHON=/path/to/python`. If Qt reports missing xcb libraries,
+install the required system libraries for your desktop (for example
+`sudo apt install libxcb-cursor0 libgl1 libegl1`).
+
+The application opens the existing product, surface, manual waypoint and
+geometric spray preview workflow. Click **AUBO ROBOT / SPRAYER TCP** in the
+left settings panel. The dialog displays the six-axis robot and tool, and,
+when a CAD product and unit are loaded, the product in the selected station
+base frame. The three station labels are logical installation locations,
+not three independently running MoveIt sessions.
+
+- Edit six flange-to-nozzle XYZ/RPY values and the body envelope dimensions.
+- Edit the preview joint angles and click **UPDATE 3D PREVIEW**. This is
+  visualization, not motion planning or execution.
+- Click **SAVE TCP CONFIGURATION**.
+- Restart the MoveIt simulation in its terminal to apply the same settings.
+- On the simulation stage, **CHECK** runs the read-only AUBO smoke test on
+  domain 85; it does not enable the original seven-axis analysis.
+
+The TCP configuration is shared using
+`~/.config/digitalheroesrobot/auboi5/sprayer_tcp.json` (or the corresponding
+`XDG_CONFIG_HOME` path). The GUI writes this file atomically; if missing,
+both programs use the same simulated starting values:
+
+| Setting | Starting value |
+|---|---|
+| Flange to nozzle XYZ | 0, 0, +220 mm |
+| Flange to nozzle RPY | 0, 0, 0 degrees |
+| Body length | 220 mm |
+| Body diameter | 45 mm |
+| Additional collision clearance | 2 mm |
+
+These are **provisional**, not a calibrated physical tool. Sprayer standoff
+remains the independent nozzle-to-surface setting in the existing painting
+profile. Do not substitute standoff for flange-to-nozzle offset.
+
+For a separate launch configuration, use `tcp_config:=/absolute/path.json`
+and pass the same file to the smoke check with `--tcp-config`. The GUI uses
+the default shared user file.
+
+## 6. Model and analysis limitations
+
+The pinned upstream description provides **aubo_i5**, not an explicitly
+identified or verified **i5FB** model. Both default previews use the standard
+i5 as a proxy. For a verified static manufacturer URDF/SRDF (bare flange
+model), install the relevant mesh packages and launch:
 
 ```bash
 ros2 launch auboi5_painting_moveit painting_simulation.launch.py \
@@ -73,23 +185,28 @@ ros2 launch auboi5_painting_moveit painting_simulation.launch.py \
   srdf_path:=/absolute/path/to/verified_i5fb.srdf
 ```
 
-Use `rviz:=false` for headless planning.
+The GUI preview currently uses the standard pinned model; custom-model GUI
+integration will require an explicit matching model adapter. The simulated
+velocity and acceleration caps are test values, not manufacturer specifications.
 
-## Tests and next milestone
+Run the AUBO GUI via `bash run.sh`, not the historical `app.main` entry point
+(which starts the OpenArmX-specific runtime). ATX–AT5, standard
+reachability-driven waypoint generation, legacy ATX result loading, and
+validated joint export are deliberately gated in the AUBO window until the
+six-axis adapter is implemented. Unvalidated geometric route CSVs may still
+be saved; they are not execution files. Neither the model preview nor a
+successful smoke test certifies coating or physical robot motion.
 
-Run the standalone model/configuration tests (no ROS required):
+## 7. Tests
 
 ```bash
-cd src/auboi5_painting_moveit
-AUBO_TEST_MODEL_DIR=/absolute/path/to/vendor/test/model/files PYTHONPATH=. python3 -m unittest discover -s test -v
+cd ~/aubo_ros_ws/src/auboi5_painting_moveit
+PYTHONPATH=. python3 -m unittest discover -s test -v
+cd ~/aubo_ros_ws/openarmx-painting-robot
+venv/bin/python -m unittest discover -s tests -p test_aubo_preview.py -v
 ```
 
-The optional vendor fixture directory contains `model.urdf` and `model.srdf`
-copied from the pinned standard i5 description. Without that environment
-variable the synthetic model tests still run.
-
-The preserved OpenArmX GUI and ATX–AT5 should not be used for AUBO planning until
-the six-axis robot adapter, base frames, spray TCP, joint limits, and collision
-scene have been integrated and independently regression-tested. This initial
-simulation is not controller-ready and does not certify coating or any physical
-robot motion.
+For tests against the pinned vendor model, set `AUBO_TEST_MODEL_DIR` to a
+directory containing copies of `aubo_i5.urdf` as `model.urdf` and
+`aubo_i5.srdf` as `model.srdf`. All tests are offline; verify the actual
+MoveIt services and desktop rendering on the ROS machine before proceeding.

@@ -43,4 +43,4 @@ fi
 
 echo "[PAINTING APP] Python: $PYTHON"
 cd "$SCRIPT_DIR"
-exec "$PYTHON" -m app.main
+exec "$PYTHON" -m app.aubo_main

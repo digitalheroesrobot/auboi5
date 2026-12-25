@@ -9,6 +9,7 @@ from launch.events import Shutdown
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 from auboi5_painting_moveit.model import prepare_model, planning_parameters
+from auboi5_painting_moveit.tcp import attach_tcp, load_tcp, config_path
 
 
 def setup(context):
@@ -29,6 +30,10 @@ def setup(context):
         path = Path(get_package_share_directory(package))/rel
         return path.is_file() and path.stat().st_size > 0
     model = prepare_model(Path(urdf_path).read_text(), Path(srdf_path).read_text(), mesh_exists=mesh_exists)
+    if arg("with_sprayer").lower() == "true":
+        tcp_path = arg("tcp_config") or None
+        tool_urdf, tool_srdf = attach_tcp(model, load_tcp(tcp_path))
+        model = prepare_model(tool_urdf, tool_srdf, mesh_exists=mesh_exists)
     params = planning_parameters(model)
     common = {"robot_description": model["urdf"], "use_sim_time": False}
     jsp = Node(package="joint_state_publisher", executable="joint_state_publisher",
@@ -48,6 +53,8 @@ def setup(context):
     for node in nodes:
         actions.append(RegisterEventHandler(OnProcessExit(target_action=node,
             on_exit=[EmitEvent(event=Shutdown(reason="Required AUBO simulation node exited"))])))
+    if arg("with_sprayer").lower() == "true":
+        actions.append(LogInfo(msg=f"Simulation-only sprayer TCP: {arg('tcp_config') or config_path()} (defaults if absent); +Z spray axis. Restart after changes."))
     actions.extend(nodes)
     if arg("rviz").lower() == "true":
         config = Path(get_package_share_directory("auboi5_painting_moveit"))/"config/robot.rviz"
@@ -65,4 +72,6 @@ def generate_launch_description():
         DeclareLaunchArgument("rviz", default_value="true", choices=["true", "false"]),
         DeclareLaunchArgument("urdf_path", default_value="", description="Optional verified static i5FB URDF."),
         DeclareLaunchArgument("srdf_path", default_value="", description="Optional matching i5FB SRDF."),
+        DeclareLaunchArgument("with_sprayer", default_value="true", choices=["true", "false"]),
+        DeclareLaunchArgument("tcp_config", default_value="", description="Optional shared TCP JSON; default user config."),
         OpaqueFunction(function=setup)])
