@@ -55,11 +55,18 @@ def solve_moving(model,poses,clock,axis,conveyor,initial,velocity,acceleration,
     rejected=[]
     # Check each complete path immediately. Large strokes must not exhaust
     # the IK budget generating unused candidates before MoveIt is consulted.
-    hypotheses=exact_side_candidates(model,targets,None,initial,velocity,acceleration,
+    def candidates():
+        # The verified coaxial AUBO chain admits a finite geometric branch
+        # enumeration. Test those exact candidates before generic numerical IK.
+        if six_axis:
+            from Aubo_Axial_Analytic import candidates as analytic
+            yield from analytic(model,moving,clock,initial,velocity,.26,roll,stop,
+                                diagnostics=diagnostics)
+        yield from exact_side_candidates(model,targets,None,initial,velocity,acceleration,
             search_speed,roll,.26,stop,budget=budget,source_times=clock,
             seed_count=20 if six_axis else 6,max_paths=8 if six_axis else 4,
             diagnostics=diagnostics,pause_budget_on_yield=True,continuity_recovery=six_axis)
-    for path in hypotheses:
+    for path in candidates():
         stop()
         branches+=1
         q=np.asarray([s[0] for s in path])
@@ -84,6 +91,7 @@ def solve_moving(model,poses,clock,axis,conveyor,initial,velocity,acceleration,
             f"best collision-checked prefix {best_checked}/{len(targets)}; "
             f"{diagnostics.get('starts',0)} seed attempts")
     if six_axis:
+        reason+=f"; analytic continuation {diagnostics.get('analytic_knots',0)}/{len(targets)}, analytic branches {diagnostics.get('analytic_branches',0)}"
         reason+=f"; forward/reverse partials {diagnostics.get('best_forward',0)}/{diagnostics.get('best_reverse',0)}, local recoveries {diagnostics.get('local_recoveries',0)}, joined branches {diagnostics.get('joined_branches',0)}"
     if diagnostics.get("best_failure_row"):
         row=diagnostics["best_failure_row"]
