@@ -101,9 +101,34 @@ def common_axis_candidates(model, targets, reference, seed, constraints, tilt_de
             yield q,corrected,distance.copy()
 
 
+def compatible_side_join(forward, reverse, n, dt, velocity, jump_limit):
+    """Connect exact opposite-direction partial branches without moving a knot.
+
+    Return only a full source-ordered branch with a bounded physical joint
+    step at its seam. No angle wrapping, pose interpolation or skipped rows.
+    """
+    first=len(forward)
+    start=n-len(reverse)
+    lo=max(0,start-1)
+    hi=min(first-1,n-2)
+    if lo>hi:return None
+    cuts=np.arange(lo,hi+1)
+    a=np.asarray([s[0] for s in forward])
+    b=np.asarray([s[0] for s in reverse])
+    delta=b[cuts+1-start]-a[cuts]
+    allowed=np.max(np.abs(delta),axis=1)<=jump_limit+1e-9
+    if not np.any(allowed):return None
+    cuts,delta=cuts[allowed],delta[allowed]
+    # Prefer a low-speed seam; AT4 independently validates full dynamics.
+    score=np.max(np.abs(delta)/(dt[cuts,None]*velocity),axis=1)
+    cut=int(cuts[np.argmin(score)])
+    return forward[:cut+1]+reverse[cut+1-start:]
+
+
 def exact_side_candidates(model,targets,seed,initial,velocity,acceleration,speed,
                           roll_limit,jump_limit,stop=lambda:None,*,budget=None,source_times=None,
-                          seed_count=6,max_paths=4,diagnostics=None,pause_budget_on_yield=False):
+                          seed_count=6,max_paths=4,diagnostics=None,pause_budget_on_yield=False,
+                          continuity_recovery=False):
     """Long-stroke exact TCP/axis continuation, with predictive redundant IK.
 
     The pose sequence and uniform arc clock are immutable. Prefer the
@@ -135,19 +160,32 @@ def exact_side_candidates(model,targets,seed,initial,velocity,acceleration,speed
             counts=diagnostics.setdefault("rejections",{})
             counts[reason]=counts.get(reason,0)+1
             diagnostics["last_row"]=i+1
-    def solve(i,guess):
+    def solve(i,guess,bounds=None):
         stop()
         if time.monotonic()>=deadline:
             note("numerical budget",i)
             if diagnostics is not None:diagnostics["budget_exhausted"]=True
             return None
         try:
-            sol=model.solve(ref[i,:3],rotations[i],np.clip(guess,model.lower,model.upper))
+            args=(ref[i,:3],rotations[i],np.clip(guess,model.lower,model.upper))
+            sol=model.solve(*args) if bounds is None else model.solve(*args,bounds=bounds)
             if sol is None:
                 note("IK did not converge",i);return None
             q=np.asarray(sol[0],float)
             if q.shape!=(joint_count(),) or not np.isfinite(q).all() or np.any(q<model.lower) or np.any(q>model.upper):
                 note("joint limits or dimension",i);return None
+            if continuity_recovery and hasattr(model,"chain"):
+                # Revolute angles may have equivalent 2pi representations.
+                # Choose the nearest in-limit representation to this seed,
+                # then recheck exact FK below; never waive joint continuity.
+                lo,hi=(model.lower,model.upper) if bounds is None else bounds
+                turn=2*np.pi
+                kmin=np.ceil((lo-q-1e-10)/turn)
+                kmax=np.floor((hi-q+1e-10)/turn)
+                if np.all(kmin<=kmax):
+                    q=q+turn*np.clip(np.rint((guess-q)/turn),kmin,kmax)
+                if np.any(q<lo) or np.any(q>hi):
+                    note("joint limits or dimension",i);return None
             p,r,*_=model.fk(q)
             ep=np.linalg.norm(p-ref[i,:3]);ea=np.linalg.norm(r[:,2]-rotations[i,:,2])
             roll=axial_roll_deg(rotations[i],r)
@@ -159,6 +197,7 @@ def exact_side_candidates(model,targets,seed,initial,velocity,acceleration,speed
         except (ValueError,np.linalg.LinAlgError):
             note("numerical solver error",i);return None
     seen=[]
+    partial=[[],[]]
     # Interleave forward/reverse starts rather than exhausting one direction.
     starts=[]
     for reverse in (False,True):
@@ -201,16 +240,65 @@ def exact_side_candidates(model,targets,seed,initial,velocity,acceleration,speed
                     options.append((score,sol,v))
                     # An already gentle predictor does not need another IK.
                     if j==0 and max(vr,ar)<.35:break
+                if not options and continuity_recovery and hasattr(model,"chain"):
+                    # A global least-squares solve can land on a distant
+                    # branch although a locally continuous solution exists.
+                    # Constrain the numerical search, not the acceptance rule.
+                    bounds=(np.maximum(model.lower,q-jump_limit),
+                            np.minimum(model.upper,q+jump_limit))
+                    local_guesses=[predicted,q]
+                    try:
+                        _,_,jp,ja=model.fk(q)
+                        _,_,vh=np.linalg.svd(np.vstack([jp,.25*ja]))
+                        tangent=vh[-1]
+                        tangent=tangent/max(np.max(np.abs(tangent)),1e-12)
+                        local_guesses.extend(q+sign*.7*jump_limit*tangent for sign in (-1.,1.))
+                    except (ValueError,np.linalg.LinAlgError):pass
+                    for g in local_guesses:
+                        sol=solve(i,g,bounds)
+                        if sol is None:continue
+                        delta=sol[0]-q
+                        if np.max(np.abs(delta))>jump_limit+1e-9:
+                            note("joint continuity",i);continue
+                        v=delta/h
+                        vr=float(np.max(np.abs(v)/velocity))
+                        ar=0. if last_v is None else float(np.max(np.abs(v-last_v)/(.5*(h+last_dt)*acceleration)))
+                        options.append((max(vr,ar)+.01*(vr+ar),sol,v))
+                        if diagnostics is not None:diagnostics["local_recoveries"]=diagnostics.get("local_recoveries",0)+1
+                        if max(vr,ar)<.35:break
                 if not options:break
                 _,sol,last_v=min(options,key=lambda x:x[0])
                 path.append(sol);last_dt=h
                 if diagnostics is not None:diagnostics["best_knots"]=max(len(path),diagnostics.get("best_knots",0))
-            if len(path)!=n:continue
             if reverse:path.reverse()
-            q=np.asarray([p[0] for p in path])
-            if any(np.max(np.abs(q-old))<1e-5 for old in seen):continue
-            seen.append(q)
-            yielded_at=time.monotonic()
-            yield path
-            if pause_budget_on_yield:deadline+=time.monotonic()-yielded_at
-            if len(seen)>=max_paths:return
+            candidates=[]
+            if len(path)==n:
+                candidates.append(path)
+            elif continuity_recovery:
+                direction=int(reverse)
+                partial[direction].append(path)
+                if diagnostics is not None:
+                    key="best_reverse" if reverse else "best_forward"
+                    diagnostics[key]=max(diagnostics.get(key,0),len(path))
+                    if len(path)>=diagnostics.get("best_knots",0):
+                        diagnostics["best_failure_row"]=n-len(path) if reverse else len(path)+1
+                        diagnostics["best_failure_direction"]="reverse" if reverse else "forward"
+                for other in partial[1-direction]:
+                    stop()
+                    if time.monotonic()>=deadline:break
+                    forward,back=(other,path) if reverse else (path,other)
+                    joined=compatible_side_join(forward,back,n,dt,velocity,jump_limit)
+                    if joined is not None:
+                        candidates.append(joined)
+            for candidate in candidates:
+                q=np.asarray([p[0] for p in candidate])
+                if q.shape!=(n,joint_count()) or np.any(np.abs(np.diff(q,axis=0))>jump_limit+1e-9):
+                    continue
+                if any(np.max(np.abs(q-old))<1e-5 for old in seen):continue
+                seen.append(q)
+                if diagnostics is not None and len(path)!=n:
+                    diagnostics["joined_branches"]=diagnostics.get("joined_branches",0)+1
+                yielded_at=time.monotonic()
+                yield candidate
+                if pause_budget_on_yield:deadline+=time.monotonic()-yielded_at
+                if len(seen)>=max_paths:return

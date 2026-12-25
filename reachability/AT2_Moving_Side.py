@@ -48,7 +48,7 @@ def solve_moving(model,poses,clock,axis,conveyor,initial,velocity,acceleration,
     search_speed=max(world_length/clock[-1],1e-6)
     six_axis=len(initial)==6
     if budget is None:
-        budget=max(65.,min(150.,len(targets)*.35)) if six_axis else 65.
+        budget=max(65.,min(210.,len(targets)*.50)) if six_axis else 65.
     diagnostics={}
     branches=0
     best_checked=0
@@ -58,7 +58,7 @@ def solve_moving(model,poses,clock,axis,conveyor,initial,velocity,acceleration,
     hypotheses=exact_side_candidates(model,targets,None,initial,velocity,acceleration,
             search_speed,roll,.26,stop,budget=budget,source_times=clock,
             seed_count=20 if six_axis else 6,max_paths=8 if six_axis else 4,
-            diagnostics=diagnostics,pause_budget_on_yield=True)
+            diagnostics=diagnostics,pause_budget_on_yield=True,continuity_recovery=six_axis)
     for path in hypotheses:
         stop()
         branches+=1
@@ -83,6 +83,12 @@ def solve_moving(model,poses,clock,axis,conveyor,initial,velocity,acceleration,
             f"best numerical continuation {diagnostics.get('best_knots',0)}/{len(targets)} knots, "
             f"best collision-checked prefix {best_checked}/{len(targets)}; "
             f"{diagnostics.get('starts',0)} seed attempts")
+    if six_axis:
+        reason+=f"; forward/reverse partials {diagnostics.get('best_forward',0)}/{diagnostics.get('best_reverse',0)}, local recoveries {diagnostics.get('local_recoveries',0)}, joined branches {diagnostics.get('joined_branches',0)}"
+    if diagnostics.get("best_failure_row"):
+        row=diagnostics["best_failure_row"]
+        reason+=f"; longest continuation blocked at row {row}/{len(targets)} ({diagnostics['best_failure_direction']})"
+        if start_x is not None:reason+=f", World X={start_x+clock[row-1]*conveyor:.6f}m"
     if diagnostics.get("budget_exhausted"):reason+="; numerical search budget exhausted"
     if diagnostics.get("rejections"):
         reason+="; IK rejection counts: "+", ".join(f"{k}={v}" for k,v in diagnostics["rejections"].items())

@@ -61,9 +61,16 @@ class AxialIK:
                 r = r @ Rotation.from_rotvec(axis * q[index]).as_matrix()
         return p, r, np.cross(axes, p - origins).T, np.cross(axes, r[:, 2]).T
 
-    def solve(self, position, orientation, seed, *, regularization=0.0001):
-        """Position + spray axis (5 independent constraints, 7 joint DOF)."""
-        seed = np.clip(seed, self.lower + 1e-9, self.upper - 1e-9)
+    def solve(self, position, orientation, seed, *, regularization=0.0001, bounds=None):
+        """Position + spray axis; optionally constrain IK to a local joint box."""
+        lower,upper=self.lower,self.upper
+        if bounds is not None:
+            lo,hi=map(lambda a:np.asarray(a,float),bounds)
+            if lo.shape!=lower.shape or hi.shape!=upper.shape or not np.isfinite([lo,hi]).all():
+                raise ValueError("Invalid local IK bounds")
+            lower,upper=np.maximum(lower,lo),np.minimum(upper,hi)
+            if np.any(upper-lower<=2e-9):return None
+        seed = np.clip(seed, lower + 1e-9, upper - 1e-9)
         direction = orientation[:, 2]
         weight = regularization
         # SciPy evaluates residual and analytic Jacobian at the same iterate.
@@ -84,7 +91,7 @@ class AxialIK:
         def jac(q):
             _, _, jp, ja = evaluate(q)
             return np.vstack([jp, .25*ja, np.diag(weight/self.span)])
-        result = least_squares(residual, seed, jac=jac, bounds=(self.lower, self.upper),
+        result = least_squares(residual, seed, jac=jac, bounds=(lower, upper),
                                max_nfev=80, ftol=1e-8, xtol=1e-8, gtol=1e-9)
         p, r, _, _ = self.fk(result.x)
         ep = float(np.linalg.norm(p-position))
