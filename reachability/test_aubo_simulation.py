@@ -1,5 +1,6 @@
 """Offline regression for the isolated MoveIt startup policy."""
 import ast
+import fcntl
 import os
 from pathlib import Path
 import sys
@@ -10,7 +11,8 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch, Mock
 
-from Aubo_Simulation import REQUIRED, SERVICES, LAUNCH_FILE, graph_state, ensure_simulation, stop_owned_launch, supervise
+from Aubo_Simulation import (REQUIRED, SERVICES, LAUNCH_FILE, graph_state, ensure_simulation,
+                             stop_owned_launch, supervise, dedicated_launch_command, stop_previous_launches)
 
 
 class Node:
@@ -92,22 +94,92 @@ class StartupTests(unittest.TestCase):
             stop_owned_launch(child)
             self.assertEqual(child.returncode,0)
 
-    def test_supervisor_parent_exit_owned_and_external(self):
-        for owned in (True,False):
-            node=Mock()
-            launch=Mock() if owned else None
-            if owned:launch.poll.return_value=None
-            ros=SimpleNamespace(init=Mock(),create_node=Mock(return_value=node),shutdown=Mock())
-            options=SimpleNamespace(SignalHandlerOptions=SimpleNamespace(NO=0))
-            with patch.dict(sys.modules,{"rclpy":ros,"rclpy.signals":options}), patch(
-                    "Aubo_Simulation.os.getppid",side_effect=[99,100]), patch(
-                    "Aubo_Simulation.signal.signal"), patch(
-                    "Aubo_Simulation.ensure_simulation",return_value=launch), patch(
-                    "Aubo_Simulation.stop_owned_launch") as shutdown:
-                supervise(99)
-                node.destroy_node.assert_called_once()
-                if owned:shutdown.assert_called_once_with(launch)
-                else:shutdown.assert_not_called()
+    def test_supervisor_parent_exit_cleans_fresh_launch(self):
+        node=Mock()
+        launch=Mock()
+        launch.poll.return_value=None
+        ros=SimpleNamespace(init=Mock(),create_node=Mock(return_value=node),shutdown=Mock())
+        options=SimpleNamespace(SignalHandlerOptions=SimpleNamespace(NO=0))
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ,
+                {"ROS_DOMAIN_ID":"85","ROS_LOCALHOST_ONLY":"1"}), patch.dict(
+                sys.modules,{"rclpy":ros,"rclpy.signals":options}), patch(
+                "Aubo_Simulation.Path.home",return_value=Path(tmp)), patch(
+                "Aubo_Simulation.os.getppid",side_effect=[99,99,100]), patch(
+                "Aubo_Simulation.signal.signal"), patch(
+                "Aubo_Simulation.stop_previous_launches") as cleanup, patch(
+                "Aubo_Simulation.ensure_simulation",return_value=launch), patch(
+                "Aubo_Simulation.stop_owned_launch") as shutdown:
+            supervise(99)
+            cleanup.assert_called_once()
+            node.destroy_node.assert_called_once()
+            shutdown.assert_called_once_with(launch)
+
+    def test_second_gui_cannot_stop_first_gui_launch(self):
+        ros=SimpleNamespace(init=Mock())
+        options=SimpleNamespace(SignalHandlerOptions=SimpleNamespace(NO=0))
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ,
+                {"ROS_DOMAIN_ID":"85","ROS_LOCALHOST_ONLY":"1"}), patch.dict(
+                sys.modules,{"rclpy":ros,"rclpy.signals":options}), patch(
+                "Aubo_Simulation.Path.home",return_value=Path(tmp)), patch(
+                "Aubo_Simulation.os.getppid",return_value=99), patch(
+                "Aubo_Simulation.signal.signal"), patch(
+                "Aubo_Simulation.stop_previous_launches") as cleanup:
+            cache=Path(tmp)/".cache/auboi5/simulation"
+            cache.mkdir(parents=True)
+            with (cache/"supervisor-85.lock").open("a") as owner:
+                fcntl.flock(owner,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                with self.assertRaisesRegex(RuntimeError,"Another AUBO GUI"):
+                    supervise(99)
+            cleanup.assert_not_called()
+            ros.init.assert_not_called()
+
+    def test_managed_startup_refuses_unowned_ready_graph(self):
+        n=Node();n.ready()
+        with self.assertRaisesRegex(RuntimeError,"unverified"):
+            self.exercise(n,Mock(),timeout=0.,managed=True,allow_launch=True)
+
+    def test_managed_startup_waits_until_old_graph_disappears(self):
+        n=Node();n.ready()
+        states=iter([[],[(s,"/") for s in REQUIRED]])
+        def spin(*args,**kwargs):
+            n.peers=next(states)
+        calls=self.exercise(n,spin,managed=True,allow_launch=True)
+        self.assertEqual(len(calls),1)
+
+    def test_dedicated_launch_match(self):
+        pkg=["/usr/bin/python3","/opt/ros/humble/bin/ros2","launch",
+             "auboi5_painting_moveit",LAUNCH_FILE.name]
+        source=["ros2","launch",str(LAUNCH_FILE)]
+        for args in (pkg,pkg+["domain_id:=85","rviz:=false"],source):
+            self.assertTrue(dedicated_launch_command(args,"/"))
+        for args in (pkg+["domain_id:=25"],pkg+["domain_id:=85","domain_id:=85"],
+                     ["ros2","launch","other",LAUNCH_FILE.name],
+                     ["ros2","launch","/tmp/painting_simulation.launch.py"],
+                     ["ros2","run","moveit_ros_move_group","move_group"]):
+            self.assertFalse(dedicated_launch_command(args,"/"))
+
+    def test_stale_launch_sigint_does_not_touch_other_domain(self):
+        # Simulate real ros2 launcher argv via a harmless executable script.
+        with tempfile.TemporaryDirectory() as tmp:
+            ros2=Path(tmp)/"ros2"
+            ros2.write_text("#!"+sys.executable+"\nimport signal,time\n"
+                            "signal.signal(signal.SIGINT,lambda *_:exit(0))\n"
+                            "print('ready',flush=True)\ntime.sleep(60)\n")
+            ros2.chmod(0o700)
+            args=[str(ros2),"launch",str(LAUNCH_FILE)]
+            old=subprocess.Popen(args+["domain_id:=85"],stdout=subprocess.PIPE,text=True)
+            other=subprocess.Popen(args+["domain_id:=84"],stdout=subprocess.PIPE,text=True)
+            try:
+                self.assertEqual(old.stdout.readline().strip(),"ready")
+                self.assertEqual(other.stdout.readline().strip(),"ready")
+                stop_previous_launches(lambda:None,timeout=3.)
+                self.assertEqual(old.wait(timeout=2),0)
+                self.assertIsNone(other.poll())
+            finally:
+                for proc in (old,other):
+                    if proc.poll() is None:proc.terminate()
+                    proc.wait(timeout=2)
+                    proc.stdout.close()
 
     def exercise(self,n,spin,**opts):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ,

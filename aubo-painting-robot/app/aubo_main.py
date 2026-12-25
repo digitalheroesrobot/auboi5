@@ -223,10 +223,9 @@ class AuboWindow(MainWindow):
         lines=(self._supervisor_lines+output).split("\n")
         self._supervisor_lines=lines.pop()
         for line in lines:
-            if (line.startswith("AUBO_SUPERVISOR_READY ") and not self._closing
+            if (line == "AUBO_SUPERVISOR_READY OWNED" and not self._closing
                     and self._supervisor.state()!=QProcess.ProcessState.NotRunning):
                 self._supervisor_ready=True
-                self._simulation_owned=line.endswith("OWNED")
                 self._run_moveit_check()
 
     def _supervisor_error(self,_):
@@ -250,12 +249,6 @@ class AuboWindow(MainWindow):
         self._check_popup=True
         if not self._supervisor_ready:
             self._start_supervisor()
-        elif not getattr(self,"_simulation_owned",False):
-            # Refresh discovery on explicit retry: the external launch may
-            # have been closed since startup. Never signal the external launch.
-            self._supervisor.terminate()
-            if self._supervisor.waitForFinished(2000):
-                self._start_supervisor()
         else:
             self._run_moveit_check()
 
@@ -279,9 +272,8 @@ class AuboWindow(MainWindow):
         self._trajectory_runtime_ready=(code==0 and self._supervisor_ready)
         if self._closing:return
         self._refresh_workflow_ui()
-        owner="owned by app" if getattr(self,"_simulation_owned",False) else "external simulation"
         self.runtime_readiness_label.setText(
-            (f"AUBO simulation READY · {owner}" if self._trajectory_runtime_ready else
+            ("AUBO simulation READY · owned by app" if self._trajectory_runtime_ready else
              "AUBO simulation check FAILED · START / CHECK")+"\n"+REASON)
         self.runtime_readiness_label.setToolTip(result[-4000:])
         if self._check_popup:

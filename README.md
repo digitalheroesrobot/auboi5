@@ -94,19 +94,20 @@ Close the application and stop the dedicated simulation before rebuilding.
 ## 4. Launch MoveIt with the sprayer
 
 Opening the AUBO painting application automatically starts a background
-supervisor on localhost domain 85. It launches the dedicated planning-only
-MoveIt simulation headless if the domain is empty, then performs the smoke
-test (including the live joint-limit profile). No separate START click is
-needed. Analysis workers discover that simulation and do not start detached
-copies. The GUI **START / CHECK** button is available for retry.
+supervisor on localhost domain 85. It gracefully stops an older, recognized
+same-user AUBO painting simulation launch on that domain, waits for an
+empty ROS graph, starts a fresh headless planning-only MoveIt, then performs
+the smoke test (including the live joint-limit profile). No separate START
+click is needed. Analysis workers discover that simulation and do not start
+detached copies. The GUI **START / CHECK** button is available for retry.
 
 When the application closes, it first cancels active analysis and allows
 scene restoration, then stops the MoveIt launch that its supervisor owns.
 The supervisor also watches for its GUI parent exiting unexpectedly.
-Independently launched MoveIt processes are never stopped by the GUI;
-a partially discovered or unrelated graph is not overwritten. An already
-running orphan from a previous application version is not adopted: stop
-that older launch once, then future app-owned launches close automatically.
+A second GUI cannot take over the first GUI's managed session. Other ROS
+domains and unrelated processes are never signaled. An unknown or incomplete
+graph is not reused or overwritten; if a launch cannot be identified or
+does not stop gracefully, close it in its original terminal and retry.
 
 Its startup log is `~/.cache/auboi5/simulation/moveit.log`. If startup fails,
 inspect that log and verify that the workspace was built and sourced. If an older launch reports duplicate `move_group` nodes, rebuild
@@ -135,10 +136,9 @@ ps -eo pid,ppid,args | grep '[p]ainting_simulation.launch.py'
 ```
 
 For the pinned standard i5 proxy the expected values are 2.46658 rad/s and
-2.9925 rad/s². If an old launch is running, close the GUI and stop that
-dedicated launch in its original terminal (Ctrl+C), or send SIGINT to its
-verified launcher PID. Do not terminate unrelated ROS processes. Rebuild,
-source the workspace in a fresh terminal and run the GUI again. The new
+2.9925 rad/s². Close the GUI, rebuild if needed, source the workspace in a fresh terminal
+and run the GUI again. It replaces a recognized older dedicated launch.
+Do not terminate unrelated ROS processes. The new
 launch logs its joint-limit profile; ATX reports the exact mismatched
 parameters rather than accepting a stale or unverified planning envelope.
 
@@ -206,7 +206,7 @@ not three independently running MoveIt sessions.
 - Edit the preview joint angles and click **UPDATE 3D PREVIEW**. This is
   visualization, not motion planning or execution.
 - Click **SAVE TCP CONFIGURATION**.
-- Restart the MoveIt simulation in its terminal to apply the same settings.
+- Close and reopen the GUI to restart MoveIt with the same settings.
 - On the simulation stage, **START / CHECK** discovers or starts the dedicated simulation and runs the read-only AUBO smoke test on
   domain 85; it does not start the original seven-axis analysis.
 - Run **ANALYSE TRAJECTORY X** using the original manual or automatic

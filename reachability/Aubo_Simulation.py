@@ -1,7 +1,7 @@
 """Discover or start the dedicated planning-only AUBO simulation.
 
 No driver, motion command, controller or scene update. Managed shutdown
-only signals the subprocess launched by this supervisor.
+replaces verified older dedicated launches and owns the fresh launch.
 A live model and scene must still be verified by the analysis worker.
 """
 import fcntl
@@ -20,6 +20,87 @@ LAUNCH_FILE = (Path(__file__).resolve().parents[1]/
 REQUIRED = frozenset(("move_group", *PUBLISHERS))
 SERVICES = frozenset(("/move_group/get_parameters", "/get_planning_scene",
                       "/apply_planning_scene", "/check_state_validity"))
+
+
+def simulation_cache():
+    cache = Path.home()/".cache"/"auboi5"/"simulation"
+    cache.mkdir(parents=True, exist_ok=True, mode=0o700)
+    return cache
+
+
+def dedicated_launch_command(argv, cwd):
+    """Recognize only this workspace's AUBO simulation on domain 85."""
+    if not argv:
+        return False
+    if Path(argv[0]).name.startswith("python") and len(argv) > 1:
+        argv = argv[1:]
+    if len(argv) < 3 or Path(argv[0]).name != "ros2" or argv[1] != "launch":
+        return False
+    args = argv[2:]
+    if args[:2] == ["auboi5_painting_moveit", LAUNCH_FILE.name]:
+        args = args[2:]
+    else:
+        workspace = LAUNCH_FILE.parents[3]
+        allowed = {LAUNCH_FILE.resolve(),
+                   (workspace/"install/auboi5_painting_moveit/share/auboi5_painting_moveit/launch"/LAUNCH_FILE.name).resolve(),
+                   (workspace/"install/share/auboi5_painting_moveit/launch"/LAUNCH_FILE.name).resolve()}
+        if (Path(cwd)/args[0]).resolve() not in allowed:
+            return False
+        args = args[1:]
+    # The launch defaults to 85 and explicitly sets localhost-only.
+    # Never signal another domain or an ambiguous invocation.
+    domains = [a.split(":=", 1)[1] for a in args if a.startswith("domain_id:=")]
+    return all(":=" in a and not a.startswith("-") for a in args) and domains in ([], ["85"])
+
+
+def stop_previous_launches(stop, *, timeout=20.):
+    """SIGINT verified same-user launchers, not arbitrary ROS nodes.
+
+    pidfds pin the process identity across inspection and signaling, so a
+    reused PID cannot cause an unrelated process to be signaled.
+    """
+    import select
+    targets = []
+    try:
+        for proc in Path("/proc").iterdir():
+            if not proc.name.isdigit():
+                continue
+            stop()
+            try:
+                if proc.stat().st_uid != os.getuid():
+                    continue
+                fd = os.pidfd_open(int(proc.name))
+            except (OSError, ValueError):
+                continue
+            try:
+                argv = [os.fsdecode(a) for a in (proc/"cmdline").read_bytes().split(b"\0") if a]
+                cwd = os.readlink(proc/"cwd")
+                if not dedicated_launch_command(argv, cwd):
+                    continue
+                try:
+                    signal.pidfd_send_signal(fd, signal.SIGINT)
+                except ProcessLookupError:
+                    continue
+                print(f"[AUBO] Stopping older dedicated MoveIt launch PID {proc.name}.", flush=True)
+                targets.append((fd, proc.name))
+                fd = None
+            except (OSError, ValueError):
+                continue
+            finally:
+                if fd is not None:
+                    os.close(fd)
+        deadline = time.monotonic()+timeout
+        for fd, pid in targets:
+            poller = select.poll()
+            poller.register(fd, select.POLLIN)
+            while not poller.poll(200):
+                stop()
+                if time.monotonic() >= deadline:
+                    raise RuntimeError(f"Older AUBO launch PID {pid} did not stop. "
+                                       "Close its original terminal before retrying.")
+    finally:
+        for fd, _ in targets:
+            os.close(fd)
 
 
 def graph_state(node):
@@ -48,8 +129,7 @@ def ensure_simulation(node, *, stop=lambda: None, timeout=90., discovery_grace=4
         raise RuntimeError("Use the dedicated localhost-only AUBO simulation domain 85")
     if allow_launch is None:
         allow_launch = os.environ.get("AUBO_MANAGED_SIMULATION") != "1"
-    cache = Path.home()/".cache"/"auboi5"/"simulation"
-    cache.mkdir(parents=True, exist_ok=True, mode=0o700)
+    cache = simulation_cache()
     log_path = cache/"moveit.log"
     deadline = time.monotonic()+timeout
     empty_since = None
@@ -61,16 +141,16 @@ def ensure_simulation(node, *, stop=lambda: None, timeout=90., discovery_grace=4
             while True:
                 stop()
                 state = graph_state(node)
-                if state == "ready":
+                if launch is not None and launch.poll() is not None:
+                    raise RuntimeError(f"AUBO MoveIt launch exited ({launch.returncode}). Check {log_path}")
+                if state == "ready" and (not managed or launch is not None):
                     print("[AUBO] Dedicated MoveIt discovered on local domain 85; verifying model and scene next.", flush=True)
                     return launch
                 now = time.monotonic()
-                if launch is not None and launch.poll() is not None:
-                    raise RuntimeError(f"AUBO MoveIt launch exited ({launch.returncode}). Check {log_path}")
                 if now >= deadline:
                     raise RuntimeError(f"AUBO MoveIt discovery timed out (domain 85, graph {state}). "
                                        f"Discovered nodes: {node.get_node_names_and_namespaces()!r}. "
-                                       f"Check {log_path}; stop any incomplete simulation in its own terminal.")
+                                       f"Check {log_path}; an unverified or incomplete simulation must be stopped in its own terminal.")
                 if state == "empty" and allow_launch:
                     if empty_since is None:
                         empty_since = now
@@ -132,6 +212,8 @@ def supervise(parent_pid):
     import rclpy
     import uuid
     from rclpy.signals import SignalHandlerOptions
+    if os.environ.get("ROS_DOMAIN_ID") != "85" or os.environ.get("ROS_LOCALHOST_ONLY") != "1":
+        raise RuntimeError("Use the dedicated localhost-only AUBO simulation domain 85")
     if parent_pid != os.getppid():
         raise RuntimeError("AUBO simulation supervisor must be a direct GUI child")
     stopping = False
@@ -144,26 +226,37 @@ def supervise(parent_pid):
     signal.signal(signal.SIGINT, request_stop)
     signal.signal(signal.SIGTERM, request_stop)
     launch = None
-    try:
-        rclpy.init(args=[], signal_handler_options=SignalHandlerOptions.NO)
-        node = rclpy.create_node("auboi5_discovery_"+uuid.uuid4().hex[:8])
+    # Held for the entire GUI lifetime, not just DDS discovery. A second GUI
+    # must not stop the first GUI's app-owned simulation.
+    with (simulation_cache()/"supervisor-85.lock").open("a") as lock:
         try:
-            launch = ensure_simulation(node, stop=stop, allow_launch=True, managed=True)
-        finally:
-            node.destroy_node()
-            rclpy.shutdown()
-        print("AUBO_SUPERVISOR_READY "+("OWNED" if launch is not None else "EXTERNAL"), flush=True)
-        while True:
+            fcntl.flock(lock, fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RuntimeError("Another AUBO GUI owns domain 85. Close it before starting a new session.")
+        try:
+            stop_previous_launches(stop)
             stop()
-            if launch is not None and launch.poll() is not None:
-                raise RuntimeError(f"Owned AUBO launch exited ({launch.returncode}); use START / CHECK")
-            time.sleep(.2)
-    except InterruptedError:
-        pass
-    finally:
-        if launch is not None:
-            stop_owned_launch(launch)
-            print("[AUBO] Owned MoveIt stopped.", flush=True)
+            rclpy.init(args=[], signal_handler_options=SignalHandlerOptions.NO)
+            node = rclpy.create_node("auboi5_discovery_"+uuid.uuid4().hex[:8])
+            try:
+                launch = ensure_simulation(node, stop=stop, allow_launch=True, managed=True)
+            finally:
+                node.destroy_node()
+                rclpy.shutdown()
+            if launch is None:
+                raise RuntimeError("AUBO supervisor did not acquire its own MoveIt launch.")
+            print("AUBO_SUPERVISOR_READY OWNED", flush=True)
+            while True:
+                stop()
+                if launch.poll() is not None:
+                    raise RuntimeError(f"Owned AUBO launch exited ({launch.returncode}); use START / CHECK")
+                time.sleep(.2)
+        except InterruptedError:
+            pass
+        finally:
+            if launch is not None:
+                stop_owned_launch(launch)
+                print("[AUBO] Owned MoveIt stopped.", flush=True)
 
 
 def probe(*, stop=lambda: None):
