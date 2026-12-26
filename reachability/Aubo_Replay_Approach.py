@@ -14,7 +14,8 @@ import numpy as np
 WORKSPACE=Path(__file__).resolve().parents[1]
 sys.path[:0]=[str(WORKSPACE/"aubo-painting-robot"),str(WORKSPACE/"src/auboi5_painting_moveit")]
 from core.aubo_replay import STATIONS,load_track,clock,preview_clock
-from core.aubo_replay_approach import approach_path,smooth_approach,collision_samples
+from core.aubo_replay_approach import (approach_path,smooth_approach,collision_samples,
+    MOVEGROUP_TRIALS,restore_movegroup_path)
 from core.aubo_rviz import base_matrix
 from core.aubo_preview import joint_bounds,load_model
 from core.aubo_cell_collision import CellGuard,synchronized_samples,track_digest
@@ -175,59 +176,78 @@ def run(root):
                         raise ApproachUnavailable(f"{s}: {label} pose is invalid at the stationary conveyor position: {reason}")
                 if np.max(np.abs(start-goal))<=1e-10:
                     plans[s]={"times":[0.],"joints":[goal.tolist()]};held[s]=goal;return
-                query=GetMotionPlan.Request();mpr=query.motion_plan_request
-                mpr.group_name=model["group"]
-                mpr.start_state=scene.request(start).robot_state
-                mpr.start_state.joint_state.velocity=[];mpr.start_state.joint_state.effort=[]
-                mpr.num_planning_attempts=3;mpr.allowed_planning_time=5.
-                mpr.max_velocity_scaling_factor=.99;mpr.max_acceleration_scaling_factor=.99
-                goal_constraints=Constraints()
-                for name,value in zip(model["joints"],goal):
-                    c=JointConstraint();c.joint_name=name;c.position=float(value)
-                    c.tolerance_above=c.tolerance_below=1e-5;c.weight=1.
-                    goal_constraints.joint_constraints.append(c)
-                mpr.goal_constraints=[goal_constraints]
-                answer=scene.call(motion,query).motion_plan_response
-                scene.verify()
-                if answer.error_code.val!=1:raise ApproachPathUnavailable(f"{s}: MoveGroup approach failed ({answer.error_code.val})")
-                jt=answer.trajectory.joint_trajectory
-                if len(jt.joint_names)!=6 or set(jt.joint_names)!=set(model["joints"]) or not jt.points:
-                    raise RuntimeError(f"{s}: invalid MoveGroup approach trajectory")
-                indices=[list(jt.joint_names).index(j) for j in model["joints"]]
-                if any(len(p.positions)!=6 for p in jt.points):raise RuntimeError("MoveGroup joint count mismatch")
-                nodes=np.asarray([[p.positions[i] for i in indices] for p in jt.points],float)
                 limits=[model["limits"][j] for j in model["joints"]]
                 bounds=np.asarray(joint_bounds(model))
-                candidates=[]
-                # Native MoveGroup derivatives preserve its continuous motion;
-                # chord-length spline is another candidate, not a bypass.
-                if all(len(p.velocities)==6 for p in jt.points):
-                    times=[p.time_from_start.sec+p.time_from_start.nanosec*1e-9 for p in jt.points]
-                    velocities=[[p.velocities[i] for i in indices] for p in jt.points]
-                    try:candidates.append(("native timing",smooth_approach(nodes,start,goal,limits,bounds,times=times,velocities=velocities)))
-                    except ValueError as exc:print(f"[RVIZ APPROACH] {s}: native timing rejected: {exc}",flush=True)
-                try:candidates.append(("continuous spline",smooth_approach(nodes,start,goal,limits,bounds)))
-                except ValueError as exc:print(f"[RVIZ APPROACH] {s}: smooth timing rejected: {exc}",flush=True)
-                candidates.append(("stop-to-stop fallback",approach_path(nodes,start,goal,limits)))
-                # Shortest dynamically bounded candidate first; every candidate
-                # still requires the original dense MoveIt collision validation.
-                for name,plan in sorted(candidates,key=lambda item:item[1]["times"][-1]):
+                failures=[]
+                for label,reverse,tolerance,explicit,attempts,seconds in MOVEGROUP_TRIALS:
                     stop()
-                    progress(f"{s}: checking initial approach ({name})")
-                    try:samples=collision_samples(plan)
-                    except ValueError:continue
-                    if np.any(samples<bounds[:,0]-1e-9) or np.any(samples>bounds[:,1]+1e-9):continue
-                    if any(guard.conflict(bases,{**held,s:q}) for q in samples):continue
-                    if not all(collision_requests(node,scene,scene.valid_client,scene.request,samples,stop)):
-                        scene.verify()
-                        print(f"[RVIZ APPROACH] {s}: {name} collision rejected",flush=True)
-                        continue
+                    progress(f"{s}: MoveGroup {label}")
+                    query=GetMotionPlan.Request();mpr=query.motion_plan_request
+                    mpr.group_name=model["group"]
+                    if explicit:
+                        mpr.pipeline_id="ompl";mpr.planner_id="RRTConnect"
+                    query_start,query_goal=(goal,start) if reverse else (start,goal)
+                    mpr.start_state=scene.request(query_start).robot_state
+                    mpr.start_state.joint_state.velocity=[];mpr.start_state.joint_state.effort=[]
+                    mpr.num_planning_attempts=attempts;mpr.allowed_planning_time=seconds
+                    mpr.max_velocity_scaling_factor=.99;mpr.max_acceleration_scaling_factor=.99
+                    goal_constraints=Constraints()
+                    for name,value in zip(model["joints"],query_goal):
+                        c=JointConstraint();c.joint_name=name;c.position=float(value)
+                        c.tolerance_above=c.tolerance_below=tolerance;c.weight=1.
+                        goal_constraints.joint_constraints.append(c)
+                    mpr.goal_constraints=[goal_constraints]
+                    answer=scene.call(motion,query).motion_plan_response
                     scene.verify();stop()
-                    plans[s]=plan
-                    held[s]=goal
-                    print(f"[RVIZ APPROACH] {s}: {name}, {plan['times'][-1]:.3f}s, {len(samples)} collision checks passed",flush=True)
-                    return
-                else:raise ApproachPathUnavailable(f"{s}: no dynamically bounded MoveGroup approach passed all collision checks")
+                    if answer.error_code.val!=1:
+                        detail=getattr(answer.error_code,"message","")
+                        reason=f"{label}: MoveGroup code {answer.error_code.val}"
+                        if detail:reason+=f" ({detail})"
+                        failures.append(reason);print(f"[RVIZ APPROACH] {s}: {reason}",flush=True)
+                        continue
+                    jt=answer.trajectory.joint_trajectory
+                    if len(jt.joint_names)!=6 or set(jt.joint_names)!=set(model["joints"]) or not jt.points:
+                        raise RuntimeError(f"{s}: invalid MoveGroup approach trajectory")
+                    indices=[list(jt.joint_names).index(j) for j in model["joints"]]
+                    if any(len(p.positions)!=6 for p in jt.points):raise RuntimeError("MoveGroup joint count mismatch")
+                    raw=np.asarray([[p.positions[i] for i in indices] for p in jt.points],float)
+                    try:
+                        nodes,native=restore_movegroup_path(raw,start,goal,reverse,tolerance)
+                    except ValueError as exc:
+                        failures.append(f"{label}: {exc}");continue
+                    if np.any(nodes<bounds[:,0]-1e-9) or np.any(nodes>bounds[:,1]+1e-9):
+                        failures.append(f"{label}: joint path outside verified limits");continue
+                    candidates=[]
+                    # Reversed or extended paths are retimed from scratch.
+                    # Every candidate, including the exact endpoint join,
+                    # must pass the same dense collision validation as before.
+                    if native and all(len(p.velocities)==6 for p in jt.points):
+                        times=[p.time_from_start.sec+p.time_from_start.nanosec*1e-9 for p in jt.points]
+                        velocities=[[p.velocities[i] for i in indices] for p in jt.points]
+                        try:candidates.append(("native timing",smooth_approach(nodes,start,goal,limits,bounds,times=times,velocities=velocities)))
+                        except ValueError as exc:print(f"[RVIZ APPROACH] {s}: native timing rejected: {exc}",flush=True)
+                    try:candidates.append(("continuous spline",smooth_approach(nodes,start,goal,limits,bounds)))
+                    except ValueError as exc:print(f"[RVIZ APPROACH] {s}: smooth timing rejected: {exc}",flush=True)
+                    candidates.append(("stop-to-stop fallback",approach_path(nodes,start,goal,limits)))
+                    for name,plan in sorted(candidates,key=lambda item:item[1]["times"][-1]):
+                        stop()
+                        progress(f"{s}: checking initial approach ({label}, {name})")
+                        try:samples=collision_samples(plan)
+                        except ValueError:continue
+                        if np.any(samples<bounds[:,0]-1e-9) or np.any(samples>bounds[:,1]+1e-9):continue
+                        if any(guard.conflict(bases,{**held,s:q}) for q in samples):continue
+                        if not all(collision_requests(node,scene,scene.valid_client,scene.request,samples,stop)):
+                            scene.verify()
+                            print(f"[RVIZ APPROACH] {s}: {label}: {name} collision rejected",flush=True)
+                            continue
+                        scene.verify();stop()
+                        plans[s]=plan
+                        held[s]=goal
+                        print(f"[RVIZ APPROACH] {s}: {label}: {name}, {plan['times'][-1]:.3f}s, {len(samples)} collision checks passed",flush=True)
+                        return
+                    failures.append(f"{label}: no dynamically bounded path passed collision checks")
+                raise ApproachPathUnavailable(f"{s}: all {len(MOVEGROUP_TRIALS)} MoveGroup searches rejected: "
+                    +"; ".join(failures)+". See ~/.cache/auboi5/simulation/moveit.log for planner diagnostics.")
             # A serial path can be feasible in only one ordering. Each order
             # starts from the identical actual initial state and receives all
             # original live MoveGroup and dense collision checks.
@@ -241,14 +261,7 @@ def run(root):
                 progress("Trying approach order: "+" → ".join(trial))
                 try:
                     for s in trial:
-                        for attempt in range(2):
-                            try:
-                                plan_one(s,held,plans)
-                                break
-                            except ApproachPathUnavailable as exc:
-                                stop()
-                                if attempt:raise
-                                progress(f"{s}: trying another MoveGroup path after {exc}")
+                        plan_one(s,held,plans)
                     order=trial
                     break
                 except ApproachUnavailable as exc:

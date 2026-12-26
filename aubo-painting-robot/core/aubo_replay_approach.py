@@ -4,6 +4,50 @@ import numpy as np
 from scipy.interpolate import CubicSpline, CubicHermiteSpline
 from core.aubo_replay import STATIONS
 
+# A tight goal region can defeat a sampling planner even when both endpoints
+# are valid. Wider search goals are proposals only, not replay tolerances.
+MOVEGROUP_TRIALS = (
+    ("forward exact", False, 1e-5, False, 3, 5.),
+    ("forward recovery", False, .002, True, 2, 4.),
+    ("reverse exact", True, 1e-5, True, 2, 4.),
+    ("reverse recovery", True, .002, True, 2, 4.),
+    ("forward wider recovery", False, .005, True, 2, 4.),
+    ("reverse wider recovery", True, .005, True, 2, 4.),
+)
+
+
+def restore_movegroup_path(nodes,start,goal,reverse=False,tolerance=1e-5):
+    """Orient a static-scene proposal and restore the exact requested endpoints.
+
+    A relaxed goal is joined to the exact joint goal, never used as the
+    playback endpoint. The caller must retime and collision-check the entire
+    resulting path (including the join) before accepting it.
+    """
+    q=np.asarray(nodes,float);start=np.asarray(start,float);goal=np.asarray(goal,float)
+    if start.shape!=(6,) or goal.shape!=(6,) or not np.isfinite([start,goal]).all():
+        raise ValueError("Invalid approach endpoints")
+    if q.ndim!=2 or q.shape[1:]!=(6,) or len(q)<1 or not np.isfinite(q).all():
+        raise ValueError("Invalid MoveGroup joint path")
+    if not np.isfinite(tolerance) or not 1e-5<=tolerance<=.005:
+        raise ValueError("Invalid MoveGroup recovery tolerance")
+    query_start,query_goal=(goal,start) if reverse else (start,goal)
+    if np.max(np.abs(q[0]-query_start))>1e-5:
+        raise ValueError("MoveGroup recovery start mismatch")
+    gap=float(np.max(np.abs(q[-1]-query_goal)))
+    if gap>tolerance+1e-9:
+        raise ValueError("MoveGroup recovery goal outside search tolerance")
+    if len(q)==1 and np.max(np.abs(query_start-query_goal))>1e-10:
+        raise ValueError("MoveGroup returned no motion to distinct endpoints")
+    q=q.copy();q[0]=query_start
+    if gap>1e-5:
+        q=np.vstack((q,query_goal))
+    else:
+        q[-1]=query_goal
+    # Native timing only applies to the unreversed, unextended path.
+    native_compatible=not reverse and gap<=1e-5
+    return (q[::-1].copy() if reverse else q),native_compatible
+
+
 def _nodes(nodes,start,goal):
     q=np.asarray(nodes,float);start=np.asarray(start,float);goal=np.asarray(goal,float)
     if start.shape!=(6,) or goal.shape!=(6,) or not np.isfinite([start,goal]).all():
