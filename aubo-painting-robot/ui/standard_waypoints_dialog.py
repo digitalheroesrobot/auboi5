@@ -205,7 +205,7 @@ class StandardWaypointDialog(QDialog):
         self.default_method=layout.default_method
         self.default_method.setToolTip("Contour: existing parallel section passes; Circular: rings or cylindrical cross-sections; Internal circular/helical: verified inward cylindrical surfaces with sampled gun insertion checks; Automatic: chooses internal circular for recognized bores, circular for round exterior faces, otherwise contour. Geometry Analysis suggestions appear as editable per-surface overrides; the default applies to surfaces without an override.")
         if allow_special_patterns:
-            self.default_method.setToolTip(self.default_method.toolTip()+" Flange: select the front face; the complete approved outer rim is included. Hole: exact 75 mm insertion, 10 mm entry and 50 mm withdrawal. Dedicated guides are geometry previews only.")
+            self.default_method.setToolTip(self.default_method.toolTip()+" Flange: select the front face; the complete approved outer rim is included. Hole: exact 25 mm insertion, 10 mm entry and 50 mm withdrawal. Dedicated guides are geometry previews only.")
         self.patch_method=layout.patch_method
         self.highlighted_label=layout.highlighted_label
         self.patch_method.setToolTip("Override the spray method for the highlighted surface only.")

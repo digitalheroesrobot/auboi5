@@ -13,7 +13,8 @@ from core.standard_spray_patterns import circular_pattern, circular_pass_levels
 from core.internal_bore import detect_bore
 
 SPECIAL_METHODS = frozenset(("flange", "hole"))
-HOLE_DEPTH_MM = 75.
+HOLE_DEPTH_MM = 25.
+HOLE_PREVIEW_TILT_DEG = 15.
 HOLE_IN_STEP_MM = 10.
 HOLE_OUT_STEP_MM = 50.
 MAX_KNOTS = 30000
@@ -288,7 +289,7 @@ def _coaxial_openings(v,f,ids,cross,norms):
 
 
 def hole_guide(v, f, labels, allowed, patch, cross, norms, profile, spacing, surface, event):
-    """Exact 75 mm depth, axial insertion 10 mm, withdrawal 50 mm.
+    """Exact 25 mm depth, axial insertion 10 mm, withdrawal 50 mm.
 
     Search radius descending at <=1 mm increments under existing 50 mm
     standoff and <=45° internal tilt policy. Never shorten depth or retain
@@ -322,7 +323,7 @@ def hole_guide(v, f, labels, allowed, patch, cross, norms, profile, spacing, sur
     low=max(.01,R-d-.25)
     irregular=bool(bore.get("irregular"))
     if irregular:
-        # The actual 75 mm section, not the entrance radius, bounds the
+        # The actual 25 mm section, not the entrance radius, bounds the
         # orbit. Use full-mesh first hits at every sampled angular ray.
         bounds=[]
         for entry,inward in ends:
@@ -337,7 +338,7 @@ def hole_guide(v, f, labels, allowed, patch, cross, norms, profile, spacing, sur
             if len(gaps)==144:
                 bounds.append((entry,inward,min(gaps)))
         if not bounds:
-            raise ValueError(f"Hole {patch}: no complete selected CAD wall at exactly 75 mm depth.")
+            raise ValueError(f"Hole {patch}: no complete selected CAD wall at exactly 25 mm depth.")
         high=max(b[2] for b in bounds)-max(2.,float(profile.get("gun_collision_clearance_mm",2.)))
         low=.01
         ends=[(a,b) for a,b,_ in bounds]
@@ -429,14 +430,14 @@ def hole_guide(v, f, labels, allowed, patch, cross, norms, profile, spacing, sur
             if ok:
                 route.update(gun_samples=num,radius_candidates_checked=examined)
                 return route
-    raise ValueError(f"Hole {patch}: no complete collision-checked 75 mm insertion, ring and withdrawal at the configured spray distance. No partial route retained.")
+    raise ValueError(f"Hole {patch}: no complete collision-checked 25 mm insertion, ring and withdrawal at the configured spray distance. No partial route retained.")
 
 
 def hole_preview_guide(v,f,labels,allowed,patch,cross,norms,profile,spacing,event):
     """Draw the requested path from entrance geometry alone.
 
     Unlike hole_guide this is expressly NOT a surface-matched, gun-checked
-    or executable route. Do not search for a CAD impact at the 75 mm plane.
+    or executable route. Do not search for a CAD impact at the 25 mm plane.
     """
     _check(event)
     ids=_whole_patch(labels,allowed,patch)
@@ -449,7 +450,7 @@ def hole_preview_guide(v,f,labels,allowed,patch,cross,norms,profile,spacing,even
     # The entrance radius estimates a nominal orbit only. The full circle
     # can be drawn even in a cavity with no wall at the requested depth.
     R=float(bore["radius"]); d=float(profile["standoff_mm"])
-    tilt=math.pi/4
+    tilt=math.radians(HOLE_PREVIEW_TILT_DEG)
     r=R-d*math.cos(tilt)
     if r<=0:r=R*.25
     if not np.isfinite(r) or r<=0:
@@ -476,7 +477,7 @@ def hole_preview_guide(v,f,labels,allowed,patch,cross,norms,profile,spacing,even
     for z in HOLE_DEPTH_MM-_steps(HOLE_DEPTH_MM,HOLE_OUT_STEP_MM):
         if z!=HOLE_DEPTH_MM:g.add(entry+z*inward,inward,False,"withdraw",True)
     return g.result(radius_mm=float(r),axis=inward,center_mm=center,
-        entrance_mm=entry,depth_mm=HOLE_DEPTH_MM,geometry_only=True,
+        entrance_mm=entry,depth_mm=HOLE_DEPTH_MM,tilt_from_orbit_plane_deg=HOLE_PREVIEW_TILT_DEG,geometry_only=True,
         coverage_evaluated=False,gun_checked=False,radius_verified=False,
         entrance_depth_available_mm=float(bore["hi"]-bore["lo"]))
 
@@ -539,7 +540,7 @@ def design_special_guides(v,f,labels,allowed,selected,methods,groups,profile,spa
         raise ValueError(unresolved[min(set(unresolved)-consumed)])
     for patch in sorted(selected-consumed):
         if methods.get(patch)!="hole":continue
-        progress_event(progress,"geometry",f"Hole {patch}: drawing nominal 75 mm axial entry/ring/withdrawal (no surface matching).")
+        progress_event(progress,"geometry",f"Hole {patch}: drawing nominal 25 mm axial entry/ring/withdrawal (no surface matching).")
         routes.append(hole_preview_guide(v,f,labels,allowed,patch,cross,norms,profile,spacing,event))
         consumed.add(patch)
     return routes,consumed,groups,surface

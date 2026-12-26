@@ -62,7 +62,7 @@ class SpecialPatterns(unittest.TestCase):
         self.assertTrue(result["all_samples_covered"])
 
     def test_hole_preview_draws_without_surface_matching_or_fake_coverage(self):
-        v,f,labels=bore_mesh(depth=60.)
+        v,f,labels=bore_mesh(depth=20.)
         with patch("core.fast_paint_coverage.VTKSurface.first_hit",side_effect=AssertionError("wall matching")), \
              patch("core.fast_paint_coverage.VTKSurface.collides",side_effect=AssertionError("collision")):
             result=build_standard_target_preview(v,f,labels,np.ones(len(f),bool),[1],PROFILE,5.,
@@ -82,11 +82,17 @@ class SpecialPatterns(unittest.TestCase):
         phases=np.array(route["phases"])
         xyz=route["nozzle_mm"]; axis=route["axis"]
         depth=(xyz-route["entrance_mm"])@axis
-        np.testing.assert_allclose(depth[phases=="insert"],[0,10,20,30,40,50,60,70,75],atol=1e-8)
-        np.testing.assert_allclose(depth[phases=="ring"],75.,atol=1e-8)
-        np.testing.assert_allclose(depth[phases=="withdraw"],[25,0],atol=1e-8)
+        np.testing.assert_allclose(depth[phases=="insert"],[0,10,20,25],atol=1e-8)
+        np.testing.assert_allclose(depth[phases=="ring"],25.,atol=1e-8)
+        np.testing.assert_allclose(depth[phases=="withdraw"],[0],atol=1e-8)
         self.assertGreater(route["radius_mm"],0.)
         self.assertTrue(np.allclose(np.linalg.norm(route["direction"],axis=1),1.))
+        # Uniform small inward tilt around the exact fitted orbit plane.
+        dirs=route["direction"][phases=="ring"]
+        np.testing.assert_allclose(dirs@axis,np.sin(np.deg2rad(15.)),atol=1e-10)
+        self.assertEqual(route["tilt_from_orbit_plane_deg"],15.)
+        np.testing.assert_allclose(dirs[0],dirs[-1],atol=1e-10)
+        self.assertGreater(np.min(np.sum(dirs[1:]*dirs[:-1],axis=1)),np.cos(np.deg2rad(3.)))
 
     def test_flange_never_reassigns_excluded_rim(self):
         v,f,l=flange_mesh()
@@ -100,8 +106,8 @@ class SpecialPatterns(unittest.TestCase):
         xyz=route["nozzle_mm"];axis=route["axis"];center=route["center_mm"];entrance=route["entrance_mm"]
         phases=np.array(route["phases"])
         depth=(xyz-entrance)@axis
-        np.testing.assert_allclose(depth[phases=="insert"],[0,10,20,30,40,50,60,70,75],atol=1e-8)
-        np.testing.assert_allclose(depth[phases=="withdraw"],[25,0],atol=1e-8)
+        np.testing.assert_allclose(depth[phases=="insert"],[0,10,20,25],atol=1e-8)
+        np.testing.assert_allclose(depth[phases=="withdraw"],[0],atol=1e-8)
         ring=xyz[phases=="ring"]
         np.testing.assert_allclose((ring-center)@axis,0.,atol=1e-8)
         np.testing.assert_allclose(np.linalg.norm(ring-center,axis=1),route["radius_mm"],atol=1e-8)
@@ -112,18 +118,18 @@ class SpecialPatterns(unittest.TestCase):
         self.assertTrue(_interpolate_checks(route,surf,threading.Event())[0])
 
     def test_hole_short_depth_rejected_instead_of_reduced(self):
-        v,f,l=bore_mesh(depth=60.)
+        v,f,l=bore_mesh(depth=20.)
         surf=VTKSurface(v,f,PROFILE,1.,solid_gun=True)
-        with self.assertRaisesRegex(ValueError,"shallower than 75"):
+        with self.assertRaisesRegex(ValueError,"shallower than 25"):
             hole_guide(v,f,l,np.ones(len(f),bool),1,*_mesh_geometry(v,f),PROFILE,5.,surf,threading.Event())
 
     def test_collision_in_spray_off_motion_rejects_whole_route(self):
         v,f,l=bore_mesh()
-        # Real mesh includes block across bore center at 35 mm: entry
+        # Real mesh includes block across bore center at 10 mm: entry
         # cannot reach the exact depth from either end of a 180 mm bore
         # if another block is put near the opposite end.
         blocks=[]
-        for z in (35.,145.):
+        for z in (10.,170.):
             n=len(v)+len(blocks)*4
             blocks.append(np.array([[-8.,-8.,z],[8.,-8.,z],[8.,8.,z],[-8.,8.,z]]))
             f=np.r_[f,[[n,n+1,n+2],[n,n+2,n+3]]]
