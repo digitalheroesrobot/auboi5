@@ -53,6 +53,11 @@ class ReplayTests(unittest.TestCase):
 
     def test_three_stations_aligned_by_world_x(self):
         tracks=[load_track(self.pair(s,.5+i*.03),s,self.model,30) for i,s in enumerate(("robot1","robot2","robot3"))]
+        for track in tracks:
+            self.assertEqual(sum(len(g.target_xyz) for g in track.groups),4)
+            for group in track.groups:
+                self.assertFalse(group.target_xyz.flags.writeable)
+                np.testing.assert_allclose(group.target_xyz,[self.ik.fk(q)[0] for q in group.joints],atol=1e-6)
         origin,duration,speed=clock(tracks)
         self.assertAlmostEqual(origin,.5)
         self.assertAlmostEqual(duration,6.)
@@ -91,3 +96,4 @@ class ReplayTests(unittest.TestCase):
 
 if __name__=="__main__":
     unittest.main()
+

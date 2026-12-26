@@ -7,6 +7,9 @@ from core.world_pose import world_rpy_to_rotation_matrix
 
 DOMAIN = 86
 WORLD_AXES_TOPIC = "/aubo_replay/world_axes"
+TARGET_TOPIC = "/aubo_replay/target_waypoints"
+TRACE_TOPIC = "/aubo_replay/actual_tcp"
+STATION_COLORS = ((.15,.85,1.),(1.,.65,.15),(.75,.48,1.))
 
 
 def station_frame(station, link):
@@ -97,12 +100,75 @@ def world_axes_markers(Marker, Point):
     return markers
 
 
+def target_world_points(track,base):
+    """Transform the validated CSV TCP positions from station base to world."""
+    if track is None:return np.empty((0,3))
+    points=np.concatenate([g.target_xyz for g in track.groups])
+    return points@base[:3,:3].T+base[:3,3]
+
+
+class ActualTrace:
+    """Retain only verified live TCP segments, never join gaps or seeks."""
+    def __init__(self):
+        self.clear()
+
+    def clear(self):
+        self.previous={}
+        self.segments={s:[] for s in STATIONS}
+
+    def break_segment(self):
+        self.previous.clear()
+
+    def record(self,tracks,x,elapsed,actual):
+        changed=False
+        for s in STATIONS:
+            group=tracks[s].group_at(x) if s in tracks else None
+            if group is None:
+                self.previous.pop(s,None)
+                continue
+            point=tuple(map(float,actual[s][:3,3]))
+            previous=self.previous.get(s)
+            if previous is not None:
+                name,t,last=previous
+                if name==group.name and elapsed>t and point!=last:
+                    self.segments[s].extend((last,point))
+                    changed=True
+            self.previous[s]=(group.name,elapsed,point)
+        return changed
+
+
+def trajectory_markers(Marker,Point,tracks,bases,trace,*,targets):
+    """Separate persistent displays: source dots and measured TCP line pairs."""
+    result=[]
+    for i,s in enumerate(STATIONS):
+        m=Marker()
+        m.header.frame_id="world"
+        m.ns="target_waypoints" if targets else "actual_tcp"
+        m.id=i
+        m.type=Marker.SPHERE_LIST if targets else Marker.LINE_LIST
+        m.pose.orientation.w=1.
+        # Targets use station colors; real traces use a higher-contrast green.
+        m.color.r,m.color.g,m.color.b=STATION_COLORS[i] if targets else (.2,1.,.45)
+        m.color.a=1.
+        points=target_world_points(tracks.get(s),bases[s]) if targets else trace.segments[s]
+        m.action=Marker.ADD if len(points) else Marker.DELETE
+        m.scale.x=.012 if targets else .005
+        m.scale.y=m.scale.z=.012
+        m.points=[Point(x=float(p[0]),y=float(p[1]),z=float(p[2])) for p in points]
+        result.append(m)
+    return result
+
+
 def rviz_config():
     displays = [{"Class":"rviz_default_plugins/Grid","Name":"World grid","Enabled":True,
                  "Plane Cell Count":60,"Cell Size":0.1,"Reference Frame":"<Fixed Frame>","Value":True}]
     displays.append({"Class":"rviz_default_plugins/MarkerArray","Name":"World XYZ origin",
                      "Enabled":True,"Topic":{"Value":WORLD_AXES_TOPIC,"Durability Policy":"Transient Local",
                      "Reliability Policy":"Reliable","History Policy":"Keep Last","Depth":1},"Value":True})
+    for name,topic in (("CSV target waypoints",TARGET_TOPIC),("Verified live TCP trajectories",TRACE_TOPIC)):
+        displays.append({"Class":"rviz_default_plugins/MarkerArray","Name":name,
+                         "Enabled":True,"Topic":{"Value":topic,"Durability Policy":"Transient Local",
+                         "Reliability Policy":"Reliable","History Policy":"Keep Last","Depth":1},"Value":True})
     for station in STATIONS:
         displays.append({"Class":"rviz_default_plugins/RobotModel","Name":station.upper()+" AUBO i5",
                          "Enabled":True,"Description Source":"Topic",

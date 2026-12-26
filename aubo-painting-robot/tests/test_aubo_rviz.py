@@ -13,7 +13,7 @@ from auboi5_painting_moveit.model import prepare_model
 from auboi5_painting_moveit.tcp import attach_tcp, DEFAULT_TCP
 from core.aubo_preview import link_transforms
 from core.aubo_replay import PaintGroup, Track
-from core.aubo_rviz import STATIONS, station_urdf, station_frame, base_matrix, root_matrix, replay_pose, rviz_config, DOMAIN, ExactReplayTF, tcp_residual, WORLD_AXES_TOPIC, world_axes_markers
+from core.aubo_rviz import STATIONS, station_urdf, station_frame, base_matrix, root_matrix, replay_pose, rviz_config, DOMAIN, ExactReplayTF, tcp_residual, WORLD_AXES_TOPIC, world_axes_markers, TARGET_TOPIC, TRACE_TOPIC, ActualTrace, target_world_points, trajectory_markers
 
 
 class RvizTests(unittest.TestCase):
@@ -147,6 +147,34 @@ class RvizTests(unittest.TestCase):
         self.assertEqual(len(axes),1)
         self.assertEqual(axes[0]["Topic"]["Durability Policy"],"Transient Local")
         self.assertFalse(any(d["Class"] in ("rviz_default_plugins/TF","rviz_default_plugins/Axes") for d in cfg))
+
+    def test_target_waypoints_and_trace_only_use_world_coordinates(self):
+        a=PaintGroup("a",np.array([0.,1.]),np.array([1.,1.1]),np.zeros((2,6)),
+                     np.array([[.1,.2,.3],[.2,.3,.4]]))
+        b=PaintGroup("b",np.array([3.,4.]),np.array([1.3,1.4]),np.zeros((2,6)),
+                     np.array([[.4,.5,.6],[.5,.6,.7]]))
+        track=Track("robot2",Path("r.csv"),(a,b),.1)
+        base=base_matrix(dict(position=[2.,3.,.8],rpy_deg=[0,0,90]))
+        targets=target_world_points(track,base)
+        np.testing.assert_allclose(targets,np.array([[1.8,3.1,1.1],[1.7,3.2,1.2],[1.5,3.4,1.4],[1.4,3.5,1.5]]))
+        trace=ActualTrace()
+        def record(x,t,point):
+            actual=np.eye(4);actual[:3,3]=point
+            return trace.record({"robot2":track},x,t,{"robot2":actual})
+        self.assertFalse(record(1.01,.1,[9,0,0]))
+        self.assertTrue(record(1.02,.2,[9,1,0]))
+        self.assertFalse(record(1.2,2.,[9,2,0])) # transfer gap
+        self.assertFalse(record(1.31,3.1,[9,3,0]))
+        self.assertTrue(record(1.32,3.2,[9,4,0]))
+        trace.break_segment() # seek or missed exact probe
+        self.assertFalse(record(1.33,3.3,[9,5,0]))
+        self.assertEqual(trace.segments["robot2"],[(9.,0.,0.),(9.,1.,0.),(9.,3.,0.),(9.,4.,0.)])
+        self.assertFalse(trace.segments["robot1"])
+        trace.clear()
+        self.assertFalse(trace.segments["robot2"])
+        displays=rviz_config()["Visualization Manager"]["Displays"]
+        for topic in (TARGET_TOPIC,TRACE_TOPIC):
+            self.assertEqual(sum(d.get("Topic",{}).get("Value")==topic for d in displays),1)
 
     def test_rviz_displays_exactly_three_description_topics(self):
         self.assertNotEqual(DOMAIN,85)

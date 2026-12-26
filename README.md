@@ -327,9 +327,12 @@ supported. The actual RViz process PID and native parent are verified.
 If embedding fails, the owned replay is stopped instead of substituting
 a fake viewer or silently opening an external window.
 
-1. Wait for the live TF verification and embedded RViz startup message. The worker
-   checks each robot's actual TCP transform against its model and confirms
-   RViz subscribes to all three robot descriptions before enabling controls.
+1. The loading bar reports model checks, isolated ROS discovery, native renderer startup,
+   TF verification and all three RViz model subscriptions. CSV selection can be queued
+   during startup; only a verified live session imports and plays the files. Startup
+   and runtime errors retain the actual failure message, with a full log at
+   `~/.cache/auboi5/simulation/replay.log`. The native renderer and TF discovery
+   start in parallel; an earlier replay must leave the isolated graph before starting.
 2. Select **Load CSV** for ROBOT1, ROBOT2 or ROBOT3. Keep its original
    `<filename>.csv.joints.json` alongside it. One, two or three stations
    may be loaded. The diagnostic analysis CSV is not the replay CSV.
@@ -344,6 +347,11 @@ a fake viewer or silently opening an external window.
    genuine disagreement stops playback with position/orientation residuals.
    Absolute conveyor World X aligns
    different CSV start times; the CAD product moves on this shared clock.
+   Colored target dots show every validated CSV TCP sample in station-to-world
+   coordinates. Green actual TCP lines come only from verified, exact live TF
+   samples during playback. Lines do not bridge gaps, seeks or missing samples.
+   Reset, new CSV selection and Clear remove the previous trace; nominal poses
+   and waiting/transfer holds are not recorded as painting motion.
 5. The RViz labels distinguish painting, waiting, and unvalidated transfer
    gaps. During gaps the robot holds a known endpoint with spray off and
    jumps directly to the next painting group; no fictitious transfer is

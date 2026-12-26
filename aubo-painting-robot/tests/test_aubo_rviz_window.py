@@ -159,6 +159,46 @@ class QtReplayTests(unittest.TestCase):
             tabs.deleteLater()
             self.app.processEvents()
 
+    def test_progress_and_fatal_diagnostic_are_not_replaced_by_state_json(self):
+        from ui.aubo_replay_dialog import AuboReplayPanel
+        from unittest.mock import patch
+        from PySide6.QtWidgets import QFileDialog
+        from PySide6.QtCore import QProcess
+        panel=AuboReplayPanel(lambda:None)
+        class Process:
+            def __init__(self):self.messages=[]
+            def state(self):return QProcess.ProcessState.Running
+            def write(self,msg):self.messages.append(msg)
+            def readAllStandardOutput(self):return b""
+            def deleteLater(self):pass
+        try:
+            panel.process=Process()
+            panel.startup_progress(45,"TF 0/3")
+            panel.startup_progress(35,"Still verifying")
+            self.assertEqual(panel.progress.value(),45)
+            panel.update_controls()
+            self.assertTrue(panel.file_buttons[0].isEnabled())
+            self.assertFalse(panel.play.isEnabled())
+            with patch.object(QFileDialog,"getOpenFileName",return_value=("/tmp/robot1.csv","")):
+                panel.load("robot1")
+            self.assertIn("robot1",panel.pending_tracks)
+            self.assertEqual(panel.process.messages,[])
+            panel.worker_ready=panel.embedded=True
+            panel.maybe_ready()
+            self.assertEqual(panel.progress.value(),100)
+            self.assertIn(b'"action": "load"',panel.process.messages[0])
+            self.assertFalse(panel.pending_tracks)
+            panel.set_failure("Missing exact TF for robot2")
+            panel.tail='AUBO_REPLAY {"kind":"state"}'
+            panel.finished(1,None)
+            self.assertIn("Missing exact TF for robot2",panel.status.toolTip())
+            self.assertNotIn("kind",panel.status.toolTip())
+            self.assertFalse(panel.file_buttons[0].isEnabled())
+        finally:
+            panel.process=None
+            panel.close_session()
+            panel.deleteLater()
+
     def test_native_window_embeds_and_survives_tab_switch(self):
         # This exercises real X11 reparenting using a tiny foreign Qt test
         # window, not RViz/ROS rendering; actual ROS validation is separate.

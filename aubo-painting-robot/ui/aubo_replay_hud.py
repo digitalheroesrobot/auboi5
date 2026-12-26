@@ -96,6 +96,12 @@ def replay_style():
     QWidget#AuboReplayPanel QPushButton#ReplayClose:disabled {{
         color: #50616D; background: #0A131B; border-color: #182833;
     }}
+    QProgressBar#ReplayStartupProgress {{
+        background: {c['panel']}; border: 1px solid {c['border']};
+        color: {c['text']}; text-align: center; border-radius: 3px;
+        min-height: 18px; max-height: 22px; font-size: 10pt;
+    }}
+    QProgressBar#ReplayStartupProgress::chunk {{ background: #168496; border-radius: 2px; }}
     QSlider#ReplayTimeline {{
         background: transparent; border: 0; min-height: 20px;
     }}

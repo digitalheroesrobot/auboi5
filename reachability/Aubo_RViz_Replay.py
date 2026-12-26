@@ -27,7 +27,7 @@ from scipy.spatial.transform import Rotation
 import yaml
 from core.aubo_preview import load_model, link_transforms
 from core.aubo_replay import STATIONS, load_track, clock
-from core.aubo_rviz import DOMAIN, station_frame, station_urdf, base_matrix, root_matrix, replay_pose, rviz_config, ExactReplayTF, tcp_residual, WORLD_AXES_TOPIC, world_axes_markers
+from core.aubo_rviz import DOMAIN, station_frame, station_urdf, base_matrix, root_matrix, replay_pose, rviz_config, ExactReplayTF, tcp_residual, WORLD_AXES_TOPIC, world_axes_markers, TARGET_TOPIC, TRACE_TOPIC, ActualTrace, trajectory_markers
 
 
 def event(kind, **data):
@@ -88,14 +88,14 @@ def run(directory):
         raise RuntimeError(f"Replay requires localhost-only ROS domain {DOMAIN}.")
     import rclpy
     from rclpy.qos import QoSProfile, DurabilityPolicy
-    from rclpy.time import Time
     from ament_index_python.packages import get_package_prefix
     from sensor_msgs.msg import JointState
     from geometry_msgs.msg import TransformStamped, Point
     from visualization_msgs.msg import Marker, MarkerArray
-    from tf2_ros import StaticTransformBroadcaster, Buffer, TransformListener
+    from tf2_ros import StaticTransformBroadcaster
     from tf2_msgs.msg import TFMessage
 
+    event("progress",percent=8,message="Checking installed AUBO model and replay settings")
     directory = Path(directory)
     settings = json.loads((directory/"settings.json").read_text())
     model,_ = load_model(WORKSPACE)
@@ -128,18 +128,41 @@ def run(directory):
         node = None
         children = []
         try:
+            event("progress",percent=15,message="Checking isolated ROS domain 86")
             node = rclpy.create_node("aubo_replay")
-            # Never publish on a pre-existing unrelated ROS graph.
-            deadline = time.monotonic()+2.5
-            while time.monotonic()<deadline and not stopping.is_set():
+            # Never publish on a pre-existing unrelated ROS graph. A just-
+            # closed replay may remain in DDS discovery briefly; wait only for
+            # its known node names to disappear, never kill or reuse them.
+            begun=time.monotonic()
+            empty_since=None
+            old_names={("robot_state_publisher",f"/{station}") for station in STATIONS}
+            old_names.update({("aubo_rviz_renderpanel","/"),("rviz2","/")})
+            last_report=0.
+            while not stopping.is_set():
                 rclpy.spin_once(node,timeout_sec=.1)
-                peers=[(n,ns) for n,ns in node.get_node_names_and_namespaces()
+                now=time.monotonic()
+                nodes=[tuple(n) for n in node.get_node_names_and_namespaces()]
+                peers=[(n,ns) for n,ns in nodes
                        if (n,ns)!=("aubo_replay","/") and not
                        (ns=="/" and re.fullmatch(r"_ros2cli_daemon(?:_86(?:_[0-9a-fA-F]{32})?)?",n))]
+                if nodes.count(("aubo_replay","/"))>1:peers.append(("aubo_replay","/"))
+                if any(peer not in old_names for peer in peers):
+                    raise RuntimeError(f"Domain 86 is occupied by unrelated ROS nodes: {peers}")
                 if peers:
-                    raise RuntimeError(f"Domain 86 is occupied: {peers}")
+                    empty_since=None
+                    if now-last_report>1.:
+                        event("progress",percent=15,message="Waiting for earlier replay nodes to leave DDS discovery")
+                        last_report=now
+                    if now-begun>8.:
+                        raise RuntimeError(f"Domain 86 is still occupied: {peers}. Close the previous replay.")
+                else:
+                    if empty_since is None:empty_since=now
+                    if now-empty_since>=2.5:break
+                    if now-begun>12.:
+                        raise RuntimeError("Domain 86 did not become stably empty. Check replay.log.")
             if stopping.is_set():
                 return
+            event("progress",percent=25,message="Preparing native RViz renderer")
             def launch(package,executable,args,*,binary=None):
                 if binary is None:binary = Path(get_package_prefix(package))/"lib"/package/executable
                 # Ensure child nodes also exit if their owning worker is killed.
@@ -150,6 +173,7 @@ def run(directory):
                              "os.execv(sys.argv[2],sys.argv[2:])")
                 proc = subprocess.Popen([sys.executable,"-c",bootstrap,str(os.getpid()),str(binary),*args],
                                         stdin=subprocess.DEVNULL)
+                proc.replay_role=package or "RViz RenderPanel"
                 children.append(proc)
                 return proc
             embed=settings.get("embed_rviz") is True
@@ -158,6 +182,7 @@ def run(directory):
                 requirements()
                 host_binary=renderer_binary(stopping)
                 if host_binary is None or stopping.is_set():return
+            event("progress",percent=35,message="Launching all three robot state publishers")
             pubs = {}
             for s in STATIONS:
                 params = directory/f"{s}.yaml"
@@ -179,11 +204,8 @@ def run(directory):
                 tf.transform.rotation.x,tf.transform.rotation.y,tf.transform.rotation.z,tf.transform.rotation.w = map(float,Rotation.from_matrix(mat[:3,:3]).as_quat())
                 transforms.append(tf)
             static.sendTransform(transforms)
-            buffer=Buffer()
-            listener=TransformListener(buffer,node)
-            # Verify the actual same-timestamp ROS TF messages, not a
-            # second listener's buffer which may still interpolate a sample
-            # even after the first listener has observed its timestamp.
+            # A single TF collector avoids duplicate subscription backlog.
+            # Every probe arms its exact timestamp before sending joint states.
             exact_tf=ExactReplayTF(model)
             def receive_tf(msg, static=False):
                 for tf in msg.transforms:
@@ -206,16 +228,29 @@ def run(directory):
                 product = np.asarray(product,float)
                 if product.shape!=(4,4) or not np.isfinite(product).all():
                     raise ValueError("Invalid CAD product transform.")
+            target_pub=node.create_publisher(MarkerArray,TARGET_TOPIC,
+                QoSProfile(depth=1,durability=DurabilityPolicy.TRANSIENT_LOCAL))
+            trace_pub=node.create_publisher(MarkerArray,TRACE_TOPIC,
+                QoSProfile(depth=1,durability=DurabilityPolicy.TRANSIENT_LOCAL))
+            trace=ActualTrace()
             tracks = {}
+            def publish_paths(targets=False):
+                publisher=target_pub if targets else trace_pub
+                publisher.publish(MarkerArray(markers=trajectory_markers(Marker,Point,tracks,bases,trace,targets=targets)))
+            publish_paths(True);publish_paths()
             origin=duration=speed=elapsed=0.
             started=None
             def check_children():
                 for proc in children:
                     if proc.poll() is not None:
-                        raise RuntimeError(f"ROS/RViz process exited ({proc.returncode}).")
+                        raise RuntimeError(f"{proc.replay_role} process exited ({proc.returncode}). Check replay.log.")
             def publish():
                 x=origin+elapsed*speed
                 stamp=node.get_clock().now().to_msg()
+                stamp_key=(stamp.sec,stamp.nanosec)
+                # Arm before publishing, then do not supersede this sample until
+                # all three exact TF trees have arrived or the probe times out.
+                exact_tf.reset(stamp_key)
                 markers=[]
                 states={}
                 sample_joints={}
@@ -265,73 +300,93 @@ def run(directory):
                     markers.append(marker)
                 marker_pub.publish(MarkerArray(markers=markers))
                 return states,x,stamp,sample_joints
-            # Verify actual TF from every RSP (not merely expected local FK).
-            deadline=time.monotonic()+15.
-            verified=False
-            expected={s:bases[s]@link_transforms(model,nominal)[model["tip"]] for s in STATIONS}
-            while time.monotonic()<deadline and not stopping.is_set():
-                check_children()
-                publish()
-                rclpy.spin_once(node,timeout_sec=.05)
-                valid=True
-                for s in STATIONS:
-                    frame=station_frame(s,model["tip"])
-                    try:
-                        tf=buffer.lookup_transform("world",frame,Time()).transform
-                        p=np.array([tf.translation.x,tf.translation.y,tf.translation.z])
-                        q=[tf.rotation.x,tf.rotation.y,tf.rotation.z,tf.rotation.w]
-                        angle=(Rotation.from_matrix(expected[s][:3,:3]).inv()*Rotation.from_quat(q)).magnitude()
-                        valid &= np.linalg.norm(p-expected[s][:3,3])<1e-6 and angle<1e-6
-                    except Exception:
-                        valid=False
-                if valid:
-                    verified=True
-                    break
-            if stopping.is_set():return
-            if not verified:raise RuntimeError("Three-robot ROS TF verification timed out.")
+            def spin_callbacks():
+                # One bounded executor pump services all TF packets. No second
+                # Buffer/TransformListener consuming the same DDS traffic.
+                until=time.monotonic()+.012
+                while time.monotonic()<until and not stopping.is_set():
+                    rclpy.spin_once(node,timeout_sec=.003)
+
+            def result_for(wanted,probe_elapsed,probe_x,stamp_key):
+                received={s:exact_tf.tcp(s) for s in STATIONS}
+                if any(mat is None for mat in received.values()):return None,received
+                for s,actual in received.items():
+                    distance,angle=tcp_residual(wanted[s],actual)
+                    if distance>1e-6 or angle>1e-6:
+                        raise RuntimeError(
+                            f"{s}: exact ROS TCP differs from replay sample at "
+                            f"t={probe_elapsed:.3f}s, X={probe_x:.6f}m, stamp={stamp_key}: "
+                            f"position error={distance*1000:.6f}mm, "
+                            f"orientation error={np.degrees(angle):.6f}deg; "
+                            f"expected XYZ={wanted[s][:3,3].tolist()}, actual XYZ={actual[:3,3].tolist()}")
+                return received,received
+
+            # Launch renderer immediately, in parallel with exact nominal TF
+            # discovery. Readiness still requires both independent gates.
             config=directory/"three_robots.rviz"
             config.write_text(yaml.safe_dump(rviz_config(),sort_keys=False))
+            event("progress",percent=45,message="Starting RViz and verifying three live TF trees")
             if embed:
                 xid_file=directory/"rviz-window-id"
                 attached_file=directory/"rviz-attached"
                 rviz=launch(None,None,[str(config),str(xid_file),str(attached_file)],binary=host_binary)
                 event("rviz_process",pid=rviz.pid)
             else:
-                # Standalone mode is only for explicit non-GUI worker use.
                 rviz=launch("rviz2","rviz2",["-d",str(config),"-f","world"])
-            # RViz must actually subscribe to all three descriptions, not merely
-            # have an alive process. The isolated graph has no other consumers.
-            deadline=time.monotonic()+75.
+            begun=time.monotonic()
+            deadline=begun+75.
             window_id=None
             last_window_probe=0.
+            last_report=0.
+            startup_probe=None
+            tf_verified=False
+            received={s:None for s in STATIONS}
+            expected={s:bases[s]@link_transforms(model,nominal)[model["tip"]] for s in STATIONS}
             while time.monotonic()<deadline and not stopping.is_set():
                 check_children()
-                publish()
-                rclpy.spin_once(node,timeout_sec=.05)
-                if embed and window_id is None and time.monotonic()-last_window_probe>.25:
-                    last_window_probe=time.monotonic()
-                    try: candidate=int(xid_file.read_text().strip())
+                now=time.monotonic()
+                if startup_probe is None or now-startup_probe[1]>.6:
+                    _,_,stamp,_=publish()
+                    startup_probe=((stamp.sec,stamp.nanosec),now)
+                spin_callbacks()
+                if not tf_verified:
+                    result,received=result_for(expected,0.,0.,startup_probe[0])
+                    tf_verified=result is not None
+                    if not tf_verified and now-begun>15.:
+                        missing=[s for s,mat in received.items() if mat is None]
+                        raise RuntimeError(f"Three-robot exact TF startup timed out; missing {missing}. Check replay.log.")
+                if embed and window_id is None and now-last_window_probe>.15:
+                    last_window_probe=now
+                    try:candidate=int(xid_file.read_text().strip())
                     except (OSError,ValueError):candidate=0
                     if owned_window_id(candidate,rviz.pid):
                         window_id=candidate
                         event("rviz_window",pid=rviz.pid,xid=window_id)
-                if (not embed or (window_id is not None and attached_file.is_file())) and all(node.count_subscribers(f"/{s}/robot_description")>0 for s in STATIONS):
-                    break
+                attached=not embed or (window_id is not None and attached_file.is_file())
+                subscribed=sum(node.count_subscribers(f"/{s}/robot_description")>0 for s in STATIONS)
+                if now-last_report>.5:
+                    last_report=now
+                    count=3 if tf_verified else sum(m is not None for m in received.values())
+                    percent=45+count*8+(12 if attached else 0)+subscribed*4
+                    event("progress",percent=min(95,percent),message=f"TF {count}/3 · RViz {'embedded' if attached else 'attaching'} · models {subscribed}/3")
+                if tf_verified and attached and subscribed==3:break
             else:
                 if stopping.is_set():return
-                if embed and window_id is None:
-                    raise RuntimeError("Owned RViz RenderPanel window ID could not be verified. Use an X11 desktop (Qt xcb).")
-                raise RuntimeError("RViz did not subscribe to all three robot descriptions.")
+                if embed and not attached:
+                    raise RuntimeError("Owned RViz RenderPanel window could not be attached. Check X11 and replay.log.")
+                raise RuntimeError(f"RViz model discovery timed out ({subscribed}/3 descriptions). Check replay.log.")
+            exact_tf.reset()
             event("ready",domain=DOMAIN,stations=list(STATIONS))
             last_state=0.
-            last_probe=0.
+            next_sample=0.
             pending=None
-            verified_frames=0
+            verified_frames=1
             missing_probes=0
+            last_trace_publish=0.
+            trace_dirty=False
+            states={s:dict(state="No CSV loaded — nominal",path="",spray=False) for s in STATIONS}
+            x=0.
             while rclpy.ok() and not stopping.is_set():
-                if rviz.poll() is not None:
-                    event("closed")
-                    break
                 check_children()
                 while True:
                     try:cmd=commands.get_nowait()
@@ -341,9 +396,6 @@ def run(directory):
                         if action=="close":
                             stopping.set();break
                         if action in ("load","clear","clear_all"):
-                            pending=None;exact_tf.reset()
-                            last_probe=time.monotonic()
-                            started=None
                             candidate=dict(tracks)
                             if action=="clear_all":
                                 candidate.clear()
@@ -354,68 +406,63 @@ def run(directory):
                                     candidate[station]=load_track(cmd["path"],station,model,settings["workspace_conveyor_speed_mm_s"])
                                 else:candidate.pop(station,None)
                             origin,duration,speed=clock(candidate.values())
-                            tracks=candidate;elapsed=0.
+                            tracks=candidate;elapsed=0.;started=None
+                            pending=None;exact_tf.reset();next_sample=0.
+                            trace.clear();publish_paths(True);publish_paths();trace_dirty=False
                         elif action=="play" and duration>0:
                             if elapsed>=duration:
-                                elapsed=0.;pending=None;exact_tf.reset();last_probe=time.monotonic()
+                                elapsed=0.;trace.clear();publish_paths();trace_dirty=False
+                            pending=None;exact_tf.reset();next_sample=0.
                             started=time.monotonic()-elapsed
                         elif action=="pause":
                             started=None
                         elif action=="reset":
-                            pending=None;exact_tf.reset();last_probe=time.monotonic()
+                            pending=None;exact_tf.reset();next_sample=0.
                             started=None;elapsed=0.
+                            trace.clear();publish_paths();trace_dirty=False
                         elif action=="seek":
-                            pending=None;exact_tf.reset();last_probe=time.monotonic()
                             fraction=float(cmd["fraction"])
                             if not np.isfinite(fraction):raise ValueError("Invalid seek.")
+                            pending=None;exact_tf.reset();next_sample=0.
+                            trace.break_segment()
                             elapsed=duration*min(1.,max(0.,fraction))
                             if started is not None:started=time.monotonic()-elapsed
                     except Exception as exc:
                         event("error",message=str(exc))
-                if started is not None:
-                    elapsed=min(duration,time.monotonic()-started)
-                    if elapsed>=duration:started=None
-                states,x,stamp,sample_joints=publish()
+                if stopping.is_set():break
                 now=time.monotonic()
-                if pending is None and now-last_probe>=.5:
-                    wanted={s:bases[s]@link_transforms(model,q)[model["tip"]]
-                            for s,q in sample_joints.items()}
-                    stamp_key=(stamp.sec,stamp.nanosec)
-                    exact_tf.reset(stamp_key)
-                    pending=(stamp_key,wanted,now,elapsed,x)
-                    last_probe=now
+                if pending is None and now>=next_sample:
+                    recording=started is not None
+                    if recording:
+                        elapsed=min(duration,now-started)
+                        if elapsed>=duration:started=None
+                    states,x,stamp,sample_joints=publish()
+                    wanted={s:bases[s]@link_transforms(model,q)[model["tip"]] for s,q in sample_joints.items()}
+                    pending=((stamp.sec,stamp.nanosec),wanted,now,elapsed,x,recording)
+                    next_sample=now+(.04 if recording else .5)
+                spin_callbacks()
+                now=time.monotonic()
                 if pending is not None:
-                    stamp_key,wanted,begin,probe_elapsed,probe_x=pending
-                    received={s:exact_tf.tcp(s) for s in STATIONS}
-                    if all(mat is not None for mat in received.values()):
-                        for s,actual in received.items():
-                            distance,angle=tcp_residual(wanted[s],actual)
-                            if distance>1e-6 or angle>1e-6:
-                                raise RuntimeError(
-                                    f"{s}: exact ROS TCP differs from replay sample at "
-                                    f"t={probe_elapsed:.3f}s, X={probe_x:.6f}m, stamp={stamp_key}: "
-                                    f"position error={distance*1000:.6f}mm, "
-                                    f"orientation error={np.degrees(angle):.6f}deg; "
-                                    f"expected XYZ={wanted[s][:3,3].tolist()}, "
-                                    f"actual XYZ={actual[:3,3].tolist()}")
-                        verified_frames+=1
-                        missing_probes=0
-                        pending=None
-                        exact_tf.reset()
+                    stamp_key,wanted,begin,probe_elapsed,probe_x,recording=pending
+                    result,received=result_for(wanted,probe_elapsed,probe_x,stamp_key)
+                    if result is not None:
+                        if recording:trace_dirty|=trace.record(tracks,probe_x,probe_elapsed,result)
+                        verified_frames+=1;missing_probes=0
+                        pending=None;exact_tf.reset()
                     elif now-begin>2.:
-                        pending=None
-                        exact_tf.reset()
-                        missing_probes+=1
+                        pending=None;exact_tf.reset();next_sample=now
+                        trace.break_segment();missing_probes+=1
                         if missing_probes>=3:
                             missing=[s for s,mat in received.items() if mat is None]
-                            raise RuntimeError(f"Live three-robot TF replay stalled: incomplete exact TF for {missing}.")
-                if time.monotonic()-last_state>=.1:
+                            raise RuntimeError(f"Live three-robot TF replay stalled: incomplete exact TF for {missing}. Check replay.log.")
+                if trace_dirty and (now-last_trace_publish>=.2 or started is None):
+                    publish_paths();trace_dirty=False;last_trace_publish=now
+                if now-last_state>=.1:
                     event("state",elapsed=elapsed,duration=duration,x=x,playing=started is not None,stations=states,verified_frames=verified_frames)
-                    last_state=time.monotonic()
-                # Drain pending TF callbacks from all three state publishers.
-                for _ in range(8):
-                    rclpy.spin_once(node,timeout_sec=0.)
-                time.sleep(.025)
+                    last_state=now
+        except Exception as exc:
+            event("fatal",message=str(exc))
+            raise
         finally:
             for proc in reversed(children):
                 if proc.poll() is None:proc.terminate()

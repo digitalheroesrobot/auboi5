@@ -21,6 +21,7 @@ class PaintGroup:
     time: np.ndarray
     world_x: np.ndarray
     joints: np.ndarray
+    target_xyz: np.ndarray | None = None
 
 
 @dataclass(frozen=True)
@@ -38,12 +39,15 @@ class Track:
     def end(self):
         return float(self.groups[-1].world_x[-1])
 
+    def group_at(self,x):
+        return next((g for g in self.groups if g.world_x[0]-1e-12 <= x <= g.world_x[-1]+1e-12),None)
+
     def sample(self, x):
         """Return a display pose and state. Never animate an unknown transfer."""
-        for group in self.groups:
-            if group.world_x[0]-1e-12 <= x <= group.world_x[-1]+1e-12:
-                q = np.array([np.interp(x, group.world_x, col) for col in group.joints.T])
-                return q, "PAINT / " + group.name, x < group.world_x[-1]-1e-12
+        group=self.group_at(x)
+        if group is not None:
+            q = np.array([np.interp(x, group.world_x, col) for col in group.joints.T])
+            return q, "PAINT / " + group.name, x < group.world_x[-1]-1e-12
         if x < self.start:
             return None, "Waiting / no approach", False
         if x > self.end:
@@ -172,9 +176,10 @@ def load_track(path, station, model, conveyor_mm_s):
             bad = np.flatnonzero((np.linalg.norm(p-pose[:,:3],axis=1)>1e-6) | (angle>1e-6))
             if len(bad):
                 raise ValueError(f"Group {name}, sample {start+bad[0]+1}: CSV TCP disagrees with joint FK.")
-        for a in (ts, xs, q):
+        target=poses[:,:3].copy()
+        for a in (ts, xs, q,target):
             a.setflags(write=False)
-        result.append(PaintGroup(name, ts, xs, q))
+        result.append(PaintGroup(name, ts, xs, q,target))
         prev_t, prev_x = ts[-1], xs[-1]
     return Track(station, path, tuple(result), speed)
 
