@@ -66,6 +66,23 @@ class CellTests(unittest.TestCase):
         self.assertGreaterEqual(proposal["robot1_wall_clearance_m"],.025)
         self.assertEqual(proposal["combined_witnesses"],24)
 
+    def test_installation_expands_when_initial_grid_cannot_clear_wall(self):
+        from core.aubo_installation import propose_installation
+        settings={"workspace_x_min_m":0.,"workspace_x_max_m":5.1,
+                  "robots":{s:{"position":p,"rpy_deg":[0.,0.,0.]} for s,p in zip(STATIONS,([1.,.65,.8],[.4,-.5,.8],[1.7,-.45,.8]))}}
+        model={"initial":dict.fromkeys("abcdef",0.),"joints":list("abcdef"),"urdf":"","base":"base","tip":"tip"}
+        v=np.array([[-.05,-.05,0.],[.05,-.05,0.],[0.,.05,0.]])
+        # Restrict synthetic mounts to a height outside the first-pass
+        # +/- 0.15m grid, but inside the expanded grid.
+        guard=SimpleNamespace(wall=SimpleNamespace(conflict=lambda b,q:"wall" if b[2,3]<1.01 else None),
+                              boxes=lambda b,q:[Box("base",b,np.ones(3)*.1)])
+        ik=SimpleNamespace(lower=np.full(6,-3.),upper=np.full(6,3.))
+        with patch("core.aubo_installation.CellGuard",return_value=guard),patch("Axial_IK.AxialIK",return_value=ik),patch("Aubo_Axial_Analytic.dimensions",return_value=[1.]*7),patch("Aubo_Axial_Analytic.axial_branches",return_value=[np.zeros(6)]):
+            proposal=propose_installation(model,None,settings,(v,[[0,1,2]],matrix(1,0,.5)))
+        self.assertTrue(proposal["expanded"])
+        self.assertTrue(all(p["position"][2]>1.01 for p in proposal["robots"].values()))
+        self.assertTrue(all(n>0 for n in proposal["individual_witnesses"].values()))
+
     def test_signature_all_stations(self):
         bases={s:matrix(i) for i,s in enumerate(STATIONS)}
         digest=signature("robot1",bases["robot1"],bases)

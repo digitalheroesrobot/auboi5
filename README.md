@@ -337,10 +337,15 @@ the old analysis and closes the replay session.
 The original Robot 1 base center is only 95 mm from the side-wall plane.
 **OPTIMIZE CELL INSTALLATION** proposes new upright XYZ/yaw poses for all
 three stations without changing the product or conveyor. It uses the installed
-collision geometry, CAD surface witnesses and axial IK, searches bounded
-neighborhoods around the original mounts (X ±0.50 m, Y ±0.20 m, Z ±0.15 m,
-inward yaw ±30°), checks parked inter-arm envelopes, and prioritizes Robot 1
-nominal wall clearance. Review the proposal before applying; the search is not
+collision geometry, CAD surface witnesses and axial IK. The first grid searches
+X ±0.50 m, Y ±0.20 m, Z ±0.15 m and inward yaw ±30°; if unresolved,
+the second grid expands to ±0.75 m, ±0.35 m, ±0.30 m and ±60°.
+A spatial triangle index and triangle/box narrow phase avoid treating empty
+CAD bounding-box space as solid; closed-mesh interiors are also rejected.
+The search checks parked inter-arm envelopes and prioritizes Robot 1
+nominal wall clearance. Every chosen station must have at least one
+individually reachable CAD witness. If unresolved, the error reports per-robot
+parked, IK, wall and CAD rejection counts. Review the proposal before applying; the search is not
 a global optimum or a complete painting-plan certificate. Confirm actual
 mounting constraints and regenerate ATX–AT5. All station signatures now include
 the entire three-robot installation: moving any base invalidates prior results.

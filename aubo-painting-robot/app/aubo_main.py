@@ -136,8 +136,8 @@ class AuboWindow(MainWindow):
             lines=[]
             for s,pose in proposal["robots"].items():
                 xyz=", ".join(f"{v:.3f}" for v in pose["position"])
-                lines.append(f"{s.upper()}: XYZ ({xyz}) m, yaw {pose['rpy_deg'][2]:.0f}°")
-            message="\n".join(lines)+f"\n\nSampled axial IK witnesses: {proposal['combined_witnesses']}/{proposal['witnesses']}\nRobot 1 parked envelope wall clearance: {1000*proposal['robot1_wall_clearance_m']:.1f} mm\n\nProposal only; confirm physically mountable. Product world pose remains unchanged. All prior ATX–AT5 exports must be regenerated."
+                lines.append(f"{s.upper()}: XYZ ({xyz}) m, yaw {pose['rpy_deg'][2]:.0f}° · {proposal['individual_witnesses'][s]}/{proposal['witnesses']} sampled CAD witnesses")
+            message="\n".join(lines)+f"\n\nCombined sampled axial IK witnesses: {proposal['combined_witnesses']}/{proposal['witnesses']}\nExpanded search: {'yes' if proposal['expanded'] else 'no'}\nRobot 1 parked envelope wall clearance: {1000*proposal['robot1_wall_clearance_m']:.1f} mm\n\nProposal only; confirm physically mountable. Product world pose remains unchanged. All prior ATX–AT5 exports must be regenerated."
             if QMessageBox.question(self,"Apply candidate installation?",message,QMessageBox.Yes|QMessageBox.No,QMessageBox.No)!=QMessageBox.Yes:return
             updated=copy.deepcopy(settings);updated["robots"]=proposal["robots"]
             save_world_robot_settings(self.world_robot_settings_path,updated)

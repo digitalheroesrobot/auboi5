@@ -2,7 +2,8 @@
 import itertools
 import numpy as np
 from core.aubo_workplace import STATIONS,SIDE_Y,CEILING_Z,station_matrix
-from core.aubo_cell_collision import Box,CellGuard,overlap
+from core.aubo_cell_collision import CellGuard,overlap
+from core.aubo_installation_geometry import CADMeshGuard
 
 def _axis_frame(axis):
     z=np.asarray(axis,float);z=z/np.linalg.norm(z)
@@ -28,84 +29,132 @@ def propose_installation(model,mesh_path,settings,product,standoff=.15,*,progres
     valid=np.flatnonzero(area>1e-12);cdf=np.cumsum(area[valid])
     ids=valid[np.searchsorted(cdf,(np.arange(24)+.5)/24*cdf[-1])]
     points=triangles[ids].mean(axis=1);normal=cross[ids]/area[ids,None]
+    cad=CADMeshGuard(world,faces)
+    if not np.isfinite(standoff) or standoff<=0:raise ValueError("Invalid sprayer standoff")
+    if cad.closed:
+        # Imported closed meshes sometimes have inverted component winding.
+        # Probe both sides near the face, without changing the required
+        # spray direction on open or ambiguous geometry.
+        eps=max(1e-7,min(1e-4,float(standoff)*.001))
+        for i,(p,n) in enumerate(zip(points,normal)):
+            stop()
+            if cad._inside(p+eps*n) and not cad._inside(p-eps*n):normal[i]=-n
     targets=points+float(standoff)*normal
     frames=np.array([_axis_frame(-n) for n in normal])
-    lo=world.min(axis=0);hi=world.max(axis=0);mat=np.eye(4);mat[:3,3]=(lo+hi)/2
-    product_box=Box("CAD bounding envelope",mat,np.maximum(hi-lo,1e-6))
     guard=CellGuard(model,mesh_path)
     nominal=np.array([model["initial"][j] for j in model["joints"]])
     ik=AxialIK(model["urdf"],model["base"],model["tip"],model["joints"]);geom=dimensions(ik)
     if geom is None:raise ValueError("Installation search needs the verified coaxial AUBO six-axis model")
     xmin=float(settings["workspace_x_min_m"]);xmax=float(settings["workspace_x_max_m"])
-    pools={}
-    for s in STATIONS:
-        progress(f"{s.upper()}: screening installation positions and wall clearances")
-        original=settings["robots"][s];p0=np.asarray(original["position"],float)
-        yaw0=0. if p0[1]>=0 else 180.
-        pool=[]
-        # ±0.50 m X, ±0.20 m Y, ±0.15 m Z, ±30° yaw; do not cross conveyor.
-        for dx,dy,dz,yaw in itertools.product((-.5,-.25,0.,.25,.5),(-.2,-.1,0.,.1,.2),(-.15,0.,.15),(-30.,0.,30.)):
-            stop()
-            p=p0+[dx,dy,dz]
-            if not xmin<=p[0]<=xmax or p[2]<0.15 or p[1]*p0[1]<=0 or abs(p[1])<.25:continue
-            pose=dict(position=p.tolist(),rpy_deg=[0.,0.,yaw0+yaw]);base=station_matrix(pose)
-            if guard.wall.conflict(base,nominal):continue
-            boxes=guard.boxes(base,nominal)
-            if any(overlap(box,product_box) for box in boxes):continue
-            max_y=max(box.bounds()[1][1] for box in boxes)
-            clearance=SIDE_Y-max_y if s=="robot1" else 0.
-            if s=="robot1" and clearance<.025:continue
-            # Distance to swept nozzle witnesses over conveyor travel.
-            relative=targets.copy();relative[:,0]-=transform[0,3]
-            best_x=np.clip(p[0]-relative[:,0],xmin,xmax)
-            relative[:,0]+=best_x
-            distance=np.linalg.norm(relative-p,axis=1)
-            rough=np.count_nonzero(distance<.95)-.15*np.mean(distance)
-            score=rough+min(.25,clearance)*5-.1*np.linalg.norm(p-p0)-.001*abs(yaw)
-            pool.append(dict(pose=pose,base=base,boxes=boxes,clearance=clearance,rough=score))
-        # Keep high-ranked but diverse bases, then use actual axial IK and
-        # full-link wall checks on representative CAD witnesses at three Xs.
-        pool.sort(key=lambda c:c["rough"],reverse=True)
-        short=[];seen=set()
-        for c in pool:
-            key=tuple(np.round(c["pose"]["position"],3))+tuple(c["pose"]["rpy_deg"])
-            if key in seen or sum(np.allclose(c["pose"]["position"],x["pose"]["position"]) for x in short)>=2:continue
-            short.append(c);seen.add(key)
-            if len(short)==12:break
-        if not short:raise ValueError(f"{s}: no parked candidate clears walls and current CAD AABB within the search region")
-        for i,c in enumerate(short):
-            stop();progress(f"{s.upper()}: axial IK candidate {i+1}/{len(short)}")
-            b=c["base"];R=b[:3,:3];p=b[:3,3];passed=set()
-            for j,(point,frame) in enumerate(zip(targets,frames)):
+    # The first pass preserves the original neighborhood. If it cannot find
+    # an individually useful compatible triple, expand both the location
+    # search and conveyor-X sampling. No collision predicate is relaxed.
+    diagnostics={s:dict(parked=0,wall=0,cad=0,margin=0,ik=0,ik_limits=0,ik_wall=0,ik_cad=0,evaluated=0) for s in STATIONS}
+    candidates={s:{} for s in STATIONS}
+    evaluated={s:[] for s in STATIONS}
+    pair_cache={}
+    best=None;compatible_count=0;pair_counts={}
+    for expanded in (False,True):
+        offsets=((-0.5,-0.25,0.,.25,.5),(-.2,-.1,0.,.1,.2),(-.15,0.,.15),(-30.,0.,30.)) if not expanded else ((-.75,-.5,-.25,0.,.25,.5,.75),(-.35,-.2,0.,.2,.35),(-.3,-.15,0.,.15,.3),(-60.,0.,60.))
+        for s in STATIONS:
+            progress(f"{s.upper()}: {'expanded' if expanded else 'initial'} installation grid")
+            original=settings["robots"][s];p0=np.asarray(original["position"],float)
+            side=np.sign(p0[1]-transform[1,3]) or (1. if s=="robot1" else -1.)
+            yaw0=0. if side>0 else 180.
+            d=diagnostics[s]
+            for dx,dy,dz,yaw in itertools.product(*offsets):
                 stop()
-                center=float(np.clip(p[0]-(point[0]-transform[0,3]),xmin,xmax))
-                for x in np.unique(np.clip(center+np.array([0.,-.30,.30]),xmin,xmax)):
-                    target=point.copy();target[0]+=x-transform[0,3]
-                    qlist=axial_branches(ik,R.T@(target-p),R.T@frame,geom,0.)
-                    moved=product_box.matrix.copy();moved[0,3]+=x-transform[0,3]
-                    moved_box=Box("moving CAD bounding envelope",moved,product_box.size)
-                    if any(np.all(q>=ik.lower) and np.all(q<=ik.upper) and not guard.wall.conflict(b,q)
-                           and not any(overlap(box,moved_box) for box in guard.boxes(b,q)) for q in qlist):
-                        passed.add(j);break
-            c["coverage"]=passed;c["score"]=len(passed)+.25*c["rough"]
-        pools[s]=sorted(short,key=lambda c:c["score"],reverse=True)
-    progress("Ranking compatible three-robot installation combinations")
-    compatible={}
-    for a,b in itertools.combinations(STATIONS,2):
-        for i,u in enumerate(pools[a]):
-            for j,v in enumerate(pools[b]):
-                stop();compatible[a,i,b,j]=not any(overlap(x,y) for x in u["boxes"] for y in v["boxes"])
-    best=None
-    for indices in itertools.product(*(range(len(pools[s])) for s in STATIONS)):
-        stop()
-        if not all(compatible[STATIONS[a],indices[a],STATIONS[b],indices[b]] for a,b in itertools.combinations(range(3),2)):continue
-        c=[pools[s][i] for s,i in zip(STATIONS,indices)]
-        union=set.union(*(x["coverage"] for x in c))
-        score=4*len(union)+sum(x["score"] for x in c)+min(.25,c[0]["clearance"])*10
-        if best is None or score>best[0]:best=(score,c,union)
-    if best is None or not best[2]:raise ValueError("No compatible three-robot installation with reachable CAD witnesses in the bounded search")
+                p=p0+[dx,dy,dz]
+                if not xmin<=p[0]<=xmax or p[2]<0.15 or (p[1]-transform[1,3])*side<.15:continue
+                key=tuple(np.round(p,8))+(yaw0+yaw,)
+                if key in candidates[s]:continue
+                candidates[s][key]=None
+                pose=dict(position=p.tolist(),rpy_deg=[0.,0.,yaw0+yaw]);base=station_matrix(pose)
+                if guard.wall.conflict(base,nominal):d["wall"]+=1;continue
+                boxes=guard.boxes(base,nominal)
+                if any(cad.intersects(box) for box in boxes):d["cad"]+=1;continue
+                clearance=SIDE_Y-max(box.bounds()[1][1] for box in boxes) if s=="robot1" else 0.
+                if s=="robot1" and clearance<.025:d["margin"]+=1;continue
+                relative=targets.copy();relative[:,0]-=transform[0,3]
+                relative[:,0]+=np.clip(p[0]-relative[:,0],xmin,xmax)
+                distance=np.linalg.norm(relative-p,axis=1)
+                rough=np.count_nonzero(distance<.95)-.15*np.mean(distance)
+                score=rough+min(.25,clearance)*5-.1*np.linalg.norm(p-p0)-.001*abs(yaw)
+                candidates[s][key]=dict(key=key,pose=pose,base=base,boxes=boxes,clearance=clearance,rough=score)
+                d["parked"]+=1
+            pool=sorted((c for c in candidates[s].values() if c is not None),key=lambda c:c["rough"],reverse=True)
+            remaining=[c for c in pool if "coverage" not in c]
+            # Spread candidates across X/Y/Z/yaw, rather than choosing a
+            # cluster around the single best rough-distance score.
+            selected=[]
+            for c in remaining:
+                xy=tuple(np.round(np.array(c["pose"]["position"][:2])/.22).astype(int))
+                if any(tuple(np.round(np.array(other["pose"]["position"][:2])/.22).astype(int))==xy for other in selected):continue
+                selected.append(c)
+                if len(selected)>=(30 if expanded else 12):break
+            for c in remaining:
+                if len(selected)>=(60 if expanded else 24):break
+                if any(c is x for x in selected):continue
+                selected.append(c)
+            for i,c in enumerate(selected):
+                stop();progress(f"{s.upper()}: {'expanded' if expanded else 'initial'} axial IK {i+1}/{len(selected)}")
+                b=c["base"];R=b[:3,:3];p=b[:3,3];passed=set()
+                for j,(point,frame) in enumerate(zip(targets,frames)):
+                    stop()
+                    # Center the wrist reach, not only the nozzle reach.
+                    wrist=point-(geom[5]+geom[6])*frame[:,2]
+                    center=float(np.clip(p[0]-(wrist[0]-transform[0,3]),xmin,xmax))
+                    offsets_x=[0.,-.18,.18,-.36,.36,-.6,.6] if expanded else [0.,-.30,.30]
+                    xs=list(dict.fromkeys(np.clip(center+np.asarray(offsets_x),xmin,xmax)))
+                    for x in xs:
+                        target=point.copy();target[0]+=x-transform[0,3]
+                        qlist=axial_branches(ik,R.T@(target-p),R.T@frame,geom,0.)
+                        if qlist:d["ik"]+=1
+                        accepted=False
+                        for q in qlist:
+                            if not (np.all(q>=ik.lower) and np.all(q<=ik.upper)):
+                                d["ik_limits"]+=1;continue
+                            if guard.wall.conflict(b,q):d["ik_wall"]+=1;continue
+                            if any(cad.intersects(box,x-transform[0,3]) for box in guard.boxes(b,q)):
+                                d["ik_cad"]+=1;continue
+                            accepted=True;break
+                        if accepted:passed.add(j);break
+                c["coverage"]=passed;c["score"]=len(passed)+.25*c["rough"]
+                evaluated[s].append(c);d["evaluated"]+=1
+        progress("Ranking compatible three-robot installation combinations")
+        # Keep only candidates with actual surface witnesses; never report
+        # an unreachable station as a successful three-robot solution.
+        pools={s:[c for c in evaluated[s] if c["coverage"]] for s in STATIONS}
+        if any(not values for values in pools.values()):continue
+        pair={}
+        for a,b in itertools.combinations(STATIONS,2):
+            matrix=np.zeros((len(pools[a]),len(pools[b])),bool)
+            for i,u in enumerate(pools[a]):
+                for j,v in enumerate(pools[b]):
+                    stop();key=(a,u["key"],b,v["key"])
+                    if key not in pair_cache:pair_cache[key]=not any(overlap(x,y) for x in u["boxes"] for y in v["boxes"])
+                    matrix[i,j]=pair_cache[key]
+            pair[a,b]=matrix
+            pair_counts[f"{a}/{b}"]=f"{np.count_nonzero(matrix)}/{matrix.size}"
+        a,b,c=STATIONS
+        compatible_count=0
+        for i,j in np.argwhere(pair[a,b]):
+            stop()
+            for k in np.flatnonzero(pair[a,c][i]&pair[b,c][j]):
+                compatible_count+=1
+                items=[pools[a][i],pools[b][j],pools[c][k]]
+                union=set.union(*(x["coverage"] for x in items))
+                score=4*len(union)+sum(x["score"] for x in items)+min(.25,items[0]["clearance"])*10
+                if best is None or score>best[0]:best=(score,items,union)
+        if best is not None:break
+    if best is None:
+        details=[]
+        for s,d in diagnostics.items():
+            count=sum(bool(c["coverage"]) for c in evaluated[s])
+            details.append(f"{s.upper()}: {d['parked']} parked candidates; {count}/{d['evaluated']} with reachable CAD witnesses; parked rejects wall={d['wall']}, CAD={d['cad']}, margin={d['margin']}; IK positions with branches={d['ik']}, branch rejects limits={d['ik_limits']}, wall={d['ik_wall']}, CAD={d['ik_cad']}")
+        raise ValueError("No compatible three-robot installation after expanded search. Product and mounts unchanged.\n"+"\n".join(details)+"\nCompatible parked pairs: "+str(pair_counts)+"; compatible triples: "+str(compatible_count)+"\nShare these diagnostics and the actual CAD/model if the search remains unresolved.")
     _,items,union=best
     return dict(robots={s:c["pose"] for s,c in zip(STATIONS,items)},witnesses=len(targets),
                 combined_witnesses=len(union),individual_witnesses={s:len(c["coverage"]) for s,c in zip(STATIONS,items)},
-                robot1_wall_clearance_m=items[0]["clearance"],
-                scope="CAD/axial-IK installation proposal; parked envelope checks only. Regenerate and validate full routes.")
+                robot1_wall_clearance_m=items[0]["clearance"],expanded=expanded,diagnostics=diagnostics,
+                scope="CAD/axial-IK installation proposal; individual sampled witnesses and parked envelope checks only. Regenerate and validate full routes.")
