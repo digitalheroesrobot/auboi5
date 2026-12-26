@@ -304,25 +304,35 @@ not three independently running MoveIt sessions.
 
 ### Three-robot AT4 CSV replay in RViz
 
-Open **3-ROBOT RVIZ SIMULATION** in the painting app. The control dialog
-launches a real ROS 2 Humble RViz session on localhost-only domain **86**,
+Select the central **AUBO i5 – RViz Replay** tab or click
+**3-ROBOT RVIZ SIMULATION**. The original **CAD / 3D Viewer** tab remains
+available. The replay tab embeds the actual native ROS 2 Humble RViz window
+on localhost-only domain **86**,
 separate from the app-owned MoveIt planning domain 85. It starts three
 independently namespaced robot_state_publisher nodes, each with the actual
 verified six-axis vendor URDF and configured sprayer TCP. Their prefixed
 TF link trees share the same `world` frame and Robot Settings station
 poses. The loaded CAD product is published as an RViz mesh marker.
 
-1. Wait for the live TF verification and RViz startup message. The worker
+The desktop must support X11/XWayland (Qt xcb) and have `xprop` and
+`xwininfo` available (Ubuntu package `x11-utils`). The app defaults to xcb
+on Linux when DISPLAY is available; native Wayland embedding is not
+supported. The actual RViz process PID and native parent are verified.
+If embedding fails, the owned replay is stopped instead of substituting
+a fake viewer or silently opening an external window.
+
+1. Wait for the live TF verification and embedded RViz startup message. The worker
    checks each robot's actual TCP transform against its model and confirms
    RViz subscribes to all three robot descriptions before enabling controls.
-2. Select **Load AT4 CSV** for ROBOT1, ROBOT2 or ROBOT3. Keep its original
+2. Select **Load CSV** for ROBOT1, ROBOT2 or ROBOT3. Keep its original
    `<filename>.csv.joints.json` alongside it. One, two or three stations
    may be loaded. The diagnostic analysis CSV is not the replay CSV.
 3. Set the conveyor speed used for AT4 in Robot Settings before opening.
    Import checks time, World X, six joint values, URDF/TCP signature and
    FK against the CSV; station mismatches are rejected.
-4. Press **Play**, pause, seek or reset in the control dialog while watching
-   RViz. The three `/robotN/joint_states` topics drive the actual
+4. Press **Play/Pause**, **Stop** (hold the current time), **Reset**
+   (return to the start), or drag the time slider while watching embedded
+   RViz. Clear individual tracks or **Clear all** without closing the scene. The three `/robotN/joint_states` topics drive the actual
    robot_state_publisher transforms. Live TCP checks compose the actual
    complete same-timestamp ROS TF chain (no TF-buffer interpolation); a
    genuine disagreement stops playback with position/orientation residuals.
@@ -331,7 +341,11 @@ poses. The loaded CAD product is published as an RViz mesh marker.
 5. The RViz labels distinguish painting, waiting, and unvalidated transfer
    gaps. During gaps the robot holds a known endpoint with spray off and
    jumps directly to the next painting group; no fictitious transfer is
-   generated. Close the dialog or RViz to shut down the owned ROS nodes.
+   generated. Switching back to CAD preserves the replay session and
+   loaded files. **Close simulation** shuts down the owned RViz and its
+   three robot state publishers; **Start simulation** reopens it with
+   the current CAD and station settings. Closing the app shuts down both
+   its replay and its separate app-owned MoveIt simulation.
 
 To inspect the live ROS graph from another terminal while replay is open:
 

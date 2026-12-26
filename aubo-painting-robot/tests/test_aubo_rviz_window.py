@@ -1,0 +1,134 @@
+"""Native X11 identity checks and optional live Qt foreign-window regression."""
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+import unittest
+from unittest.mock import Mock
+
+from core.aubo_rviz_window import owned_main_window, is_descendant, window_candidates
+
+
+def properties(pid,name="RViz",kind="_NET_WM_WINDOW_TYPE_NORMAL"):
+    return (f'_NET_WM_PID(CARDINAL) = {pid}\n'
+            f'_NET_WM_NAME(UTF8_STRING) = "{name}"\n'
+            f'WM_NAME(STRING) = "{name}"\n'
+            f'_NET_WM_WINDOW_TYPE(ATOM) = {kind}\n')
+
+
+class NativeWindowTests(unittest.TestCase):
+    def test_owned_window_not_same_title_from_other_process(self):
+        by_id={0x10:properties(12),0x20:properties(99),
+               0x30:properties(99,"RViz","_NET_WM_WINDOW_TYPE_DIALOG"),
+               0x40:properties(99,"RViz","_NET_WM_WINDOW_TYPE_SPLASH"),
+               0x50:properties(99,"Other window")}
+        def read(*args):
+            if args[1]=="-root":return "_NET_CLIENT_LIST(WINDOW): window id # 0x10, 0x20, 0x30, 0x40, 0x50"
+            return by_id[int(args[2],16)]
+        self.assertEqual(owned_main_window(99,read),0x20)
+        self.assertIsNone(owned_main_window(123,read))
+
+    def test_ambiguous_window_fails_closed(self):
+        def read(*args):
+            if args[1]=="-root":return "_NET_CLIENT_LIST(WINDOW): window id # 0x10, 0x20"
+            return properties(99)
+        self.assertIsNone(owned_main_window(99,read))
+
+    def test_tree_fallback_without_window_manager(self):
+        def read(*args):
+            if args[0]=="xprop":return "_NET_CLIENT_LIST: not found."
+            return '  Root window id: 0x1 (the root window)\n     0x20 "RViz": ()\n        0x30 (child)\n'
+        self.assertEqual(window_candidates(read),[0x20,0x30])
+
+    def test_confirm_actual_parent_and_reject_unrelated_or_destroyed_window(self):
+        def read(*args):
+            parent={0x20:0x30,0x30:0x40,0x40:0x1,0x1:0}.get(int(args[2],16))
+            return "" if parent is None else f"  Parent window id: 0x{parent:x} (parent)\n"
+        self.assertTrue(is_descendant(0x20,0x40,read))
+        self.assertFalse(is_descendant(0x20,0x50,read))
+        self.assertFalse(is_descendant(0x99,0x40,read))
+        self.assertFalse(is_descendant(0x20,0x20,read))
+
+    def test_cyclic_parent_fails_closed(self):
+        read=Mock(return_value="  Parent window id: 0x20")
+        self.assertFalse(is_descendant(0x20,0x40,read))
+
+
+class QtReplayTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        try:
+            from PySide6.QtWidgets import QApplication
+        except ImportError:
+            raise unittest.SkipTest("PySide6 unavailable")
+        if not os.environ.get("DISPLAY"):
+            os.environ.setdefault("QT_QPA_PLATFORM","offscreen")
+        cls.app=QApplication.instance() or QApplication([])
+
+    def test_controls_wait_for_worker_and_native_parent(self):
+        from ui.aubo_replay_dialog import AuboReplayPanel
+        panel=AuboReplayPanel(lambda:None)
+        try:
+            self.assertFalse(panel.file_buttons[0].isEnabled())
+            panel.worker_ready=True
+            panel.maybe_ready()
+            self.assertFalse(panel.file_buttons[0].isEnabled())
+            panel.embedded=True
+            panel.maybe_ready()
+            self.assertTrue(panel.file_buttons[0].isEnabled())
+            self.assertFalse(panel.play.isEnabled())
+            panel.duration=10
+            panel.update_controls()
+            self.assertTrue(panel.play.isEnabled())
+            self.assertTrue(panel.stop.isEnabled())
+            self.assertTrue(panel.reset.isEnabled())
+            panel.close_session()
+            self.assertFalse(panel.file_buttons[0].isEnabled())
+            self.assertEqual(panel.duration,0)
+            self.assertTrue(panel.start_button.isEnabled())
+        finally:panel.deleteLater()
+
+    def test_native_window_embeds_and_survives_tab_switch(self):
+        # This exercises real X11 reparenting using a tiny foreign Qt test
+        # window, not RViz/ROS rendering; actual ROS validation is separate.
+        if self.app.platformName().lower()!="xcb":
+            self.skipTest("Requires X11/XWayland Qt xcb display")
+        from PySide6.QtWidgets import QMainWindow,QTabWidget,QWidget
+        from ui.aubo_replay_dialog import AuboReplayPanel
+        host=QMainWindow()
+        tabs=QTabWidget();cad=QWidget()
+        panel=AuboReplayPanel(lambda:None)
+        tabs.addTab(cad,"CAD");tabs.addTab(panel,"RViz")
+        host.setCentralWidget(tabs);host.resize(900,700);host.show();tabs.setCurrentWidget(panel)
+        child=subprocess.Popen([sys.executable,"-c",
+            "from PySide6.QtWidgets import QApplication,QMainWindow; a=QApplication([]); "
+            "w=QMainWindow();w.setWindowTitle('RViz native test fixture');w.show();a.exec()"],
+            stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        try:
+            deadline=time.monotonic()+10
+            xid=None
+            while xid is None and time.monotonic()<deadline:
+                self.app.processEvents();xid=owned_main_window(child.pid);time.sleep(.05)
+            self.assertIsNotNone(xid)
+            panel.rviz_pid=child.pid
+            panel.attach_window(child.pid,xid);panel.worker_ready=True
+            deadline=time.monotonic()+10
+            while not panel.embedded and time.monotonic()<deadline:
+                self.app.processEvents();time.sleep(.05)
+            self.assertTrue(panel.embedded)
+            self.assertTrue(panel.ready)
+            self.assertTrue(is_descendant(xid,int(host.winId())))
+            tabs.setCurrentWidget(cad);self.app.processEvents()
+            tabs.setCurrentWidget(panel);self.app.processEvents()
+            self.assertEqual(panel.rviz_xid,xid)
+            self.assertTrue(is_descendant(xid,int(host.winId())))
+        finally:
+            child.terminate()
+            try:child.wait(timeout=3)
+            except subprocess.TimeoutExpired:child.kill();child.wait()
+            panel.close_session();host.close();self.app.processEvents()
+
+
+if __name__=="__main__":
+    unittest.main()

@@ -11,7 +11,7 @@ WORKSPACE = PROJECT_ROOT.parent
 sys.path.insert(0, str(WORKSPACE/"src/auboi5_painting_moveit"))
 
 from PySide6.QtCore import QProcess, QProcessEnvironment, QSettings, QTimer
-from PySide6.QtWidgets import QApplication, QPushButton, QMessageBox
+from PySide6.QtWidgets import QApplication, QPushButton, QMessageBox, QTabWidget
 from app.main_window import MainWindow, MM_PER_UNIT
 from ui.hud import load_local_fonts, apply_hud_style
 from ui.aubo_robot_dialog import AuboRobotDialog
@@ -74,19 +74,46 @@ class AuboWindow(MainWindow):
         panel.layout().insertWidget(panel.layout().indexOf(self.aubo_tcp_button)+1,self.aubo_replay_button)
         return panel
 
-    def open_csv_simulation(self):
+    def _build_ui(self):
+        super()._build_ui()
+        from ui.aubo_replay_dialog import AuboReplayPanel
+        # Replace only the central viewer slot. All sidebar controls and
+        # signals continue to refer to the original ProductViewer instance.
+        self.workspace_tabs=QTabWidget(self.centralWidget())
+        self.workspace_tabs.setDocumentMode(True)
+        old_item=self.centralWidget().layout().replaceWidget(self.viewer,self.workspace_tabs)
+        if old_item is None:
+            raise RuntimeError("Unable to locate the central CAD viewer layout")
+        del old_item
+        self.workspace_tabs.addTab(self.viewer,"CAD / 3D Viewer")
+        self.replay_panel=AuboReplayPanel(self._replay_snapshot,self.workspace_tabs)
+        self.workspace_tabs.addTab(self.replay_panel,"AUBO i5 – RViz Replay")
+        self.workspace_tabs.currentChanged.connect(self._workspace_tab_changed)
+
+    def _replay_snapshot(self):
         if self._operation_running:
-            QMessageBox.information(self,"CSV simulation","Wait for the current analysis to finish.")
-            return
-        try:
-            from ui.aubo_replay_dialog import AuboReplayDialog
-            product = None
-            if self.current_mesh is not None and self._source_unit_ready():
-                vertices=np.asarray(self.current_mesh.vertices,float)*MM_PER_UNIT[self.coordinate_unit]/1000.
-                product=(vertices,np.asarray(self.current_mesh.faces,int).copy(),self._product_world_transform_m())
-            AuboReplayDialog(WORKSPACE,self.world_robot_settings,self,product).exec()
-        except Exception as exc:
-            QMessageBox.warning(self,"Three-robot CSV simulation",str(exc))
+            raise RuntimeError("Wait for the current analysis to finish, then start simulation.")
+        product=None
+        if self.current_mesh is not None and self._source_unit_ready():
+            vertices=np.asarray(self.current_mesh.vertices,float)*MM_PER_UNIT[self.coordinate_unit]/1000.
+            product=(vertices,np.asarray(self.current_mesh.faces,int).copy(),self._product_world_transform_m())
+        return WORKSPACE,self.world_robot_settings,product
+
+    def _workspace_tab_changed(self,index):
+        if (self.workspace_tabs.widget(index) is self.replay_panel and
+                not self.replay_panel.attempted and not getattr(self,"_closing",False)):
+            # Start only at first selection, not at application construction.
+            QTimer.singleShot(0,self._start_visible_replay)
+
+    def _start_visible_replay(self):
+        if (not getattr(self,"_closing",False) and self.workspace_tabs.currentWidget() is self.replay_panel and
+                not self.replay_panel.attempted):
+            self.replay_panel.start()
+
+    def open_csv_simulation(self):
+        self.workspace_tabs.setCurrentWidget(self.replay_panel)
+        if not self._closing and self.replay_panel.process is None:
+            self.replay_panel.start()
 
     def open_robot_preview(self):
         if self._operation_running:
@@ -354,6 +381,9 @@ class AuboWindow(MainWindow):
 
     def _shutdown_simulation(self):
         self._closing=True
+        replay=getattr(self,"replay_panel",None)
+        if replay is not None:
+            replay.close_session()
         if self._check.state()!=QProcess.ProcessState.NotRunning:
             self._check.terminate()
             if not self._check.waitForFinished(1500):
@@ -381,6 +411,11 @@ class AuboWindow(MainWindow):
 def main():
     os.environ["AUBO_PAINTING_MODE"]="1"
     os.environ["AUBO_MANAGED_SIMULATION"]="1"
+    # Both the Humble RViz Qt5 process and this Qt6 host must use X11.
+    # On a Wayland desktop with XWayland, DISPLAY allows the xcb backend.
+    # An explicitly selected Qt platform is respected and diagnosed in replay.
+    if sys.platform.startswith("linux") and os.environ.get("DISPLAY"):
+        os.environ.setdefault("QT_QPA_PLATFORM","xcb")
     app=QApplication(sys.argv)
     app.setApplicationName("AUBO i5 Painting Control System")
     fonts=load_local_fonts(PROJECT_ROOT)
@@ -393,3 +428,4 @@ def main():
 
 if __name__=="__main__":
     sys.exit(main())
+

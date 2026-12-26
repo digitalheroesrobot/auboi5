@@ -238,17 +238,33 @@ def run(directory):
             config=directory/"three_robots.rviz"
             config.write_text(yaml.safe_dump(rviz_config(),sort_keys=False))
             rviz=launch("rviz2","rviz2",["-d",str(config),"-f","world"])
+            # The Qt6 application embeds the actual Qt5/RViz native window.
+            # Identify it by the exact app-owned RViz process, not by title.
+            embed=settings.get("embed_rviz") is True
+            if embed:
+                from core.aubo_rviz_window import owned_main_window,requirements
+                requirements()
+                event("rviz_process",pid=rviz.pid)
             # RViz must actually subscribe to all three descriptions, not merely
             # have an alive process. The isolated graph has no other consumers.
-            deadline=time.monotonic()+25.
+            deadline=time.monotonic()+35.
+            window_id=None
+            last_window_probe=0.
             while time.monotonic()<deadline and not stopping.is_set():
                 check_children()
                 publish()
                 rclpy.spin_once(node,timeout_sec=.05)
-                if all(node.count_subscribers(f"/{s}/robot_description")>0 for s in STATIONS):
+                if embed and window_id is None and time.monotonic()-last_window_probe>.25:
+                    last_window_probe=time.monotonic()
+                    window_id=owned_main_window(rviz.pid)
+                    if window_id is not None:
+                        event("rviz_window",pid=rviz.pid,xid=window_id)
+                if (not embed or window_id is not None) and all(node.count_subscribers(f"/{s}/robot_description")>0 for s in STATIONS):
                     break
             else:
                 if stopping.is_set():return
+                if embed and window_id is None:
+                    raise RuntimeError("Owned RViz X11 window not found. Use an X11/XWayland desktop (Qt xcb).")
                 raise RuntimeError("RViz did not subscribe to all three robot descriptions.")
             event("ready",domain=DOMAIN,stations=list(STATIONS))
             last_state=0.
@@ -268,16 +284,19 @@ def run(directory):
                         action=cmd["action"]
                         if action=="close":
                             stopping.set();break
-                        if action in ("load","clear"):
+                        if action in ("load","clear","clear_all"):
                             pending=None;exact_tf.reset()
                             last_probe=time.monotonic()
                             started=None
-                            station=cmd["station"]
-                            if station not in STATIONS:raise ValueError("Unknown station.")
                             candidate=dict(tracks)
-                            if action=="load":
-                                candidate[station]=load_track(cmd["path"],station,model,settings["workspace_conveyor_speed_mm_s"])
-                            else:candidate.pop(station,None)
+                            if action=="clear_all":
+                                candidate.clear()
+                            else:
+                                station=cmd["station"]
+                                if station not in STATIONS:raise ValueError("Unknown station.")
+                                if action=="load":
+                                    candidate[station]=load_track(cmd["path"],station,model,settings["workspace_conveyor_speed_mm_s"])
+                                else:candidate.pop(station,None)
                             origin,duration,speed=clock(candidate.values())
                             tracks=candidate;elapsed=0.
                         elif action=="play" and duration>0:
