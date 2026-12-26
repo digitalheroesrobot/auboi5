@@ -27,7 +27,7 @@ from scipy.spatial.transform import Rotation
 import yaml
 from core.aubo_preview import load_model, link_transforms
 from core.aubo_replay import STATIONS, load_track, clock
-from core.aubo_rviz import DOMAIN, station_frame, station_urdf, base_matrix, root_matrix, replay_pose, rviz_config, ExactReplayTF, tcp_residual
+from core.aubo_rviz import DOMAIN, station_frame, station_urdf, base_matrix, root_matrix, replay_pose, rviz_config, ExactReplayTF, tcp_residual, WORLD_AXES_TOPIC, world_axes_markers
 
 
 def event(kind, **data):
@@ -91,7 +91,7 @@ def run(directory):
     from rclpy.time import Time
     from ament_index_python.packages import get_package_prefix
     from sensor_msgs.msg import JointState
-    from geometry_msgs.msg import TransformStamped
+    from geometry_msgs.msg import TransformStamped, Point
     from visualization_msgs.msg import Marker, MarkerArray
     from tf2_ros import StaticTransformBroadcaster, Buffer, TransformListener
     from tf2_msgs.msg import TFMessage
@@ -197,6 +197,10 @@ def run(directory):
                 QoSProfile(depth=100,durability=DurabilityPolicy.TRANSIENT_LOCAL))
             marker_pub = node.create_publisher(MarkerArray,"/aubo_replay/markers",
                 QoSProfile(depth=1,durability=DurabilityPolicy.TRANSIENT_LOCAL))
+            # Publish the fixed world triad once, latched for the later RViz subscriber.
+            axes_pub=node.create_publisher(MarkerArray,WORLD_AXES_TOPIC,
+                QoSProfile(depth=1,durability=DurabilityPolicy.TRANSIENT_LOCAL))
+            axes_pub.publish(MarkerArray(markers=world_axes_markers(Marker,Point)))
             product = settings.get("product_matrix")
             if product is not None:
                 product = np.asarray(product,float)

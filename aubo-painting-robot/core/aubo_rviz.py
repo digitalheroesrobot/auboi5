@@ -6,6 +6,7 @@ from core.aubo_replay import STATIONS
 from core.world_pose import world_rpy_to_rotation_matrix
 
 DOMAIN = 86
+WORLD_AXES_TOPIC = "/aubo_replay/world_axes"
 
 
 def station_frame(station, link):
@@ -59,9 +60,49 @@ def replay_pose(track, x, nominal):
     return track.groups[0].joints[0], state+" — holding first sample", False
 
 
+def world_axes_markers(Marker, Point):
+    """One static, labeled triad at the global origin; no robot-local frames."""
+    markers=[]
+    colors=((1.,.12,.12),(.12,1.,.2),(.2,.5,1.))
+    def marker(id,kind,color):
+        m=Marker()
+        m.header.frame_id="world"
+        m.ns="world_origin_axes"
+        m.id=id
+        m.type=kind
+        m.action=Marker.ADD
+        m.frame_locked=True
+        m.pose.orientation.w=1.
+        m.color.r,m.color.g,m.color.b=color
+        m.color.a=1.
+        return m
+    for i,(axis,color) in enumerate(zip("XYZ",colors)):
+        direction=[0.,0.,0.]
+        direction[i]=.65
+        arrow=marker(i,Marker.ARROW,color)
+        arrow.points=[Point(x=0.,y=0.,z=0.),Point(x=direction[0],y=direction[1],z=direction[2])]
+        arrow.scale.x,arrow.scale.y,arrow.scale.z=.012,.030,.040
+        markers.append(arrow)
+        direction[i]=.72
+        label=marker(i+3,Marker.TEXT_VIEW_FACING,color)
+        label.pose.position.x,label.pose.position.y,label.pose.position.z=direction
+        label.scale.z=.07
+        label.text=axis
+        markers.append(label)
+    origin=marker(6,Marker.TEXT_VIEW_FACING,(.85,.90,.93))
+    origin.pose.position.x,origin.pose.position.y,origin.pose.position.z=-.12,-.12,.035
+    origin.scale.z=.06
+    origin.text="(0, 0, 0)"
+    markers.append(origin)
+    return markers
+
+
 def rviz_config():
     displays = [{"Class":"rviz_default_plugins/Grid","Name":"World grid","Enabled":True,
                  "Plane Cell Count":60,"Cell Size":0.1,"Reference Frame":"<Fixed Frame>","Value":True}]
+    displays.append({"Class":"rviz_default_plugins/MarkerArray","Name":"World XYZ origin",
+                     "Enabled":True,"Topic":{"Value":WORLD_AXES_TOPIC,"Durability Policy":"Transient Local",
+                     "Reliability Policy":"Reliable","History Policy":"Keep Last","Depth":1},"Value":True})
     for station in STATIONS:
         displays.append({"Class":"rviz_default_plugins/RobotModel","Name":station.upper()+" AUBO i5",
                          "Enabled":True,"Description Source":"Topic",

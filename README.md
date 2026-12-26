@@ -312,7 +312,7 @@ separate from the app-owned MoveIt planning domain 85. It starts three
 independently namespaced robot_state_publisher nodes, each with the actual
 verified six-axis vendor URDF and configured sprayer TCP. Their prefixed
 TF link trees share the same `world` frame and Robot Settings station
-poses. The loaded CAD product is published as an RViz mesh marker.
+poses. A single labeled RGB XYZ triad marks the fixed world origin (0, 0, 0); no robot-local coordinate axes are displayed. The loaded CAD product is published as an RViz mesh marker.
 
 The desktop must support X11/XWayland (Qt xcb) and have `xprop`,
 `xwininfo`, and `xdotool` available. On Ubuntu, install the native host build dependencies once:

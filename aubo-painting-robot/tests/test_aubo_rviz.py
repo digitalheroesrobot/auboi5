@@ -2,6 +2,7 @@ import os
 from pathlib import Path
 import sys
 import unittest
+from types import SimpleNamespace
 import xml.etree.ElementTree as ET
 import numpy as np
 from scipy.spatial.transform import Rotation
@@ -12,7 +13,7 @@ from auboi5_painting_moveit.model import prepare_model
 from auboi5_painting_moveit.tcp import attach_tcp, DEFAULT_TCP
 from core.aubo_preview import link_transforms
 from core.aubo_replay import PaintGroup, Track
-from core.aubo_rviz import STATIONS, station_urdf, station_frame, base_matrix, root_matrix, replay_pose, rviz_config, DOMAIN, ExactReplayTF, tcp_residual
+from core.aubo_rviz import STATIONS, station_urdf, station_frame, base_matrix, root_matrix, replay_pose, rviz_config, DOMAIN, ExactReplayTF, tcp_residual, WORLD_AXES_TOPIC, world_axes_markers
 
 
 class RvizTests(unittest.TestCase):
@@ -119,6 +120,34 @@ class RvizTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError,"Conflicting"):
             self.inject(collector,stamp,messages[idx])
 
+    def test_single_world_origin_axes_and_labeled_positive_directions(self):
+        class Marker:
+            ADD=0
+            ARROW=0
+            TEXT_VIEW_FACING=9
+            def __init__(self):
+                self.header=SimpleNamespace()
+                self.pose=SimpleNamespace(position=SimpleNamespace(),orientation=SimpleNamespace(w=0.))
+                self.scale=SimpleNamespace()
+                self.color=SimpleNamespace()
+        markers=world_axes_markers(Marker,SimpleNamespace)
+        self.assertEqual(len(markers),7)
+        self.assertEqual(len({m.id for m in markers}),7)
+        self.assertTrue(all(m.header.frame_id=="world" and m.frame_locked for m in markers))
+        arrows=[m for m in markers if m.type==Marker.ARROW]
+        for i,m in enumerate(arrows):
+            self.assertEqual(vars(m.points[0]),dict(x=0.,y=0.,z=0.))
+            end=[m.points[1].x,m.points[1].y,m.points[1].z]
+            np.testing.assert_allclose(end,np.eye(3)[i]*.65)
+            self.assertEqual(np.argmax([m.color.r,m.color.g,m.color.b]),i)
+        labels=[m.text for m in markers if m.type==Marker.TEXT_VIEW_FACING]
+        self.assertEqual(labels,["X","Y","Z","(0, 0, 0)"])
+        cfg=rviz_config()["Visualization Manager"]["Displays"]
+        axes=[d for d in cfg if d.get("Topic",{}).get("Value")==WORLD_AXES_TOPIC]
+        self.assertEqual(len(axes),1)
+        self.assertEqual(axes[0]["Topic"]["Durability Policy"],"Transient Local")
+        self.assertFalse(any(d["Class"] in ("rviz_default_plugins/TF","rviz_default_plugins/Axes") for d in cfg))
+
     def test_rviz_displays_exactly_three_description_topics(self):
         self.assertNotEqual(DOMAIN,85)
         cfg=rviz_config()["Visualization Manager"]
@@ -131,3 +160,4 @@ class RvizTests(unittest.TestCase):
 
 if __name__=="__main__":
     unittest.main()
+
