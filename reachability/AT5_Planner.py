@@ -113,6 +113,27 @@ def dense_paint_check(plan, group, model, samples, stop):
     rotations=interpolation(samples)
     joints=plan["spline"](samples)
     points,matrices,*_=batch_fk_cpu(model,joints,stop)
+    if "electrostatic_footprint" in group:
+        from Electrostatic_Pose import footprint_ok
+        trace=group["electrostatic_footprint"]
+        witness=np.asarray(trace["witnesses"],float)
+        mesh=group.get("_footprint_mesh")
+        base=group.get("_footprint_base")
+        if (mesh is None or base is None or witness.shape!=(len(t),9) or not np.isfinite(witness).all()
+                or not np.allclose(trace["sample_times_s"],t-t[0],rtol=0,atol=1e-8)):
+            raise PlanRejected("Missing or inconsistent AT5 adaptive footprint geometry")
+        dense=np.column_stack([np.interp(samples,t,witness[:,k]) for k in range(9)])
+        xs=np.interp(samples,t,np.asarray(group["world_x_m"],float))
+        shift=(xs-group["_footprint_current_x"])[:,None]*group["_footprint_axis"]
+        local=(points-base[:3,3]-shift)@base[:3,:3]
+        axes=matrices[:,:,2]@base[:3,:3]
+        for p,a,w in zip(local,axes,dense):
+            stop()
+            if np.linalg.norm(p-w[:3])>.0005 or not footprint_ok(p,a,w[3:6],w[6:9],trace["cone_deg"]):
+                raise PlanRejected("AT5 reconstructed painting leaves certified electrostatic footprint")
+            ray=mesh.first_hit(p,w[3:6]-p,np.linalg.norm(w[3:6]-p)+.0005)
+            if ray is None or np.linalg.norm(ray[0]-w[3:6])>.0005:
+                raise PlanRejected("AT5 electrostatic target is occluded")
     for lo in range(0,len(points),256):
         stop()
         hi=min(lo+256,len(points))
@@ -498,6 +519,8 @@ def export_schedule(phases, model, settings, robot_name):
                    interpolation=INTERPOLATION,spray_state_semantics="FOLLOWING_INTERVAL",
                    conveyor_mm_s=speed*1000.,sampled_collision_validation_only=True,
                    approach_and_final_stop_validated=False,multi_robot_collisions_validated=False)
+        if g is not None and "electrostatic_footprint" in g:
+            entry["electrostatic_footprint"]=g["electrostatic_footprint"]
         if g is None:
             entry.update(before_group_id=phase["before"],after_group_id=phase["after"],
                          live_dynamics_passed=phase["plan"]["transfer_live_limits_passed"],

@@ -78,6 +78,8 @@ def load_at5_groups(paths, conveyor_mm_s, robot_name):
                     raise ValueError("CSV and JSON timing, conveyor speed or joint shape differs")
                 clean.append([float(_number(v,"joint")) for v in q])
             imported.append(dict(group_id=gid,velocity=str(vel),joints=clean,entries=entries,**({"robot_model_sha256":digest,"model_signature":g["model_signature"],"workplace_sha256":g["workplace_sha256"]} if digest else {})))
+            if "electrostatic_footprint" in g:
+                imported[-1]["electrostatic_footprint"]=g["electrostatic_footprint"]
             if g.get("side_coverage_status")=="PARTIAL_TARGETS_PENDING":
                 pending=g.get("side_pending_coverage")
                 if not isinstance(pending,list) or not pending:
@@ -123,6 +125,8 @@ def build_at5_payload(phases, robot_name, source_groups):
             raise ValueError("AT5 model identity differs from source AT4")
         if paint:
             original=source_groups[i//2]
+            if g.get("electrostatic_footprint")!=original.get("electrostatic_footprint"):
+                raise ValueError("AT5 adaptive footprint witnesses changed")
             for key in ("group_id","time_s","world_x_m","joints","poses","velocity"):
                 if g[key]!=original[key]:raise ValueError("AT5 painting samples changed")
         else:

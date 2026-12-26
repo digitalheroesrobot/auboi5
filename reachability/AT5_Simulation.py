@@ -152,6 +152,13 @@ def run(directory):
             # rather than by arbitrary point index, before bounded fitting.
             return np.vstack((q0,path,q1))
         log(f"[AT5] {robot}: offline planning only, fixed conveyor clock; "+(f"configured AUBO acceleration limits {limits[1].tolist()} rad/s² for painting and transfers; no execution" if context is not None else f"transfer acceleration simulation cap {TRANSFER_SIMULATION_ACCELERATION_LIMIT_RAD_S2:g} rad/s²; live dynamics checked separately, AT4 simulation painting envelope, no execution"))
+        if any("electrostatic_footprint" in g for g in request["groups"]):
+            from Electrostatic_Pose import FootprintMesh
+            footprint_mesh=FootprintMesh(session.vertices,session.faces)
+            for g in request["groups"]:
+                if "electrostatic_footprint" in g:
+                    g.update(_footprint_mesh=footprint_mesh,_footprint_base=selected_base,
+                             _footprint_axis=axis,_footprint_current_x=float(settings["current_x"]))
         started=time.monotonic()
         phases=build_schedule(request["groups"],settings,model,limits,collision,
                               stop=stop,reserve=budget.reserve_collision_samples,log=log,propose=propose,paint_limits=paint_limits,transfer_limits=transfer_limits)

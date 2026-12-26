@@ -81,7 +81,7 @@ def run(root):
                 print("[RVIZ CELL] "+message,flush=True)
             for s,item in request["tracks"].items():
                 stop()
-                t=load_track(item["path"],s,offline,settings["workspace_conveyor_speed_mm_s"],bases[s],bases)
+                t=load_track(item["path"],s,offline,settings["workspace_conveyor_speed_mm_s"],bases[s],bases,product=product)
                 if track_digest(t)!=item["digest"]:raise RuntimeError("CSV/joint JSON changed after loading")
                 tracks[s]=t
             expected_clock=clock(tracks.values()) if combined else preview_clock(tracks.values(),float(np.asarray(product)[0,3]))

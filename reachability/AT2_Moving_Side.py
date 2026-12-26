@@ -174,8 +174,12 @@ def preflight(session,request,stop=lambda:None):
         req=GetParameters.Request();req.names=[f"robot_description_planning.joint_limits.{j}.{k}" for j in LEFT_JOINTS for k in LIMIT_KEYS]
         v,a,_,_=resolve_joint_limits(model,session.call(params,req).values,ParameterType,1.,1.)
         section=dict(poses=poses,internal_bore=False)
+        footprint_mesh=None
+        if any("_electrostatic_footprint" in r for r in rows):
+            from Electrostatic_Pose import FootprintMesh
+            footprint_mesh=FootprintMesh(session.vertices,session.faces)
         check=surface_check(section,rows,transform,settings["scale"],settings["nominal_mm"],
-                            request["tilt"],model,stop)
+                            request["tilt"],model,stop,footprint_mesh=footprint_mesh)
         session.place(transform)
         def valid(i,t,q):
             stop()

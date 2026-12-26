@@ -366,7 +366,7 @@ def analyze_interactive_trajectory(
             if gap_connector and (not fixed_x_filter or not record.get("_atx_side_gap_connector")
                     or record.get("_atx_side_source_group") is None or hole):
                 raise ValueError(f"Waypoint {index+1}: invalid side spray-on connector provenance.")
-            max_advance = 0.0 if hole or gap_connector or record.get("surface_point_source")=="INTERNAL_BORE_SURFACE" else _max_standoff_advance_m(
+            max_advance = 0.0 if hole or gap_connector or "_electrostatic_footprint" in record or record.get("surface_point_source")=="INTERNAL_BORE_SURFACE" else _max_standoff_advance_m(
                 record, point, quaternion, scale_to_m, working_distance_mm
             )
             recorded_distance = _recorded_axial_distance_m(record, point, quaternion, scale_to_m)

@@ -396,8 +396,13 @@ def main():
         node=rclpy.create_node("auboi5_atx_"+uuid.uuid4().hex[:8])
         scene=None
         try:
+            electrostatic=None
             with np.load(args.mesh,allow_pickle=False) as mesh:
                 scene=Scene(node,mesh["vertices"]/1000.,mesh["faces"],request["model_sha256"],stop=stop)
+                if request.get("electrostatic_cone_deg") is not None:
+                    from Electrostatic_Pose import FootprintMesh,cone_limit
+                    cone=float(request["electrostatic_cone_deg"]);cone_limit(cone)
+                    electrostatic=(FootprintMesh(mesh["vertices"]/1000.,mesh["faces"]),cone)
             scene.configure_workplace(request["robot_name"],robot,bases=request["cell_bases"])
             scene.waypoint_wall_clear=lambda q: scene.cell_guard.wall.conflict(robot,q) is None
             m=scene.model
@@ -410,7 +415,7 @@ def main():
             result=scan(model,request["poses"],product,robot,request["lo"],request["hi"],request["step"],
                 scene,workers=request["workers"],backend=backend,stop=stop,
                 progress=lambda s:print(s,flush=True),budget_s=request["budget_s"],
-                hole_ik_only=request["hole_ik_only"],joint_names=m["joints"])
+                hole_ik_only=request["hole_ik_only"],joint_names=m["joints"],electrostatic=electrostatic)
         finally:
             try:
                 if scene is not None:scene.restore()

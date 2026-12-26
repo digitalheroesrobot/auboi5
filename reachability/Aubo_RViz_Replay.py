@@ -479,7 +479,7 @@ def run(directory):
                                 station=cmd["station"]
                                 if station not in STATIONS:raise ValueError("Unknown station.")
                                 if action=="load":
-                                    candidate[station]=load_track(cmd["path"],station,model,settings["workspace_conveyor_speed_mm_s"],bases[station],bases)
+                                    candidate[station]=load_track(cmd["path"],station,model,settings["workspace_conveyor_speed_mm_s"],bases[station],bases,product=settings.get("product_matrix"))
                                 else:candidate.pop(station,None)
                             origin,duration,speed=preview_clock(candidate.values(),product_x)
                             tracks=candidate;elapsed=0.;started=None

@@ -222,7 +222,11 @@ def _run(directory,log,progress):
             return valid
         log(f"[AT4] runtime={session.runtime_mode}; conveyor={settings['conveyor']*1000:.3f} mm/s; approved painting max={settings['paint_speed']*1000:.3f} mm/s")
         with progress.stage("Preparing ATX/AT2 source geometry"):
-            prepared=prepare(groups,model,limits,settings,stop,log)
+            footprint_mesh=None
+            if any("_electrostatic_footprint" in r for g in groups for r in g["validated_job"]["source_records"]):
+                from Electrostatic_Pose import FootprintMesh
+                footprint_mesh=FootprintMesh(session.vertices,session.faces)
+            prepared=prepare(groups,model,limits,settings,stop,log,footprint_mesh=footprint_mesh)
         started=time.monotonic()
         phases,selected=schedule_paint_only(prepared,model,limits,settings,collision_at_x,stop,log,progress=progress,collision_budget=budget.reserve_collision_samples,search_budget=budget.reserve_moving_side_search)
         collision_seconds=sum(collision_timing[k] for k in ("place","validity","verify"))
@@ -253,6 +257,8 @@ def _run(directory,log,progress):
                 target_mm_s=1000*item["speed"] if item else 0.,rows=item["rows"] if item else 0,
                 simulation_acceleration_limit_rad_s2=(limits[1].tolist() if context is not None else SIMULATION_ACCELERATION_LIMIT_RAD_S2),
                 validation_scope="PAINT_ONLY_SIMULATION",execution_preflight_required=True))
+        for entry,(_,plan,_) in zip(report,phases):
+            if "electrostatic_footprint" in plan:entry["electrostatic_footprint"]=plan["electrostatic_footprint"]
         if context is not None:
             for entry in report:
                 entry.update(robot_family="aubo_i5_proxy",robot_model_sha256=context["sha256"],

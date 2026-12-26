@@ -101,7 +101,26 @@ def _fk_batch(chain, q):
     return p, r
 
 
-def load_track(path, station, model, conveyor_mm_s, base, bases=None):
+def check_footprint_export(group,ts,xs,poses,base,product):
+    """Audit the captured optical witnesses; do not replan or repeat AT4 collisions."""
+    if "electrostatic_footprint" not in group:return
+    from core import compute_backend  # shared reachability import path
+    from Electrostatic_Pose import footprint_ok,cone_limit
+    trace=group["electrostatic_footprint"];cone_limit(trace["cone_deg"])
+    w=_finite(trace["witnesses"],(len(ts),9),"adaptive footprint witnesses")
+    t=_finite(trace["sample_times_s"],(len(ts),),"adaptive footprint clock")
+    if product is None or not np.allclose(t,ts-ts[0],atol=1e-8,rtol=0):
+        raise ValueError("Adaptive replay requires the original product/conveyor pose and footprint clock")
+    product=np.asarray(product,float);base=np.asarray(base,float)
+    world=poses[:,:3]@base[:3,:3].T+base[:3,3]
+    pos=product[:3,3]+np.outer(xs-product[0,3],[1.,0.,0.])
+    local=(world-pos)@product[:3,:3]
+    axes=Rotation.from_quat(poses[:,3:]).as_matrix()[:,:,2]@base[:3,:3].T@product[:3,:3]
+    if any(np.linalg.norm(p-v[:3])>.0005 or not footprint_ok(p,a,v[3:6],v[6:9],trace["cone_deg"])
+           for p,a,v in zip(local,axes,w)):
+        raise ValueError("Adaptive replay TCP/axis does not match captured footprint")
+
+def load_track(path, station, model, conveyor_mm_s, base, bases=None, *, product=None):
     """Check both files against installed model/TCP and every exported sample."""
     if station not in STATIONS:
         raise ValueError("Unknown robot station")
@@ -114,7 +133,7 @@ def load_track(path, station, model, conveyor_mm_s, base, bases=None):
     with path.open(encoding="utf-8-sig",newline="") as f:
         header=tuple(next(csv.reader(f),[]))
     if header==AT4_WAYPOINT_COLUMNS+("spray_on",):
-        return load_at5_track(path,station,model,speed,base,bases)
+        return load_at5_track(path,station,model,speed,base,bases,product=product)
     companion = Path(str(path)+".joints.json")
     if not companion.is_file():
         raise ValueError(f"Missing {companion.name}. Keep the matching AT4 joint JSON beside the CSV.")
@@ -184,6 +203,7 @@ def load_track(path, station, model, conveyor_mm_s, base, bases=None):
             bad = np.flatnonzero((np.linalg.norm(p-pose[:,:3],axis=1)>1e-6) | (angle>1e-6))
             if len(bad):
                 raise ValueError(f"Group {name}, sample {start+bad[0]+1}: CSV TCP disagrees with joint FK.")
+        check_footprint_export(group,ts,xs,poses,base,product)
         target=poses[:,:3].copy()
         quat=poses[:,3:].copy()
         for a in (ts, xs, q,target,quat):
@@ -212,7 +232,7 @@ class ScheduledTrack(Track):
         i=int(np.clip(np.searchsorted(self.spline.x,t,side="right")-1,0,len(self.spline.x)-2))
         return float(np.abs(self.spline.derivative(1).c[:,i]).max())
 
-def load_at5_track(path,station,model,speed,base,bases):
+def load_at5_track(path,station,model,speed,base,bases, *, product=None):
     """Import the exact exported quintic Q/V/A schedule, including transfers."""
     from core.aubo_workplace import require_signature
     from AT5_Paint_Spline import PaintHermite
@@ -253,6 +273,8 @@ def load_at5_track(path,station,model,speed,base,bases):
         p,r=_fk_batch(chain,q)
         if np.any(np.linalg.norm(p-pose[:,:3],axis=1)>1e-6) or np.any((Rotation.from_matrix(r).inv()*Rotation.from_quat(pose[:,3:])).magnitude()>1e-6):
             raise ValueError("AT5 FK witness mismatch")
+        if paint:check_footprint_export(g,t,x,pose,base,product)
+        elif "electrostatic_footprint" in g:raise ValueError("Spray-off transfer cannot carry painting witnesses")
         if not paint:
             if g.get("before_group_id")!=data[i-1]["group_id"] or g.get("after_group_id")!=data[i+1]["group_id"]:
                 raise ValueError("AT5 transfer boundary mismatch")

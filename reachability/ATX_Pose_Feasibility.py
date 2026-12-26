@@ -292,7 +292,7 @@ def validate_hole_ik_only(poses):
 
 def scan(model, poses, product, robot, lo, hi, step, scene, *,
          workers=4, backend=None, stop=lambda: None, progress=print,
-         budget_s=240., envelope=True, engine="v2", hole_ik_only=False, joint_names=None):
+         budget_s=240., envelope=True, engine="v2", hole_ik_only=False, joint_names=None, electrostatic=None):
     """Rank full grid by conservative reach support; exact IK + scene for samples.
     
     Search best envelope stations first, then every other potentially reachable
@@ -313,6 +313,7 @@ def scan(model, poses, product, robot, lo, hi, step, scene, *,
     if envelope:
         center, radius, axial = hand_reach_bound(model)
         radius+=1e-5+abs(axial)*1e-4
+        if electrostatic is not None:radius+=2*abs(axial) # conservative over all tilt axes
         relative = origin-axial*rotations[:,:,2]-center
         along = relative@axis
         perp = np.sum((relative-along[:,None]*axis)**2,axis=1)
@@ -349,6 +350,18 @@ def scan(model, poses, product, robot, lo, hi, step, scene, *,
             yield i,False
 
     backend = backend or get_backend()
+    adaptive_rotations={}
+    if electrostatic is not None and len(model.lower)==6 and not hole_ik_only:
+        from Electrostatic_Pose import options
+        mesh,cone=electrostatic
+        frame=inv[:3,:3]@product[:3,:3]
+        for i,p in enumerate(poses):
+            stop()
+            if p.get("manual_pose_only") or p.get("hole_route"):continue
+            adaptive_rotations[i]=[frame@r for r in options(mesh,local[i],
+                np.asarray(p["surface_mm"])*.001,int(p["face"]),
+                Rotation.from_quat(p["quat_xyzw"]).as_matrix(),cone)]
+        progress("[ATX] Adaptive electrostatic: bounded CAD-visible footprint orientation recovery")
     workers = max(1,min(int(workers),8,os.cpu_count() or 1))
     progress(f"[ATX {engine.upper()}] {len(poses)} sparse poses; {len(grid)} configured X samples; {workers} CPU IK workers; {backend.name} optional seeds")
     if hole_ik_only:progress("[ATX HOLE] Provisional IK and fixed workplace checks; CAD collision validation required at AT2." if getattr(scene,"workplace_id",None) else "[ATX HOLE] Provisional IK only; no collision service or X scene placement. Full collision validation required at AT2.")
@@ -410,8 +423,19 @@ def scan(model, poses, product, robot, lo, hi, step, scene, *,
                         part=chunk[begin:begin+cpu_chunks]
                         values=_fast_batch(model,tasks[begin:begin+cpu_chunks],scene,pool,workers,stop,
                             hole_ik_only=hole_ik_only,initial_accepted=analytical[begin:begin+cpu_chunks])
-                        for i,value in zip(part,values):
+                        for j,(i,value) in enumerate(zip(part,values)):
                             i=int(i)
+                            if value is None and i in adaptive_rotations and time.monotonic()-start<budget_s:
+                                from Electrostatic_Pose import solve_options
+                                rs_alt=adaptive_rotations[i]
+                                p=positions[begin+j];seed=seeds[begin+j]
+                                candidates=solve_options(model,p,rs_alt,seed,backend,stop)
+                                for q,r,k in sorted(candidates,key=lambda v:(v[2],np.linalg.norm(v[0]-seed))):
+                                    stop()
+                                    if time.monotonic()-start>=budget_s:break
+                                    checked=_checked(model,q,p,rs_alt[k])
+                                    if checked is not None and _wall_clear(scene,q) and scene.valid(q):
+                                        value=dict(checked,electrostatic_footprint_proposal=True);break
                             entry["checked_ids"].append(i)
                             if value is None:
                                 entry["unresolved_ids"].append(i)
@@ -482,6 +506,7 @@ def scan(model, poses, product, robot, lo, hi, step, scene, *,
         best_pass_count=len(best["solutions"]) if best else 0,
         sampled_intervals=[intervals(grid,p) for p in passed],
         backend=backend.name,gpu_batches=backend.gpu_calls,workers=workers,
+        pose_mode="adaptive" if electrostatic is not None else "precision",
         elapsed_s=time.monotonic()-start,joint_names=JOINTS if joint_names is None else list(joint_names),
         note=(("Provisional independent axial IK, joint bounds and fixed workplace checks; CAD collision validation deferred to AT2. " if getattr(scene,"workplace_id",None) else "Provisional independent axial IK and joint bounds only; collision validation deferred to AT2. ")
               if hole_ik_only else "Independent axial pose and collision checks only. ")+

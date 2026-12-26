@@ -237,6 +237,49 @@ def search(records, product_transform, source_unit, reachability_dir, *,
         parallel_attempted=False
         log(f"[AT3] Planning runtime verified: {getattr(scene,'runtime_mode','test')}")
         groups=ordered_groups(records)
+        adaptive=False
+        if aubo and production:
+            from core import compute_backend
+            from Electrostatic_Pose import mode,FootprintMesh,cone_limit
+            adaptive=mode()=="adaptive"
+            if adaptive:
+                cone=float(context["profile"]["spray_cone_angle_deg"]);cone_limit(cone)
+                footprint_mesh=FootprintMesh(vertices,faces)
+                from core.standard_adaptive_standoff import exterior_repair_limit
+                max_standoff=exterior_repair_limit(context["profile"])/1000.
+                log("[POSE] Adaptive electrostatic mode: exact TCP, CAD footprint; precision retained for unverified targets.")
+        def adaptive_rows(rows,target,*,offsets=None):
+            if not adaptive:return None
+            from core.trajectory_reachability import _unit_scale_to_meters
+            from core.aubo_motion import worker_context
+            from Axial_IK import AxialIK
+            from Electrostatic_Pose import propose_stroke
+            from Compute_Backend import get_backend
+            live=scene.ranking_context();identity=worker_context()
+            if identity is None:return None
+            model=AxialIK(live["robot_description"],identity["base"],identity["tip"],identity["joints"])
+            deadline=time.monotonic()+90.
+            def check():
+                if stopped():raise RuntimeError("Electrostatic pose search cancelled")
+                if time.monotonic()>deadline:raise TimeoutError("Electrostatic proposal budget exhausted")
+            try:
+                candidate=propose_stroke(model,rows,target,_unit_scale_to_meters(source_unit),footprint_mesh,
+                    cone,max_standoff,live["joints"],get_backend(),check,offsets=offsets)
+            except (TimeoutError,ValueError,KeyError) as exc:
+                log(f"[POSE] Adaptive proposal unavailable: {exc}");return None
+            if candidate:log("[POSE] Complete fixed-position footprint proposal; running original live preflight.")
+            return candidate
+        def exact_adaptive_result(source,result):
+            from Electrostatic_Pose import MODE_FIELD,validate_witness
+            from core.trajectory_reachability import _unit_scale_to_meters
+            from scipy.spatial.transform import Rotation
+            scale=_unit_scale_to_meters(source_unit)
+            for row,actual in zip(source,result.get("results",[])):
+                p=np.asarray(actual["product_position_source_units"],float)*scale
+                if np.linalg.norm(p-np.asarray(row["nozzle_point_product"])*scale)>1e-5:return False
+                if MODE_FIELD in row and not validate_witness(row,p,Rotation.from_quat(actual["product_quaternion_xyzw"]).as_matrix()[:,2],scale):
+                    return False
+            return len(result.get("results",[]))==len(source)
         if confirmed_only:
             log(f"[AT2] Sequential validation: {len(groups)} groups at their confirmed World X.")
         for key,rows in groups.items():
@@ -350,6 +393,32 @@ def search(records, product_transform, source_unit, reachability_dir, *,
                         scene.verify()
                         reason=str(exc)
                         log(f"[AT2 MOVING SIDE] {reason}")
+                        if adaptive and not stopped():
+                            from AT2_Moving_Side import source_clock
+                            from scipy.spatial.transform import Rotation
+                            pts=np.asarray([r["nozzle_point_product"] for r in rows])*settings["scale"]
+                            local=np.c_[pts, [r["quaternion_product_xyzw"] for r in rows]]
+                            duration=float(rows[0]["_atx_window_s"])
+                            clock=source_clock(local,duration,float(rows[0]["_atx_target_speed_mm_s"])/1000.,
+                                rows=rows,maximum_speed=settings["paint_speed"])
+                            candidate=adaptive_rows(rows,target,offsets=clock[:,None]*settings["conveyor"]*axis)
+                            if candidate is not None:
+                                try:
+                                    plan=scene.moving_side(dict(rows=at4_source_records(candidate),settings=settings,x=start_x,
+                                        transform=target,robot=robot_name,tilt=float(kwargs.get("fixed_x_max_tilt_deg",10.)),
+                                        roll=float(kwargs.get("orientation_limit_deg",180.))),stopped)
+                                    scene.verify()
+                                    if plan.get("status")!=STATUS or plan.get("robot")!=robot_name:raise RuntimeError("Invalid adaptive moving preflight")
+                                    report["selected_x_m"]=start_x
+                                    report["atx_target_speed_mm_s"]=plan["atx_target_speed_mm_s"]
+                                    if retain_jobs:
+                                        corrected=copy.deepcopy(candidate)
+                                        for r in corrected:r.update(_reachability_status="ORIGINAL_REACHABLE",_fixed_x_dynamic_status=STATUS)
+                                        report["validated_job"]=dict(records=corrected,plan=plan,robot_product_transform=target.tolist(),
+                                            source_records=copy.deepcopy(candidate),approved_tilt_deg=float(kwargs.get("fixed_x_max_tilt_deg",10.)))
+                                    reason=None
+                                except RuntimeError as recovery:
+                                    scene.verify();reason=str(recovery);log(f"[POSE] Adaptive moving preflight rejected: {reason}")
                     report["attempts"].append(dict(x_m=start_x,passed=reason is None,
                         pass_count=len(rows) if reason is None else 0,reason=reason,
                         elapsed_s=time.perf_counter()-started,analysis_s=time.perf_counter()-started,
@@ -374,6 +443,22 @@ def search(records, product_transform, source_unit, reachability_dir, *,
                 verified=time.perf_counter()
                 if stopped() or result.get("stopped"): break
                 passed=complete_result(result,len(rows),x,rows,robot_name)
+                original_rows=rows
+                if adaptive and passed and not exact_adaptive_result(rows,result):
+                    passed=False
+                    result["painting_plan_error"]="Adaptive mode requires exact source TCP positions"
+                if adaptive and not passed and not stopped():
+                    candidate=adaptive_rows(rows,target)
+                    if candidate is not None:
+                        attempt=analyse(copy.deepcopy(candidate),product_transform,source_unit,reachability_dir,
+                            robot_product_transform=target,product_world_x_m=x,world_x_robot_direction=axis,
+                            progress_callback=progress_callback,stop_event=stop_event,**group_kwargs,
+                            **({"at3_complete_only":True} if production and not confirmed_only else {}))
+                        scene.verify()
+                        if complete_result(attempt,len(candidate),x,candidate,robot_name) and exact_adaptive_result(candidate,attempt):
+                            rows=candidate;result=attempt;passed=True
+                        else:
+                            log("[POSE] Adaptive proposal failed complete exact-TCP preflight; original rows retained.")
                 job_rows=rows
                 certified_speed=None
                 if passed and atx_bounds is not None:
@@ -437,6 +522,9 @@ def search(records, product_transform, source_unit, reachability_dir, *,
                     except (ValueError,TypeError,KeyError) as exc:
                         passed=False
                         result["painting_plan_error"]=str(exc)
+                if adaptive and passed and not exact_adaptive_result(job_rows,result):
+                    passed=False;result["painting_plan_error"]="Adaptive mode requires exact TCP and footprint after final timing"
+                if not passed:rows=original_rows
                 attempt=dict(x_m=x,passed=passed,pass_count=int(result.get("pass_count",0)),
                              elapsed_s=verified-attempt_started,analysis_s=analysed-placed,
                              scene_s=(placed-attempt_started)+(verified-analysed),

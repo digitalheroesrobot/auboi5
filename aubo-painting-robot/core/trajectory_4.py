@@ -40,7 +40,7 @@ def save_failure_bundle(root, destination=None):
 def at4_source_records(records):
     """Keep side-route provenance and corridor across the subprocess boundary."""
     fields=("nozzle_point_product","quaternion_product_xyzw","surface_point_product",
-        "surface_point_source","_hole_route","_repeat_count","spray_on","face_index",
+        "surface_point_source","_hole_route","_repeat_count","spray_on","face_index","_electrostatic_footprint",
         "_atx_target_speed_mm_s","_atx_end_x_m","_atx_window_s","_atx_painting_time_s",
         "_atx_single_station")
     side_fields=("group_id","stroke_id","_atx_side_source_group","_atx_side_baseline_world_x_m",
@@ -256,6 +256,8 @@ def compensated_export_rows(result):
             group.update(robot_name=robot,joint_names=names,robot_family="aubo_i5_proxy",robot_model_sha256=digest,model_signature=p["model_signature"],workplace_sha256=p["workplace_sha256"])
         elif robot in ("robot2","robot3"):
             group.update(robot_name=robot,joint_names=names)
+        if "electrostatic_footprint" in p and "electrostatic_footprint" not in group:
+            group["electrostatic_footprint"]=p["electrostatic_footprint"]
         if group["time_s"] and t <= group["time_s"][-1]:
             raise ValueError("AT4 sample times must increase within a painting group")
         group["joints"].append(values[7:])
@@ -274,6 +276,13 @@ def compensated_export_rows(result):
                 or not np.allclose([xs[0], xs[-1]],
                 [p["start_x_m"], p["end_x_m"]], atol=2e-9, rtol=0)):
             raise ValueError(f"Group {gid}: missing AT4 painting endpoints")
+    for group in groups.values():
+        if "electrostatic_footprint" in group:
+            trace=group["electrostatic_footprint"]
+            t=np.asarray(group["time_s"],float)
+            if (np.asarray(trace["witnesses"]).shape!=(len(t),9) or
+                not np.allclose(trace["sample_times_s"],t-t[0],rtol=0,atol=1e-8)):
+                raise ValueError("Adaptive footprint export clock changed")
     return rows, list(groups.values())
 
 

@@ -287,6 +287,11 @@ def generate_and_scan(vertices,faces,labels,allowed,selected,profile,spacing,pro
         from core.aubo_atx import run_scan, validate_profile
         validate_profile(profile)
         request["robot_name"]=robot_name
+        from core import compute_backend  # shared reachability import path
+        from Electrostatic_Pose import mode,cone_limit
+        if mode()=="adaptive":
+            cone=float(profile["spray_cone_angle_deg"]);cone_limit(cone)
+            request["electrostatic_cone_deg"]=cone
         result=run_scan(request,vertices,faces,directory,cancel_event,progress_callback)
     else:
         with tempfile.TemporaryDirectory(prefix=robot_name+"_atx_") as tmp:

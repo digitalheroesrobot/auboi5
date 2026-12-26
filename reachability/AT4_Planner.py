@@ -48,7 +48,7 @@ def sample_times(plan, conveyor):
     return samples
 
 
-def surface_check(section, source, transform, scale, nominal_mm, tilt, model, stop):
+def surface_check(section, source, transform, scale, nominal_mm, tilt, model, stop, footprint_mesh=None):
     """Reconstruct the original AT2 source constraints, not corrected targets."""
     poses = np.asarray(section["poses"], float)
     original = []
@@ -102,6 +102,48 @@ def surface_check(section, source, transform, scale, nominal_mm, tilt, model, st
              for i,p in enumerate(original)]
     node=SimpleNamespace(check_stop=stop,args=SimpleNamespace(fixed_x_max_tilt_deg=tilt,orientation_limit_deg=180.))
     check=surface_sample_validator(node,targets,constraints,model,np.asarray(distances))
+    from Electrostatic_Pose import MODE_FIELD,footprint_ok
+    if any(MODE_FIELD in r for r in source):
+        if not all(MODE_FIELD in r for r in source) or footprint_mesh is None:
+            raise PlanRejected("Incomplete adaptive electrostatic CAD footprint provenance")
+        witnesses=[r[MODE_FIELD] for r in source]
+        tcp=np.asarray([w["original_tcp_m"] for w in witnesses],float)
+        targets=np.asarray([w["target_m"] for w in witnesses],float)
+        normals=np.asarray([w["normal"] for w in witnesses],float)
+        cones=np.asarray([w["cone_deg"] for w in witnesses],float)
+        if (tcp.shape!=(len(source),3) or targets.shape!=tcp.shape or normals.shape!=tcp.shape
+            or not np.isfinite(np.c_[tcp,targets,normals,cones]).all()
+            or not np.allclose(tcp,np.asarray([r["nozzle_point_product"] for r in source])*scale,rtol=0,atol=1e-9)
+            or not np.allclose(cones,cones[0],rtol=0,atol=1e-9)):
+            raise PlanRejected("Adaptive footprint source positions or cone changed")
+        for w,p,h,n in zip(witnesses,tcp,targets,normals):
+            stop()
+            face=int(w["face"])
+            if not footprint_mesh.witness(p,h,face) or not np.allclose(n,footprint_mesh.normal[face],atol=1e-8,rtol=0):
+                raise PlanRejected("Original adaptive paint witness is not visible on live CAD")
+        old_check=check
+        def check(i,alpha,joints,p,r):
+            old_check(i,alpha,joints,p,r)
+            stop()
+            local=transform[:3,:3].T@(p-transform[:3,3])
+            expected=(1-alpha)*tcp[i]+alpha*tcp[i+1]
+            hit=(1-alpha)*targets[i]+alpha*targets[i+1]
+            normal=(1-alpha)*normals[i]+alpha*normals[i+1]
+            # Keep the original numerical knot tolerance, and the existing
+            # dense geometric interpolation tolerance between source knots.
+            tol=1e-5 if alpha<1e-10 or alpha>1.-1e-10 else .0005
+            axis=transform[:3,:3].T@r[:,2]
+            if np.linalg.norm(local-expected)>tol or not footprint_ok(local,axis,hit,normal,cones[0]):
+                raise PlanRejected(f"Adaptive electrostatic footprint or exact TCP rejected on edge {i+1}")
+            ray=footprint_mesh.first_hit(local,hit-local,np.linalg.norm(hit-local)+.0005)
+            if ray is None or np.linalg.norm(ray[0]-hit)>.0005:
+                raise PlanRejected(f"Adaptive electrostatic footprint occluded on edge {i+1}")
+        def witness_at(i,alpha):
+            return np.r_[(1-alpha)*tcp[i]+alpha*tcp[i+1],
+                         (1-alpha)*targets[i]+alpha*targets[i+1],
+                         (1-alpha)*normals[i]+alpha*normals[i+1]].tolist()
+        check.footprint_witness=witness_at
+        check.footprint_cone=float(cones[0])
     # Optimization receives the same immutable original surface witnesses
     # used by dense certification; selected TCP alone is not enough.
     check.at4_surface_fit=(np.asarray(hits),np.asarray(distances))
@@ -492,8 +534,11 @@ def paint_candidate(ref, poses, check, model, limits, offset, velocity, stop, ik
             plan["_at4_ordered_source_times"]=source_times
         with progress.stage("Preparing dense painting validation samples"):
             samples=[(float(t),np.r_[spline(t),t]) for t in sample_times(plan,np.linalg.norm(velocity))]
+        footprint={}
         def source_validator(i,alpha,q,p,r):
             check(i,alpha,q[:-1],p,r)
+            if hasattr(check,"footprint_witness"):
+                footprint[float(q[-1])]=check.footprint_witness(i,alpha)
             progress.surface_checked()
         relative=dict(plan,spline=RelativeSpline(spline))
         with progress.stage("Painting geometry / surface / speed validation",len(samples),"FK samples"):
@@ -504,6 +549,12 @@ def paint_candidate(ref, poses, check, model, limits, offset, velocity, stop, ik
         if ref.get("_at4_moving_side") or exterior_adaptive:
             for key in ("side_source_times_s","min_cruise_speed","max_cruise_speed"):
                 plan[key]=relative[key]
+        if hasattr(check,"footprint_witness"):
+            times=[float(t) for t,_ in samples]
+            if any(t not in footprint for t in times):
+                raise PlanRejected("Missing adaptive footprint sample witness")
+            plan["electrostatic_footprint"]=dict(cone_deg=check.footprint_cone,
+                sample_times_s=times,witnesses=[footprint[t] for t in times])
         if candidate_validator is not None:
             candidate_validator(plan)
         return plan
@@ -1049,7 +1100,7 @@ def moving_side_reference(section,source,transform,x,settings,model,timing,stop)
         _at4_ordered_source_times=clock,_at4_moving_side=True)
 
 
-def prepare(groups, model, limits, settings, stop, log=lambda _:None):
+def prepare(groups, model, limits, settings, stop, log=lambda _:None, *, footprint_mesh=None):
     """Build one timed, compensated-pose proposal per complete ATX/AT2 stroke.
 
     No stationary retiming, speed ladder, alternative X or stroke reordering
@@ -1111,7 +1162,7 @@ def prepare(groups, model, limits, settings, stop, log=lambda _:None):
             ref["side_corridor"]=corridor
             poses=np.asarray(section["poses"],float)
             check=surface_check(section,source,transform,settings["scale"],settings["nominal_mm"],
-                                float(job["approved_tilt_deg"]),model,stop)
+                                float(job["approved_tilt_deg"]),model,stop,footprint_mesh=footprint_mesh)
             prepared.append(dict(group=g["group_id"],stroke=1,x=x,start_x=x,
                 ref=ref,speed=timing["speed"],poses=poses,check=check,rows=len(source),
                 end_x=timing["end_x"],side_corridor=corridor))
@@ -1246,7 +1297,7 @@ def prepare(groups, model, limits, settings, stop, log=lambda _:None):
                     raise PlanRejected(f"Group {g['group_id']} stroke {section['section']}: selected side TCP arc "
                                        f"requires {selected_duration:.6f}s, exceeds reserved {duration:.6f}s")
             check=surface_check(section,[source[i-1] for i in ids],transform,
-                settings["scale"],settings["nominal_mm"],float(job["approved_tilt_deg"]),model,stop)
+                settings["scale"],settings["nominal_mm"],float(job["approved_tilt_deg"]),model,stop,footprint_mesh=footprint_mesh)
             try:
                 ref=moving_pose_reference(section["segments"][-1]["positions"],poses,model,
                     duration,timing["speed"],stop,surface_distance_m=bore_surface_distance(section),
