@@ -57,15 +57,29 @@ def standard_controls(geometry,surface_groups):
 
 def generate_sparse_controls(vertices,faces,labels,allowed,selected,profile,spacing,*,
                              surface_groups,methods,tilt_deg,stop,progress_callback,
-                             geometry_callback=lambda _:None,legacy=False,side_vertical=None):
+                             geometry_callback=lambda _:None,legacy=False,side_vertical=None,hole_entry_views=None):
     if legacy:
         return _legacy_sparse_controls(vertices,faces,labels,allowed,selected,profile,spacing,
             surface_groups=surface_groups,methods=methods,tilt_deg=tilt_deg,stop=stop,
             progress_callback=progress_callback)
-    geometry,*_=generate_standard_geometry(vertices,faces,labels,allowed,selected,profile,spacing,
-        cancel=stop,progress_callback=progress_callback,methods=methods,
-        geometry_tilt_deg=tilt_deg,surface_groups=surface_groups,side_vertical=side_vertical)
-    poses=standard_controls(geometry,surface_groups)
+    from core.atx_special_guides import generate as generate_special
+    special_poses,guides,groups,design_methods=generate_special(vertices,faces,labels,allowed,selected,
+        profile,spacing,surface_groups,methods,hole_entry_views,stop,progress_callback)
+    consumed={p for g in guides for p in g["surface_ids"]}
+    regular=[p for p in selected if p not in consumed]
+    geometry={"strokes":[],"rejected":{},"coverage":{"patches":{}}}
+    if regular:
+        geometry,*_=generate_standard_geometry(vertices,faces,labels,allowed,regular,profile,spacing,
+        cancel=stop,progress_callback=progress_callback,methods={p:methods[p] for p in regular},
+        geometry_tilt_deg=tilt_deg,surface_groups={p:groups[p] for p in regular},side_vertical=side_vertical)
+    poses=standard_controls(geometry,groups)
+    for p in special_poses:
+        p["pose_id"]=len(poses)+1
+        poses.append(p)
+    if guides:
+        geometry["special_guides"]=guides
+        geometry["effective_surface_groups"]=groups
+        geometry["effective_surface_methods"]=design_methods
     if not poses:raise ValueError("Standard waypoint generation produced no checked surface controls.")
     geometry_callback(geometry)
     for patch in selected:
@@ -231,7 +245,7 @@ def validate_manual_controls(poses,vertices,faces,labels,allowed,profile,spacing
 
 
 def generate_and_scan(vertices,faces,labels,allowed,selected,profile,spacing,product,robot,motion,
-                      cancel_event, *, directory,surface_groups,methods,tilt_deg,progress_callback,preview_callback=lambda _:None,manual_records=None,manual_factor=1.,side_speed_bounds=None,robot_name="robot1"):
+                      cancel_event, *, directory,surface_groups,methods,tilt_deg,progress_callback,preview_callback=lambda _:None,manual_records=None,manual_factor=1.,side_speed_bounds=None,robot_name="robot1",hole_entry_views=None):
     def stop():
         if cancel_event.is_set(): raise RuntimeError("ATX cancelled")
     if robot_name not in ("robot1","robot2","robot3"): raise ValueError("Unsupported ATX robot")
@@ -250,7 +264,12 @@ def generate_and_scan(vertices,faces,labels,allowed,selected,profile,spacing,pro
     if manual_records is None:
         poses,rejected=generate_sparse_controls(vertices,faces,labels,allowed,selected,profile,spacing,
             surface_groups=surface_groups,methods=methods,tilt_deg=tilt_deg,stop=stop,progress_callback=progress_callback,
-            geometry_callback=standard_geometry.append,side_vertical=np.asarray(product)[:3,:3].T@[0.,0.,1.])
+            geometry_callback=standard_geometry.append,side_vertical=np.asarray(product)[:3,:3].T@[0.,0.,1.],
+            hole_entry_views=hole_entry_views)
+        if standard_geometry and standard_geometry[0].get("special_guides"):
+            surface_groups=standard_geometry[0]["effective_surface_groups"]
+            methods=standard_geometry[0]["effective_surface_methods"]
+            selected=sorted(surface_groups)
     else:
         poses=manual_controls(manual_records,manual_factor,vertices,faces,labels,allowed,profile,spacing,tilt_deg,stop)
         rejected=0
@@ -281,7 +300,7 @@ def generate_and_scan(vertices,faces,labels,allowed,selected,profile,spacing,pro
     if robot_name in ("robot2","robot3"): request["robot_name"]=robot_name
     if not np.isfinite(request["budget_s"]) or request["budget_s"]<=0:
         raise ValueError("ATX budget must be a positive finite number of seconds")
-    progress_callback(f"[ATX] {len(poses)} sparse {'hole insertion-plane' if hole_ik_only else 'CAD'} controls; no trajectory interpolation")
+    progress_callback(f"[ATX] {len(poses)} sparse {'hole insertion-plane' if hole_ik_only else 'CAD/design'} controls; no trajectory interpolation")
     aubo_mode=os.environ.get("AUBO_PAINTING_MODE")=="1"
     if aubo_mode:
         from core.aubo_atx import run_scan, validate_profile
@@ -348,6 +367,10 @@ def generate_and_scan(vertices,faces,labels,allowed,selected,profile,spacing,pro
     if side_config is not None:
         result["_side_schedule"]=side_config
     if standard_geometry:
+        if standard_geometry[0].get("special_guides"):
+            from core.atx_special_guides import views_json
+            result["hole_entry_views"]=views_json(hole_entry_views)
+            result["control_generation"]="Exact integrated Flange/Hole and standard sparse control scan"
         result["_standard_geometry"]=standard_geometry[0]
         result["standard_geometry_coverage"]={str(p):100.*v["covered_mm2"]/v["area_mm2"]
             for p,v in standard_geometry[0]["coverage"]["patches"].items() if v["area_mm2"]>0}

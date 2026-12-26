@@ -2776,7 +2776,7 @@ class MainWindow(QMainWindow):
             edit_row.setHorizontalSpacing(6)
             edit_row.setVerticalSpacing(3)
             if suggested:
-                from core.standard_spray_patterns import METHOD_LABELS
+                from core.standard_spray_patterns import PREVIEW_METHOD_LABELS
                 group_label=QLabel("Group")
                 group_label.setToolTip("Painting Group ID")
                 row_layout.addWidget(group_label)
@@ -2792,7 +2792,7 @@ class MainWindow(QMainWindow):
                 if suggested["type"]=="invalid":
                     method_editor.addItem("Invalid geometry",None)
                 else:
-                    for method,label in METHOD_LABELS.items():
+                    for method,label in PREVIEW_METHOD_LABELS.items():
                         method_editor.addItem(label,method)
                     method_editor.setCurrentIndex(max(0,method_editor.findData(suggested.get("recommended_method") or "auto")))
                 method_editor.setToolTip("Painting surface type / method; existing CAD and ATX checks still apply.")
@@ -7087,13 +7087,15 @@ class MainWindow(QMainWindow):
                 catalogue=self._effective_geometry_groups(product[:3,:3].T@np.array([0.,0.,1.]))
                 recommendations={r["patch_id"]:r["recommended_method"] for r in catalogue["patches"]
                                  if r.get("recommended_method") is not None and r.get("attached_to") is None}
+                from core.atx_special_guides import recommendations as special_recommendations
+                recommendations=special_recommendations(vertices,faces,labels,recommendations)
                 group_assignments={r["patch_id"]:r["group_id"] for r in catalogue["patches"] if r.get("attached_to") is None}
                 target_allowed=independent_painting_targets(labels,allowed,catalogue)
                 if not np.any(target_allowed):
                     raise ValueError("No independent paintable surfaces assigned to "+self.selected_robot.upper()+".")
                 dialog=StandardWaypointDialog(vertices,faces,labels,target_allowed,self,
                     world_product=product,camera=camera,robot_bases={self.selected_robot:robot},robot=self.selected_robot,allow_side_surface=True,
-                    recommended_methods=recommendations,group_assignments=group_assignments or None,
+                    recommended_methods=recommendations,group_assignments=group_assignments or None,allow_special_patterns=True,
                     unresolved_patches=set(group_assignments)-set(recommendations))
                 dialog.setWindowTitle("Analyse Trajectory X — select surfaces and groups")
                 if dialog.exec()!=QDialog.Accepted:
@@ -7103,11 +7105,10 @@ class MainWindow(QMainWindow):
                     return
                 surface_groups=dialog.selected_painting_groups()
                 methods=dialog.selected_methods()
-                if any(method in ("flange","hole") for method in methods.values()):
-                    raise ValueError("Flange / Hole exact integrated guides are currently available in Generate Standard Waypoints only. ATX cannot yet materialize their full ordered paths; no replacement trajectory was generated.")
+                hole_entry_views=dialog.selected_hole_entry_views()
                 self._persist_geometry_group_edits(dialog.geometry_group_edits())
             else:
-                selected=[];surface_groups={};methods={}
+                selected=[];surface_groups={};methods={};hole_entry_views={}
             profile=dict(self._get_current_spray_parameters()["sprayer_profile"])
             footprint=_calculate_spray_footprint(profile,float(profile["standoff_mm"]))
             profile["spray_cone_angle_deg"]=float(footprint["included_angle_deg"])
@@ -7129,7 +7130,7 @@ class MainWindow(QMainWindow):
             worker=OperationWorker(prepare_atx_report,generate_and_scan,context,vertices,faces,labels,allowed,selected,profile,
                 float(self.robot_settings["waypoint_spacing_mm"]),product,robot,motion,
                 self._atx_stop,directory=self.project_root.parent/"reachability",
-                surface_groups=surface_groups,methods=methods,
+                surface_groups=surface_groups,methods=methods,hole_entry_views=hole_entry_views,
                 tilt_deg=fixed_x_tilt_limit(self.robot_settings),
                 progress_callback=lambda line:self._worker.progress.emit(line),
                 preview_callback=lambda poses:worker.preview.emit(poses),
@@ -7672,8 +7673,11 @@ class MainWindow(QMainWindow):
                           f"length {g['length']:.3f} mm · painting time {g['time']:.3f} s · "
                           f"velocity {g['speed']:.3f} mm/s" for g in timing)
                 +"\n\nAT2 and AT4 validation still required.")
-        self.status_bar.showMessage(f"ATX · {len(results)} GROUP(S) SAVED · "
-            f"X={target[0,3]:.6f} m · CAD ROUTE READY · AT2 REQUIRED",15000)
+        if any(r.get("_atx_special_kind")=="hole" for r in merged):
+            self.status_bar.showMessage("ATX · EXACT HOLE GUIDE SAVED · SPRAY PHASES RETAINED · AT2 MIXED-PHASE SUPPORT REQUIRED",15000)
+        else:
+            self.status_bar.showMessage(f"ATX · {len(results)} GROUP(S) SAVED · "
+                f"X={target[0,3]:.6f} m · CAD ROUTE READY · AT2 REQUIRED",15000)
 
     def _generate_standard_waypoints(self):
         """Select approved patches with editable surface groups at the configured pose."""

@@ -4,7 +4,7 @@ from collections import defaultdict
 import numpy as np
 
 METHOD_LABELS = {"contour": "Contour", "circular": "Circular", "auto": "Automatic", "internal_circular": "Internal circular", "internal_helical": "Internal helical", "side_surface": "Side surface (vertical)"}
-PREVIEW_METHOD_LABELS = {**METHOD_LABELS, "flange": "Flange", "hole": "Hole (25 mm insertion)"}
+PREVIEW_METHOD_LABELS = {**METHOD_LABELS, "flange": "Circular Flange", "hole": "Hole (25 mm insertion)"}
 
 
 def _basis(normal):

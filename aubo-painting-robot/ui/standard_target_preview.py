@@ -54,7 +54,7 @@ class StandardTargetPreview(QDialog):
         if special:
             note.setText("Special guides use sampled full-gun CAD collision checks, including non-painting hole motions. "
                          "Coverage is sampled geometry, not a film-thickness or robot safety certificate. "
-                         "Cyan = painting; amber = spray-off. Exact special guides are preview-only until ATX/AT2/AT4 route materialization supports them.")
+                         "Cyan = painting; amber = spray-off. ATX uses these same exact guides. AT2/AT4 motion validation is separate.")
         if nominal_holes:
             note.setText("Hole guides are nominal drawings only: the entrance axis is fitted from CAD, but no wall matching, radius clearance, collision or coating coverage validation is performed. "
                          "Other special guides retain their sampled CAD checks. Cyan = painting; amber = spray-off. Not executable.")

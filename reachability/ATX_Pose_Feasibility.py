@@ -357,7 +357,7 @@ def scan(model, poses, product, robot, lo, hi, step, scene, *,
         frame=inv[:3,:3]@product[:3,:3]
         for i,p in enumerate(poses):
             stop()
-            if p.get("manual_pose_only") or p.get("hole_route"):continue
+            if p.get("manual_pose_only") or p.get("hole_route") or p.get("special_kind"):continue
             adaptive_rotations[i]=[frame@r for r in options(mesh,local[i],
                 np.asarray(p["surface_mm"])*.001,int(p["face"]),
                 Rotation.from_quat(p["quat_xyzw"]).as_matrix(),cone)]

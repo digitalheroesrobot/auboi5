@@ -504,6 +504,24 @@ class ATXPoseReport(QDialog):
                 z0,z1=float(cloud[:,2].min()),float(cloud[:,2].max())
                 self.route_plot.add_mesh(pv.lines_from_points(np.array([[x,y,z0],[x,y,z1]])),
                     color="#e5e7eb",line_width=2,render=False)
+        elif route.get("_special_guide") is not None:
+            guide=route["_special_guide"]
+            xyz=preview_world_points(guide["nozzle_mm"],matrix)
+            active=np.asarray(guide["spray_on"],bool)
+            for on,color in ((True,"#32dce2"),(False,"#ffbf55")):
+                edges=np.flatnonzero((active[:-1]&active[1:])==on)
+                if len(edges):
+                    segments=pv.PolyData(xyz)
+                    segments.lines=np.c_[np.full(len(edges),2),edges,edges+1].ravel()
+                    self.route_plot.add_mesh(segments,color=color,line_width=2,render=False)
+                idx=np.asarray(guide["control_indices"])[active[guide["control_indices"]]==on]
+                if len(idx):
+                    cloud=pv.PolyData(xyz[idx])
+                    cloud["direction"]=guide["direction"][idx]@matrix[:3,:3].T
+                    self.route_plot.add_mesh(cloud.glyph(orient="direction",scale=False,
+                        factor=20.,geom=pv.Arrow()),color=color,render=False)
+            self.route_info.setText(self.route_info.text()+"\nExact "+guide["kind"].title()+
+                " guide · cyan spray-on / amber spray-off · unchanged nozzle orientations. Independent ATX poses only.")
         elif len(pts):
             self.route_plot.add_points(pts,color="#ffdf65",point_size=10,render_points_as_spheres=True,render=False)
         camera=dict(self.camera)
@@ -614,9 +632,9 @@ class ATXPoseReport(QDialog):
                 writer.writerow(["catalogue_kind","pose_id","surface_id","group_id","world_x_m",
                     "tcp_product_x_mm","tcp_product_y_mm","tcp_product_z_mm",
                     "tcp_robot_x_m","tcp_robot_y_m","tcp_robot_z_m","qx","qy","qz","qw",
-                    *self.result["joint_names"]])
+                    *self.result["joint_names"],"special_kind","special_phase","special_point_index","spray_on"])
                 for station,p,row in chain((first,),rows):
                     writer.writerow(["ATX_HOLE_IK_PROVISIONAL_NOT_EXECUTABLE" if self.provisional else "ATX_INDEPENDENT_POSE_NOT_EXECUTABLE",p["pose_id"],p["surface_id"],p["group_id"],
-                            station["x_m"],*p["nozzle_mm"],*row["tcp_robot_m"],*row["quaternion_robot_xyzw"],*row["joints_rad"]])
+                            station["x_m"],*p["nozzle_mm"],*row["tcp_robot_m"],*row["quaternion_robot_xyzw"],*row["joints_rad"],p.get("special_kind",""),p.get("special_phase",""),p.get("special_point_index",""),p.get("spray_on","")])
         except Exception as exc: QMessageBox.warning(self,"ATX export",str(exc))
 

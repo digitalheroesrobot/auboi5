@@ -289,7 +289,12 @@ def select_sampled_groups(catalogue, *, availability=None, selected_windows=None
         p=poses[i]
         return (p.get("hole_route") is True or p.get("standard_stroke_index") in internal_strokes or
                 catalogue["surface_methods"].get(str(p["surface_id"]),"").startswith("internal_"))
+    special_by_group={g["group_id"]:g for g in (geometry or {}).get("special_guides",[])}
     def continuous_options(common,rows):
+        # Special operations are atomic: never prune, reverse, reconnect or
+        # reinterpret the selected exact guide as a legacy bore fragment.
+        if any(poses[i].get("special_kind") for i in rows):
+            return [common] if common==rows else []
         if not any(internal(i) for i in common):
             return [common]
         from itertools import groupby
@@ -391,7 +396,24 @@ def select_sampled_groups(catalogue, *, availability=None, selected_windows=None
     # for display, but must never be materialized as separate motion jobs.
     previews=[r["preview_route"] for r in failed
               if r.get("preview_route",{}).get("side_partials")]
+    for failure in failed:
+        gid=failure["group"]
+        if gid not in special_by_group:continue
+        guide=special_by_group[gid]
+        source=[p for p in poses if p["group_id"]==gid]
+        lo,hi=selected_windows.get(gid,(0,len(grid)-1))
+        failure["reason"]+=" Complete "+guide["kind"].title()+" guide retained without removing or changing waypoints."
+        failure["preview_route"]=dict(group=gid,poses=source,source_poses=source,preview_only=True,
+            start_x_m=grid[lo],end_x_m=grid[hi],total=len(source),covered_pose_ids=[],
+            surface_methods={str(p):guide["kind"] for p in guide["surface_ids"]})
+        previews.append(failure["preview_route"])
     for route in [*ready,*previews]:
+        if route["group"] in special_by_group:
+            guide=special_by_group[route["group"]]
+            route["_special_guide"]=guide
+            if not route.get("preview_only"):
+                route["uncovered_surface_ids"]=[]
+
         if catalogue.get("manual_controls") is True:route["manual_controls"]=True
         if catalogue.get("_manual_side_source") is not None and route["group"] in side_ids:
             route["manual_side_optimization"]=True
@@ -424,6 +446,9 @@ def sparse_group_records(route,factor,actor,reference_speed,signature):
     records=route_records([stroke],factor,actor,reference_speed)
     for row,p in zip(records,route["poses"]):
         row["_atx_sparse_control_id"]=p["pose_id"]
+        if p.get("special_kind"):
+            row.update(spray_on=p["spray_on"],_atx_special_kind=p["special_kind"],
+                       _atx_special_phase=p["special_phase"])
         if p.get("hole_route") is True:
             row.update(_hole_route=True,surface_point_source="HOLE_INSERTION_PLANE")
             if route.get("collision_validation")=="DEFERRED_TO_AT2":row["_atx_collision_deferred"]=True
@@ -761,6 +786,10 @@ def finish_sparse_groups(records,vertices,faces,labels,allowed,profile,spacing,t
                     or abs(np.dot(r["quaternion_product_xyzw"],p["quat_xyzw"]))<1-1e-9):
                 raise ValueError("ATX controls were edited; regenerate before Finish Spray Path.")
         gid=route["group"]; chosen=set(route["covered_pose_ids"])
+        if route.get("_special_guide") is not None:
+            from core.atx_special_guides import materialize
+            out.extend(materialize(route,rows,vertices,faces,labels,allowed,profile,factor,actor,conveyor,minimum,maximum))
+            continue
         patches={p["surface_id"] for p in route["poses"]}
         # Full groups use the standard CAD generator for contour closure and
         # bore validation. Its catalogue is a projection of the actual common
@@ -1056,9 +1085,15 @@ def finalized_timing_rows(records, factor):
             continue
         key="surface_point_product" if all(r.get("surface_point_source")=="INTERNAL_BORE_SURFACE" for r in rows) else "nozzle_point_product"
         p=np.asarray([r[key] for r in rows],float)
-        length=float(np.linalg.norm(np.diff(p,axis=0),axis=1).sum()*factor)
+        lengths=np.linalg.norm(np.diff(p,axis=0),axis=1)*factor
+        length=float(lengths.sum())
+        painting_time=float(rows[0][TIMING_FIELDS[2]])
+        if all(r.get("_atx_special_kind")=="hole" for r in rows):
+            on=np.asarray([r["spray_on"] for r in rows],bool)
+            length=float(lengths[on[:-1]&on[1:]].sum())
+            painting_time=length/float(rows[0][SPEED_FIELD])
         result.append(dict(group=gid,stroke=stroke,start=float(rows[0][FIELD]),
-            end=float(rows[0][TIMING_FIELDS[0]]),time=float(rows[0][TIMING_FIELDS[2]]),
+            end=float(rows[0][TIMING_FIELDS[0]]),time=painting_time,
             speed=float(rows[0][SPEED_FIELD]),length=length))
     return result
 
@@ -1081,6 +1116,16 @@ def report_metrics(route, conveyor_mm_s, *, start_x=None, end_x=None, edited=Fal
                   status="No route for selected area; distance and velocity unavailable.")
     if edited:
         result["status"]="Unconfirmed X area — confirm to calculate route distance and velocity."
+        return result
+    guide=route.get("_special_guide")
+    if guide is not None:
+        from core.atx_special_guides import guide_length
+        length=guide_length(guide)
+        segment=np.linalg.norm(np.diff(guide["nozzle_mm"],axis=0),axis=1)
+        paint=float(segment[np.asarray(guide["spray_on"][:-1]) & np.asarray(guide["spray_on"][1:])].sum())
+        speed=length/seconds if seconds and length else None
+        result.update(length=paint,time=paint/speed if speed else None,speed=speed,
+                      status=f"Exact {guide['kind'].title()} guide; {length:.3f} mm total TCP travel, {length-paint:.3f} mm spray-off. Timing is an arc-length estimate (in-place rotations not timed); AT2/AT4 required.")
         return result
     parts=route.get("side_partials")
     if parts:

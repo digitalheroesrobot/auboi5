@@ -96,6 +96,7 @@ def load_catalogue(path,vertices,faces,labels,allowed,profile,spacing,product,ro
     result.pop("_side_schedule",None)
     result.pop("_manual_side_source",None) # transient opt-in conversion, never trusted from JSON
     poses=result["poses"]; n=len(poses)
+    special=any(m in ("flange","hole") for m in result.get("surface_methods",{}).values())
     _require(n>0,"ATX contains no sparse poses")
     selected=result["selected_surface_ids"]
     hole=result.get("manual_controls") is True and selected==[-1] and all(p.get("hole_route") is True for p in poses)
@@ -113,6 +114,7 @@ def load_catalogue(path,vertices,faces,labels,allowed,profile,spacing,product,ro
         stop()
         _require(p["pose_id"]==i+1 and p["surface_id"] in selected and type(p["group_id"]) is int
             and p["group_id"]>0 and type(p["face"]) is int and ((hole and p["face"]==p["surface_id"]==-1)
+            or (special and p.get("special_kind") in ("flange","hole") and p["face"]==-1)
             or (not p.get("hole_route") and 0<=p["face"]<len(faces)
             and allowed[p["face"]] and labels[p["face"]]==p["surface_id"])) ,"ATX pose/face/group mismatch")
         _require(assignments.setdefault(p["surface_id"],p["group_id"])==p["group_id"],"Conflicting group assignments")
@@ -152,10 +154,10 @@ def load_catalogue(path,vertices,faces,labels,allowed,profile,spacing,product,ro
     if missing:
         progress_callback(f"[ATX LOAD] {len(missing)} selected surfaces generated no sparse controls: {missing}. "
                           "Retaining all saved poses; these surfaces remain uncovered.")
-    from core.standard_spray_patterns import METHOD_LABELS
+    from core.standard_spray_patterns import PREVIEW_METHOD_LABELS
     legacy_methods="surface_methods" not in result
     methods=result.get("surface_methods",{str(p):"auto" for p in selected})
-    _require(set(methods)=={str(p) for p in selected} and all(m in METHOD_LABELS for m in methods.values()),
+    _require(set(methods)=={str(p) for p in selected} and all(m in PREVIEW_METHOD_LABELS for m in methods.values()),
              "Missing or unknown ATX surface methods")
     result["surface_methods"]=methods
     counts=result["reach_bound_counts"]
@@ -222,7 +224,7 @@ def load_catalogue(path,vertices,faces,labels,allowed,profile,spacing,product,ro
     if result.get("manual_controls") is True:
         from core.trajectory_x_pose import validate_manual_controls
         validate_manual_controls(poses,vertices,faces,labels,allowed,profile,spacing,tilt_deg,stop)
-    if "side_surface" in methods.values():
+    if "side_surface" in methods.values() or special:
         from core.atx_side_surface import schedule_config
         from core.trajectory_x_pose import generate_sparse_controls
         # Private CAD guides are rebuilt, never trusted from imported JSON.
@@ -230,12 +232,20 @@ def load_catalogue(path,vertices,faces,labels,allowed,profile,spacing,product,ro
         regenerated,_=generate_sparse_controls(vertices,faces,labels,allowed,selected,profile,spacing,
             surface_groups=assignments,methods={int(k):v for k,v in methods.items()},tilt_deg=tilt_deg,
             stop=stop,progress_callback=progress_callback,geometry_callback=geometry.append,
-            side_vertical=np.asarray(product)[:3,:3].T@[0.,0.,1.])
+            side_vertical=np.asarray(product)[:3,:3].T@[0.,0.,1.],
+            hole_entry_views={int(p):view for p,view in result.get("hole_entry_views",{}).items()})
         _require(len(regenerated)==n and all(_same_pose(a,b) for a,b in zip(poses,regenerated)),
                  "Side surface CAD guides changed; rerun ATX.")
+        if special:
+            fields=("special_kind","special_guide_index","special_point_index","special_phase","spray_on")
+            _require(all(all(a.get(k)==b.get(k) for k in fields) for a,b in zip(poses,regenerated)),
+                "Saved special-guide order or spray phase changed; rerun ATX.")
+            _require(geometry[0].get("effective_surface_groups")==assignments,
+                "Saved special-guide group assignments changed; rerun ATX.")
         result["poses"]=regenerated
         result["_standard_geometry"]=geometry[0]
-        result["_side_schedule"]=schedule_config(motion,side_speed_bounds)
+        if "side_surface" in methods.values():
+            result["_side_schedule"]=schedule_config(motion,side_speed_bounds)
     result["loaded_from_file"]=True
     progress_callback(f"[ATX LOAD] Loaded {n} controls, {len(seen)} sampled stations; no IK analysis. Historical results only.")
     return result
