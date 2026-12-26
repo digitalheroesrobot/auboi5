@@ -61,7 +61,7 @@ def renderer_binary(stopping):
     build.mkdir(parents=True,exist_ok=True)
     for command in (["cmake","-S",str(source),"-B",str(build),"-DCMAKE_BUILD_TYPE=Release"],
                     ["cmake","--build",str(build),"--parallel","2"]):
-        proc=subprocess.Popen(command,stdin=subprocess.DEVNULL,start_new_session=True)
+        proc=subprocess.Popen(command,stdin=subprocess.DEVNULL,stdout=sys.stderr,stderr=sys.stderr,start_new_session=True)
         deadline=time.monotonic()+300.
         try:
             while proc.poll() is None:
@@ -172,7 +172,7 @@ def run(directory):
                              "assert os.getppid()==int(sys.argv[1]); "
                              "os.execv(sys.argv[2],sys.argv[2:])")
                 proc = subprocess.Popen([sys.executable,"-c",bootstrap,str(os.getpid()),str(binary),*args],
-                                        stdin=subprocess.DEVNULL)
+                                        stdin=subprocess.DEVNULL,stdout=sys.stderr,stderr=sys.stderr)
                 proc.replay_role=package or "RViz RenderPanel"
                 children.append(proc)
                 return proc
@@ -264,17 +264,7 @@ def run(directory):
                     pubs[s].publish(msg)
                     sample_joints[s]=np.asarray(q,float)
                     states[s]=dict(state=state,path=track.path.name if track else "",spray=bool(spray))
-                    label=Marker()
-                    label.header.frame_id="world"
-                    label.header.stamp=stamp
-                    label.ns="station";label.id=i
-                    label.type=Marker.TEXT_VIEW_FACING;label.action=Marker.ADD
-                    label.pose.orientation.w=1.
-                    label.pose.position.x,label.pose.position.y,label.pose.position.z=map(float,bases[s][:3,3]+[0,0,1.15])
-                    label.scale.z=.075
-                    label.color.r,label.color.g,label.color.b,label.color.a=(.2,1.,.5,1.) if spray else (1.,.8,.3,1.)
-                    label.text=s.upper()+"\n"+state
-                    markers.append(label)
+                    # Robot status remains in the HUD track rows; no 3D text overlays.
                     arrow=Marker()
                     arrow.header.frame_id=station_frame(s,model["tip"])
                     arrow.frame_locked=True
@@ -337,6 +327,7 @@ def run(directory):
             deadline=begun+75.
             window_id=None
             last_window_probe=0.
+            last_window_event=0.
             last_report=0.
             startup_probe=None
             tf_verified=False
@@ -361,8 +352,12 @@ def run(directory):
                     except (OSError,ValueError):candidate=0
                     if owned_window_id(candidate,rviz.pid):
                         window_id=candidate
-                        event("rviz_window",pid=rviz.pid,xid=window_id)
                 attached=not embed or (window_id is not None and attached_file.is_file())
+                # Repeat the owned-window offer until the GUI acknowledges the
+                # native parent. A missed notification must not block startup.
+                if embed and window_id is not None and not attached and now-last_window_event>.5:
+                    event("rviz_window",pid=rviz.pid,xid=window_id)
+                    last_window_event=now
                 subscribed=sum(node.count_subscribers(f"/{s}/robot_description")>0 for s in STATIONS)
                 if now-last_report>.5:
                     last_report=now
@@ -458,7 +453,8 @@ def run(directory):
                 if trace_dirty and (now-last_trace_publish>=.2 or started is None):
                     publish_paths();trace_dirty=False;last_trace_publish=now
                 if now-last_state>=.1:
-                    event("state",elapsed=elapsed,duration=duration,x=x,playing=started is not None,stations=states,verified_frames=verified_frames)
+                    event("state",ready=True,domain=DOMAIN,tf_verified=3,models=3,
+                          elapsed=elapsed,duration=duration,x=x,playing=started is not None,stations=states,verified_frames=verified_frames)
                     last_state=now
         except Exception as exc:
             event("fatal",message=str(exc))

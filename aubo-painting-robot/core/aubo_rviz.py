@@ -176,7 +176,7 @@ def rviz_config():
                          "Durability Policy":"Transient Local","Reliability Policy":"Reliable",
                          "History Policy":"Keep Last","Depth":5},
                          "Visual Enabled":True,"Collision Enabled":False,"Value":True})
-    displays.append({"Class":"rviz_default_plugins/MarkerArray","Name":"Product and station status",
+    displays.append({"Class":"rviz_default_plugins/MarkerArray","Name":"Product and spray indicators",
                      "Enabled":True,"Topic":{"Value":"/aubo_replay/markers","Durability Policy":"Transient Local",
                      "Reliability Policy":"Reliable","History Policy":"Keep Last","Depth":1},"Value":True})
     return {"Panels":[{"Class":"rviz_common/Displays","Name":"Displays"}],

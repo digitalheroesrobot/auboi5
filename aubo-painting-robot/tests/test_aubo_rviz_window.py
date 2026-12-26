@@ -170,6 +170,7 @@ class QtReplayTests(unittest.TestCase):
             def state(self):return QProcess.ProcessState.Running
             def write(self,msg):self.messages.append(msg)
             def readAllStandardOutput(self):return b""
+            def readAllStandardError(self):return b""
             def deleteLater(self):pass
         try:
             panel.process=Process()
@@ -199,6 +200,63 @@ class QtReplayTests(unittest.TestCase):
             panel.close_session()
             panel.deleteLater()
 
+    def test_recovers_missing_ready_frame_from_verified_repeated_state(self):
+        from ui.aubo_replay_dialog import AuboReplayPanel
+        from PySide6.QtCore import QProcess
+        from unittest.mock import patch
+        from io import StringIO
+        import json
+        panel=AuboReplayPanel(lambda:None)
+        class Process:
+            def __init__(self):self.messages=[];self.stdout=b"";self.stderr=b""
+            def state(self):return QProcess.ProcessState.Running
+            def readAllStandardOutput(self):
+                data=self.stdout;self.stdout=b"";return data
+            def readAllStandardError(self):
+                data=self.stderr;self.stderr=b"";return data
+            def write(self,data):self.messages.append(data)
+            def deleteLater(self):pass
+        try:
+            panel.process=Process()
+            panel.log_file=StringIO()
+            panel.startup_progress(45,"TF 0/3 · RViz attaching · models 0/3")
+            # PID-only event lost. Repeated complete window offers are idempotent.
+            with patch.object(panel,"verify_embedding") as verify:
+                panel.attach_window(123,456)
+                panel.attach_window(123,456)
+                verify.assert_called_once()
+            self.assertEqual(panel.rviz_pid,123)
+            state=dict(kind="state",ready=True,domain=86,tf_verified=3,models=3,
+                       elapsed=0.,duration=0.,x=0.,playing=False,verified_frames=76,
+                       stations={s:dict(path="",state="No CSV loaded",spray=False) for s in ("robot1","robot2","robot3")})
+            # Verified worker state alone does not bypass native window gate.
+            panel.handle_replay_event(state)
+            self.assertTrue(panel.worker_ready)
+            self.assertFalse(panel.ready)
+            panel.worker_ready=False
+            panel.embedded=True
+            panel.pending_tracks["robot1"]="/tmp/robot1.csv"
+            panel.process.stderr=b"Native renderer output without a newline"
+            panel.read_native_output()
+            panel.process.stdout=("AUBO_REPLAY "+json.dumps(state)+"\n").encode()
+            panel.read_output()
+            self.assertTrue(panel.ready)
+            self.assertEqual(panel.progress.value(),100)
+            self.assertTrue(panel.file_buttons[0].isEnabled())
+            self.assertEqual(len(panel.process.messages),1)
+            self.assertIn("TCP 76",panel.status.toolTip())
+            for i in range(20):
+                state["verified_frames"]+=1
+                panel.process.stdout=("AUBO_REPLAY "+json.dumps(state)+"\n").encode()
+                panel.read_output()
+            self.assertEqual(panel.log_file.getvalue().count('"kind": "state"'),1)
+            self.assertEqual(len(panel.process.messages),1)
+            self.assertIn("Native renderer output",panel.log_file.getvalue())
+        finally:
+            panel.process=None
+            panel.close_session()
+            panel.deleteLater()
+    
     def test_native_window_embeds_and_survives_tab_switch(self):
         # This exercises real X11 reparenting using a tiny foreign Qt test
         # window, not RViz/ROS rendering; actual ROS validation is separate.

@@ -78,6 +78,7 @@ class AuboReplayPanel(QWidget):
         self.native_tail=""
         self.log_path=Path.home()/".cache/auboi5/simulation/replay.log"
         self.log_file=None
+        self.log_state_signature=None
         self.setObjectName("AuboReplayPanel")
         self.setStyleSheet(replay_style())
         layout=QVBoxLayout(self)
@@ -227,6 +228,7 @@ class AuboReplayPanel(QWidget):
         if self.closing or self.process is not None:return
         self.attempted=True
         self.failure_message=self.native_tail=""
+        self.log_state_signature=None
         self.progress.setValue(2);self.progress.setFormat("Starting · %p%");self.progress.show()
         self.set_status("Preparing replay inputs…","starting")
         try:
@@ -260,8 +262,9 @@ class AuboReplayPanel(QWidget):
             self.placeholder.setText("Starting RViz…")
             self.placeholder.show()
             self.process=QProcess(self)
-            self.process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+            self.process.setProcessChannelMode(QProcess.ProcessChannelMode.SeparateChannels)
             self.process.readyReadStandardOutput.connect(self.read_output)
+            self.process.readyReadStandardError.connect(self.read_native_output)
             self.process.finished.connect(self.finished)
             self.process.errorOccurred.connect(self.process_error)
             env=QProcessEnvironment.systemEnvironment()
@@ -330,9 +333,16 @@ class AuboReplayPanel(QWidget):
         return max(1,round(self.host.width()*scale)),max(1,round(self.host.height()*scale))
 
     def attach_window(self,pid,xid):
-        if (self.closing or not isinstance(pid,int) or pid<=0 or self.rviz_pid!=pid
-                or not isinstance(xid,int) or xid<=0 or self.rviz_xid is not None):
+        if (self.closing or not isinstance(pid,int) or pid<=0
+                or not isinstance(xid,int) or xid<=0 or
+                (self.rviz_pid is not None and self.rviz_pid!=pid)):
             raise RuntimeError("Unexpected native RViz window identity")
+        # The owned worker sends a complete PID/XID pair. It is safe to receive
+        # the same offer more than once or without the earlier PID-only event.
+        if self.rviz_xid is not None:
+            if self.rviz_xid!=xid:raise RuntimeError("Unexpected second RViz window")
+            return
+        self.rviz_pid=pid
         self.rviz_xid=xid
         self.embed_deadline=time.monotonic()+45.
         self.embed_timer.start()
@@ -385,55 +395,86 @@ class AuboReplayPanel(QWidget):
                 for station,path in queued.items():self.send("load",station=station,path=path)
         self.update_controls()
 
+    def read_native_output(self):
+        if self.process is None:return
+        chunk=bytes(self.process.readAllStandardError()).decode("utf-8",errors="replace")
+        if self.log_file is not None:self.log_file.write(chunk)
+        self.native_tail=(self.native_tail+chunk)[-4000:]
+
+    def log_protocol_line(self,line,msg):
+        # Idle state messages at 10 Hz used to bury the very first startup
+        # diagnostics. Keep every non-state event and meaningful state changes.
+        if msg is not None and msg.get("kind")=="state":
+            signature=(msg.get("ready"),msg.get("playing"),msg.get("duration"),
+                       json.dumps(msg.get("stations",{}),sort_keys=True))
+            if signature==self.log_state_signature:return
+            self.log_state_signature=signature
+        if self.log_file is not None:self.log_file.write(line+"\n")
+
+    def handle_replay_event(self,msg):
+        if self.closing:return
+        kind=msg.get("kind")
+        if kind=="progress":
+            self.startup_progress(msg["percent"],msg["message"])
+        elif kind=="building_renderer":
+            self.startup_progress(28,"First launch: building native RViz renderer…")
+        elif kind=="rviz_process":
+            pid=msg.get("pid")
+            if self.rviz_pid is None:self.rviz_pid=pid
+        elif kind=="rviz_window":
+            try:self.attach_window(msg.get("pid"),msg.get("xid"))
+            except Exception as exc:
+                self.set_failure(str(exc))
+                QTimer.singleShot(0,lambda:self.close_session(preserve_status=True))
+        elif kind=="ready":
+            if msg.get("domain")==DOMAIN and not self.failure_message:
+                self.worker_ready=True
+                self.maybe_ready()
+        elif kind=="state":
+            # Explicit repeated readiness makes startup recover if the one-shot
+            # ready frame was lost. The GUI's native-window gate remains separate.
+            if (not self.worker_ready and not self.failure_message and
+                    msg.get("ready") is True and msg.get("domain")==DOMAIN and
+                    msg.get("tf_verified")==3 and msg.get("models")==3 and
+                    msg.get("verified_frames",0)>=1):
+                self.worker_ready=True
+                self.maybe_ready()
+            self.duration=msg["duration"];self.playing=msg["playing"]
+            if self.ready:
+                self.set_status(f"RViz ready · 3 TF · TCP {msg['verified_frames']} · domain {DOMAIN}","ready")
+            self.play.setText("Pause" if self.playing else "Play")
+            if not self.slider.isSliderDown():
+                self.slider.setValue(round(self.slider.maximum()*msg["elapsed"]/self.duration) if self.duration else 0)
+            self.time_label.setText(f"{msg['elapsed']:.2f} / {self.duration:.2f} s  |  X {msg['x']:.3f} m")
+            for station,state in msg["stations"].items():
+                if station in self.pending_tracks and not self.ready:continue
+                value=(state["path"]+" — " if state["path"] else "")+state["state"]
+                self.labels[station].setText(value)
+        elif kind in ("error","fatal"):
+            if kind=="fatal":
+                self.ready=False;self.worker_ready=False
+                self.set_failure(msg["message"])
+            else:QMessageBox.warning(self,"RViz replay",msg["message"])
+        elif kind=="closed":
+            self.ready=False;self.worker_ready=False
+            if not self.failure_message:self.set_status("RViz closed.")
+        self.update_controls()
+
     def read_output(self):
         if self.process is None:return
-        chunk=bytes(self.process.readAllStandardOutput()).decode("utf-8",errors="replace")
-        if self.log_file is not None:self.log_file.write(chunk)
-        self.output+=chunk
+        self.output+=bytes(self.process.readAllStandardOutput()).decode("utf-8",errors="replace")
         while "\n" in self.output:
             line,self.output=self.output.split("\n",1)
             self.tail=(self.tail+line+"\n")[-6000:]
-            if not line.startswith("AUBO_REPLAY "):
+            msg=None
+            if line.startswith("AUBO_REPLAY "):
+                try:msg=json.loads(line[len("AUBO_REPLAY "):])
+                except ValueError:pass
+            self.log_protocol_line(line,msg)
+            if msg is None:
                 self.native_tail=(self.native_tail+line+"\n")[-4000:]
                 continue
-            if self.closing:continue
-            try:msg=json.loads(line[len("AUBO_REPLAY "):])
-            except ValueError:continue
-            kind=msg.get("kind")
-            if kind=="progress":
-                self.startup_progress(msg["percent"],msg["message"])
-            elif kind=="building_renderer":
-                self.startup_progress(28,"First launch: building native RViz renderer…")
-            elif kind=="rviz_process":
-                self.rviz_pid=msg.get("pid")
-            elif kind=="rviz_window":
-                try:self.attach_window(msg.get("pid"),msg.get("xid"))
-                except Exception as exc:
-                    self.set_failure(str(exc))
-                    QTimer.singleShot(0,lambda:self.close_session(preserve_status=True))
-            elif kind=="ready":
-                self.worker_ready=True
-                self.maybe_ready()
-            elif kind=="state":
-                self.duration=msg["duration"];self.playing=msg["playing"]
-                if self.ready:
-                    self.set_status(f"RViz ready · 3 TF · TCP {msg['verified_frames']} · domain {DOMAIN}","ready")
-                self.play.setText("Pause" if self.playing else "Play")
-                if not self.slider.isSliderDown():
-                    self.slider.setValue(round(self.slider.maximum()*msg["elapsed"]/self.duration) if self.duration else 0)
-                self.time_label.setText(f"{msg['elapsed']:.2f} / {self.duration:.2f} s  |  X {msg['x']:.3f} m")
-                for station,state in msg["stations"].items():
-                    value=(state["path"]+" — " if state["path"] else "")+state["state"]
-                    self.labels[station].setText(value)
-            elif kind in ("error","fatal"):
-                if kind=="fatal":
-                    self.ready=False;self.worker_ready=False
-                    self.set_failure(msg["message"])
-                else:QMessageBox.warning(self,"RViz replay",msg["message"])
-            elif kind=="closed":
-                self.ready=False;self.worker_ready=False
-                if not self.failure_message:self.set_status("RViz closed.")
-            self.update_controls()
+            self.handle_replay_event(msg)
 
     def process_error(self,_error):
         if not self.closing and self.process is not None:
@@ -445,6 +486,7 @@ class AuboReplayPanel(QWidget):
 
     def finished(self,exit_code,_status):
         self.read_output()
+        self.read_native_output()
         if self.closing:return
         if exit_code:
             if not self.failure_message:

@@ -333,6 +333,8 @@ a fake viewer or silently opening an external window.
    and runtime errors retain the actual failure message, with a full log at
    `~/.cache/auboi5/simulation/replay.log`. The native renderer and TF discovery
    start in parallel; an earlier replay must leave the isolated graph before starting.
+   Verified readiness is repeated in replay-state messages, and native logs use a
+   separate stream so no lost startup notification can strand the progress bar.
 2. Select **Load CSV** for ROBOT1, ROBOT2 or ROBOT3. Keep its original
    `<filename>.csv.joints.json` alongside it. One, two or three stations
    may be loaded. The diagnostic analysis CSV is not the replay CSV.
@@ -352,8 +354,9 @@ a fake viewer or silently opening an external window.
    samples during playback. Lines do not bridge gaps, seeks or missing samples.
    Reset, new CSV selection and Clear remove the previous trace; nominal poses
    and waiting/transfer holds are not recorded as painting motion.
-5. The RViz labels distinguish painting, waiting, and unvalidated transfer
-   gaps. During gaps the robot holds a known endpoint with spray off and
+5. The HUD robot rows distinguish painting, waiting, and unvalidated transfer
+   gaps; the RViz scene contains no robot status text overlays, only the world XYZ
+   labels. During gaps the robot holds a known endpoint with spray off and
    jumps directly to the next painting group; no fictitious transfer is
    generated. Switching back to CAD preserves the replay session and
    loaded files. **Close simulation** shuts down the owned RViz and its
