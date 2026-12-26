@@ -7689,7 +7689,8 @@ class MainWindow(QMainWindow):
             return
         try:
             from ui.standard_waypoints_dialog import StandardWaypointDialog, StandardProgressDialog
-            from core.standard_waypoints import generate_and_screen, preview_world_camera
+            from core.standard_waypoints import preview_world_camera
+            from core.standard_target_preview import build_standard_target_preview
             from ui.world_robot_settings import _pose_matrix, workspace_motion_settings
             labels=np.asarray(self.current_stage1_result["patch_labels"],int)
             allowed=self._robot_paintable_mask(labels,(np.asarray(self.current_stage2_result["face_status_labels"])==FACE_PAINTABLE_CANDIDATE)&(labels>=0))
@@ -7720,28 +7721,95 @@ class MainWindow(QMainWindow):
             profile["spray_cone_angle_deg"]=float(footprint["included_angle_deg"])
             self._standard_snapshot=(self.current_mesh,self.selected_robot,factor,
                 actor,product,float(self.robot_settings["painting_speed_mm_s"]),camera,robots)
+            # The first Generate Standard Waypoints action is a complete
+            # independent nominal target design. Do not launch MoveIt, screen,
+            # prune, or append it to motion records before the user sees it.
+            context=dict(vertices=vertices*factor,faces=faces,labels=labels,allowed=allowed,
+                selected=selected,profile=profile,spacing=float(self.robot_settings["waypoint_spacing_mm"]),
+                methods=methods,surface_groups=surface_groups,product=product,robots=robots,camera=camera,
+                motion=workspace_motion_settings(self.world_robot_settings),robot=self.selected_robot,
+                mesh=self.current_mesh)
+            self._standard_target_context=context
             self._standard_cancel_event=threading.Event()
-            self._start_operation_ui("STANDARD WAYPOINT GENERATION")
+            self._start_operation_ui("STANDARD TARGET PREVIEW")
             self.viewer.setEnabled(False)
             self.stop_standard_waypoints_button.setEnabled(True)
             self.stop_standard_waypoints_button.show()
             self._standard_progress_log=""
             self._standard_progress_dialog=StandardProgressDialog(self._cancel_standard_waypoints,self)
-            self._standard_progress_dialog.setWindowTitle("Generating standard waypoints — "+self.selected_robot.upper())
+            self._standard_progress_dialog.setWindowTitle("Generating all nominal targets — "+self.selected_robot.upper())
             self._standard_progress_dialog.show()
-            worker=OperationWorker(generate_and_screen,vertices*factor,faces,labels,allowed,
-                selected,profile,float(self.robot_settings["waypoint_spacing_mm"]),
-                product,robots,self.project_root.parent/"reachability",self._standard_cancel_event,
-                progress_callback=lambda line:self._worker.progress.emit(line),methods=methods,
-                geometry_tilt_deg=fixed_x_tilt_limit(self.robot_settings),
-                surface_groups=surface_groups,world_x_search=workspace_motion_settings(self.world_robot_settings),robot_name=self.selected_robot)
+            worker=OperationWorker(build_standard_target_preview,context["vertices"],faces,labels,allowed,
+                selected,profile,context["spacing"],self._standard_cancel_event,
+                surface_groups=surface_groups,progress_callback=lambda line:self._worker.progress.emit(line))
+            worker.progress.connect(self._standard_progress_dialog.update_progress)
+            worker.succeeded.connect(self._standard_target_preview_completed)
+            worker.failed.connect(self._standard_waypoints_failed)
+            worker.finished.connect(self._on_worker_thread_finished)
+            self._worker=worker
+            worker.start()
+        except Exception as exc:
+            self._standard_waypoints_failed(str(exc))
+
+    def _standard_target_preview_completed(self,result):
+        event=self._standard_cancel_event
+        context=self._standard_target_context
+        self._finish_standard_progress()
+        self.stop_standard_waypoints_button.hide()
+        self.viewer.setEnabled(True)
+        self._standard_cancel_event=None
+        self._finish_operation_ui(True)
+        if event is not None and event.is_set():return
+        try:
+            if (context["mesh"] is not self.current_mesh or context["robot"]!=self.selected_robot
+                    or self.active_stage!=STAGE_SPRAY_TRAJECTORY
+                    or not np.allclose(context["product"],self._product_world_transform_m())):
+                raise ValueError("Product or robot changed during target generation; run again.")
+            # Keep the full target set separately; it is never a motion route.
+            self._last_standard_target_preview=(context,result)
+            self._refresh_standard_waypoint_report_button()
+            from ui.standard_target_preview import StandardTargetPreview
+            dialog=StandardTargetPreview(context["vertices"],context["faces"],context["product"],
+                context["camera"],context["robot"],result,self)
+            if dialog.exec()==QDialog.Accepted:
+                QTimer.singleShot(0,lambda:self._start_standard_checked_candidates(context))
+            else:
+                self.status_bar.showMessage(f"{len(result['nozzle_mm']):,} NOMINAL TARGETS GENERATED · NOT VALIDATED",15000)
+        except Exception as exc:
+            QMessageBox.warning(self,"Standard waypoint preview",str(exc))
+
+    def _start_standard_checked_candidates(self,context):
+        """Optional existing geometry and numerical route generation, after preview."""
+        if (self._operation_running or context["mesh"] is not self.current_mesh
+                or context["robot"]!=self.selected_robot or self.active_stage!=STAGE_SPRAY_TRAJECTORY
+                or not np.allclose(context["product"],self._product_world_transform_m())):
+            return
+        try:
+            from core.standard_waypoints import generate_and_screen
+            from ui.standard_waypoints_dialog import StandardProgressDialog
+            profile=dict(context["profile"])
+            # For this explicit normal-incidence workflow do not let coverage
+            # repair change the configured distance or request a tilted pose.
+            profile["exterior_repair_max_standoff_mm"]=0.
+            self._standard_cancel_event=threading.Event()
+            self._start_operation_ui("STANDARD CHECKED ROUTE CANDIDATES")
+            self.viewer.setEnabled(False)
+            self.stop_standard_waypoints_button.setEnabled(True)
+            self.stop_standard_waypoints_button.show()
+            self._standard_progress_log=""
+            self._standard_progress_dialog=StandardProgressDialog(self._cancel_standard_waypoints,self)
+            self._standard_progress_dialog.setWindowTitle("Checking standard route candidates — "+self.selected_robot.upper())
+            self._standard_progress_dialog.show()
+            worker=OperationWorker(generate_and_screen,context["vertices"],context["faces"],context["labels"],
+                context["allowed"],context["selected"],profile,context["spacing"],
+                context["product"],context["robots"],self.project_root.parent/"reachability",self._standard_cancel_event,
+                progress_callback=lambda line:self._worker.progress.emit(line),methods=context["methods"],
+                geometry_tilt_deg=0.,surface_groups=context["surface_groups"],world_x_search=context["motion"],
+                robot_name=self.selected_robot)
             worker.progress.connect(self._standard_progress_dialog.update_progress)
             worker.succeeded.connect(self._standard_waypoints_completed)
             worker.failed.connect(self._standard_waypoints_failed)
             worker.finished.connect(self._on_worker_thread_finished)
-            # Selection stays immediate. Show the normal cancellable progress
-            # dialog while the runtime monitor verifies readiness, then start
-            # this exact selected job (without reopening the selection dialog).
             if self.selected_robot in ("robot2","robot3"):
                 self._worker=worker
                 self._standard_progress_dialog.stage.setText(f"Preparing dedicated {self.selected_robot.upper()} MoveIt…")
@@ -7749,7 +7817,7 @@ class MainWindow(QMainWindow):
             else:
                 self._standard_pending_worker=worker
                 self._standard_progress_dialog.stage.setText("Verifying Robot 1 MoveIt readiness…")
-                self._standard_progress_dialog.update_progress("[MOVEIT] Verifying or recovering planning runtime before geometry generation.")
+                self._standard_progress_dialog.update_progress("[MOVEIT] Verifying planning runtime for checked routes.")
                 self.runtime_recovery_requested.emit("standard_waypoints")
         except Exception as exc:
             self._standard_waypoints_failed(str(exc))
@@ -7815,8 +7883,11 @@ class MainWindow(QMainWindow):
         button=getattr(self,"standard_waypoint_report_button",None)
         if button is None:
             return
-        available=(getattr(self,"_last_standard_waypoint_report",None) is not None
+        preview=getattr(self,"_last_standard_target_preview",None)
+        available=((getattr(self,"_last_standard_waypoint_report",None) is not None
                    and getattr(self,"_standard_report_mesh",None) is self.current_mesh)
+                   or (preview is not None and preview[0]["mesh"] is self.current_mesh
+                       and preview[0]["robot"]==self.selected_robot))
         button.setVisible(self.active_stage in (STAGE_SPRAY_TRAJECTORY,STAGE_SPRAY_SIMULATION))
         button.setEnabled(available and not self._operation_running)
 
@@ -7834,12 +7905,28 @@ class MainWindow(QMainWindow):
         self._refresh_standard_waypoint_report_button()
 
     def _open_standard_waypoint_report(self):
+        if self._operation_running:return
         snapshot=getattr(self,"_last_standard_waypoint_report",None)
-        if (snapshot is None or getattr(self,"_standard_report_mesh",None) is not self.current_mesh
-                or self._operation_running):
-            return
-        from ui.standard_coverage_graph import StandardWaypointHistoryDialog
-        StandardWaypointHistoryDialog(snapshot,self).exec()
+        checked=(snapshot is not None and getattr(self,"_standard_report_mesh",None) is self.current_mesh)
+        preview=getattr(self,"_last_standard_target_preview",None)
+        nominal=(preview is not None and preview[0]["mesh"] is self.current_mesh
+                 and preview[0]["robot"]==self.selected_robot)
+        if nominal and checked:
+            choice,ok=QInputDialog.getItem(self,"Waypoint generation report","Choose report",
+                ["Complete nominal waypoint preview","Checked route report"],0,False)
+            if not ok:return
+            nominal=choice.startswith("Complete")
+        if nominal:
+            context,result=preview
+            from ui.standard_target_preview import StandardTargetPreview
+            # Historical preview is display-only; use Generate Standard
+            # Waypoints again to start a fresh checked job after edits.
+            dialog=StandardTargetPreview(context["vertices"],context["faces"],context["product"],
+                context["camera"],context["robot"],result,self,allow_continue=False)
+            dialog.exec()
+        elif checked:
+            from ui.standard_coverage_graph import StandardWaypointHistoryDialog
+            StandardWaypointHistoryDialog(snapshot,self).exec()
 
     def _standard_waypoints_completed(self,result):
         from core.standard_drafts import draft_route_records
