@@ -5,6 +5,7 @@ import unittest
 import numpy as np
 from core.aubo_replay import PaintGroup,Track,preview_clock,preview_boundaries,preview_time,clock
 from core.aubo_rviz import replay_pose
+from core.aubo_replay_approach import approach_key,accept_prepared_approach
 
 class DirectPreviewTests(unittest.TestCase):
     def track(self,station,start,end):
@@ -62,3 +63,48 @@ class DirectPreviewTests(unittest.TestCase):
                     if isinstance(n,ast.Call) and isinstance(n.func,ast.Name)}
         self.assertNotIn("start_planner",calls(branch("play")))
         self.assertIn("start_planner",calls(branch("check_play")))
+        # Only preparation may call the approach worker. Never on Play.
+        load_branch=next(node for node in ast.walk(tree) if isinstance(node,ast.If)
+            and isinstance(node.test,ast.Compare) and isinstance(node.test.left,ast.Name)
+            and node.test.left.id=="action" and isinstance(node.test.ops[0],ast.In))
+        self.assertIn("queue_preparation",calls(load_branch))
+
+    def test_cached_approach_is_bound_to_exact_start_tracks_and_product_x(self):
+        t=self.track("robot1",.115,.215);tracks={"robot1":t}
+        starts={s:np.zeros(6) for s in ("robot1","robot2","robot3")}
+        key=approach_key(tracks,starts,.015)
+        self.assertEqual(key,approach_key(tracks,{s:q.copy() for s,q in starts.items()},.015))
+        self.assertNotEqual(key,approach_key(tracks,starts,.02))
+        moved={**starts,"robot2":np.ones(6)*.01}
+        self.assertNotEqual(key,approach_key(tracks,moved,.015))
+        added={**tracks,"robot2":self.track("robot2",.15,.25)}
+        self.assertNotEqual(key,approach_key(added,starts,.015))
+
+    def test_approach_only_result_requires_sampled_approach_not_at4_recheck(self):
+        import copy
+        starts={s:[0.]*6 for s in ("robot1","robot2","robot3")}
+        goal=[.1]*6
+        req=dict(request_id="new",scope="approach_only",starts=starts,goals={"robot1":goal})
+        result=dict(request_id="new",scope="approach_only",approach_sampled_collision_passed=True,
+            combined_sampled_collision_passed=False,sample_times=None,
+            plans={"robot1":dict(times=[0.,1.],joints=[starts["robot1"],goal])})
+        schedule=accept_prepared_approach(result,req)
+        self.assertEqual(schedule.duration,1.)
+        np.testing.assert_allclose(schedule.sample(1.)["robot1"],goal)
+        for bad in (dict(result,request_id="old"),dict(result,approach_sampled_collision_passed=False),
+                    dict(result,plans={})):
+            with self.assertRaises(ValueError):accept_prepared_approach(bad,req)
+        bad=copy.deepcopy(result);bad["plans"]["robot1"]["joints"][-1]=[.2]*6
+        with self.assertRaisesRegex(ValueError,"endpoint"):accept_prepared_approach(bad,req)
+        with self.assertRaisesRegex(ValueError,"synchronized"):
+            accept_prepared_approach(dict(result,scope="combined"),dict(req,scope="combined"))
+
+    def test_worker_combined_trajectory_check_only_in_explicit_scope(self):
+        tree=ast.parse((Path(__file__).resolve().parents[2]/"reachability/Aubo_Replay_Approach.py").read_text(),feature_version=(3,10))
+        combined=next(n for n in ast.walk(tree) if isinstance(n,ast.If) and isinstance(n.test,ast.Name) and n.test.id=="combined")
+        def calls(nodes):
+            return [n for statement in nodes for n in ast.walk(statement)
+                    if isinstance(n,ast.Call) and isinstance(n.func,ast.Name) and n.func.id=="synchronized_samples"]
+        self.assertEqual(len(calls(combined.body)),1)
+        self.assertEqual(len(calls(combined.orelse)),0)
+        self.assertEqual(len(calls(tree.body)),1)

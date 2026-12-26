@@ -18,6 +18,7 @@ import sys
 import threading
 import time
 import traceback
+import uuid
 
 WORKSPACE = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(WORKSPACE/"aubo-painting-robot"), str(WORKSPACE/"src/auboi5_painting_moveit")]
@@ -27,7 +28,7 @@ from scipy.spatial.transform import Rotation
 import yaml
 from core.aubo_preview import load_model, link_transforms
 from core.aubo_replay import STATIONS, load_track, clock, preview_clock, preview_boundaries, preview_time
-from core.aubo_replay_approach import ApproachSchedule
+from core.aubo_replay_approach import approach_key,accept_prepared_approach
 from core.aubo_rviz import DOMAIN, station_frame, station_urdf, base_matrix, root_matrix, replay_pose, rviz_config, ExactReplayTF, tcp_residual, WORLD_AXES_TOPIC, world_axes_markers, TARGET_TOPIC, TRACE_TOPIC, ActualTrace, trajectory_markers, WORKPLACE_TOPIC, workplace_markers
 from core.aubo_cell_collision import CellGuard,track_digest
 
@@ -258,15 +259,24 @@ def run(directory):
             current_q={s:np.asarray(nominal,float).copy() for s in STATIONS}
             schedule=None;approach_started=None;approach_elapsed=0.
             planner_request=None
+            planner_key=None
+            prepared_cache={}
+            prepare_at=None
+            superseded=False
+            prepare_error=""
             certified_times=None
             def certified_at(t):
                 if certified_times is None:raise RuntimeError("Missing combined clock preflight")
                 return float(certified_times[max(0,np.searchsorted(certified_times,t,side="right")-1)])
-            def start_planner():
-                nonlocal planner,phase,planner_request
+            def start_planner(*,combined=False):
+                nonlocal planner,phase,planner_request,planner_key,superseded,prepare_error
+                if planner is not None:raise RuntimeError("Previous planning worker has not stopped")
+                planner_key=approach_key(tracks,current_q,origin)
+                superseded=False;prepare_error=""
                 for name in ("approach-stop","approach-result.json","approach-error.txt","approach-progress.txt"):
                     (directory/name).unlink(missing_ok=True)
-                planner_request=dict(starts={s:q.tolist() for s,q in current_q.items()},
+                planner_request=dict(scope="combined" if combined else "approach_only",request_id=uuid.uuid4().hex,
+                    starts={s:q.tolist() for s,q in current_q.items()},
                     goals={s:t.groups[0].joints[0].tolist() for s,t in tracks.items()},origin=origin,
                     duration=duration,speed=speed,tracks={s:dict(path=str(t.path.resolve()),digest=track_digest(t)) for s,t in tracks.items()})
                 (directory/"approach-request.json").write_text(json.dumps(planner_request,allow_nan=False))
@@ -277,8 +287,23 @@ def run(directory):
                 planner=subprocess.Popen([sys.executable,"-c",bootstrap,str(os.getpid()),sys.executable,"-u",
                     str(WORKSPACE/"reachability/Aubo_Replay_Approach.py"),str(directory)],
                     env=env,stdin=subprocess.DEVNULL,stdout=sys.stderr,stderr=sys.stderr)
-                phase="planning"
-                event("approach",message="Checking synchronized three-robot paths and MoveGroup approaches…")
+                phase="planning" if combined else "preparing"
+                event("approach",message="Checking synchronized three-robot paths and MoveGroup approaches…" if combined else "Preparing initial MoveGroup approaches…")
+            def queue_preparation():
+                """Cancel stale inputs and debounce rapid multiple-file loads."""
+                nonlocal prepare_at,superseded,phase,schedule,prepare_error
+                prepare_error="";schedule=None
+                if planner is not None:
+                    superseded=True;(directory/"approach-stop").touch()
+                prepare_at=time.monotonic()+.25 if tracks else None
+                if not tracks:
+                    phase="idle"
+                else:
+                    key=approach_key(tracks,current_q,origin)
+                    if key in prepared_cache:
+                        schedule=prepared_cache[key];phase="prepared";prepare_at=None
+                    else:
+                        phase="preparing"
             def check_children():
                 for proc in children:
                     if proc.poll() is not None:
@@ -301,11 +326,12 @@ def run(directory):
                         if track is None:q=current_q[s]
                     else:
                         q=current_q[s];spray=False
-                        state=("MoveGroup approach" if phase=="approach" else "Planning initial approach" if phase in ("planning","cancelling") else "CSV ready — waiting for Play") if track else "No CSV loaded — holding"
+                        state=("MoveGroup approach" if phase=="approach" else "Preparing initial approach" if phase in ("preparing","planning","cancelling") else "Approach ready — waiting for Play" if phase=="prepared" else "Approach unavailable" if phase=="prepare_failed" else "CSV loaded") if track else "No CSV loaded — holding"
                     proposed[s]=(track,q,state,spray)
-                # Direct Play is display-only: no MoveIt or collision gate.
-                # The optional checked mode retains the original runtime guard.
-                if checked_mode and phase in ("approach","painting"):
+                # New initial approaches keep the full-cell runtime guard.
+                # Normal CSV painting preview does not rerun collision checks;
+                # the optional checked mode retains its original guard.
+                if phase=="approach" or (checked_mode and phase=="painting"):
                     conflict=guard.conflict(bases,{s:proposed[s][1] for s in STATIONS})
                     if conflict:
                         raise RuntimeError(f"Checked replay blocked at X={x:.6f}m: {conflict}. Reanalyse the combined schedule.")
@@ -445,11 +471,6 @@ def run(directory):
                         action=cmd["action"]
                         if action=="close":
                             stopping.set();break
-                        if planner is not None:
-                            if action=="pause":
-                                (directory/"approach-stop").touch();phase="cancelling"
-                            else:raise RuntimeError("Wait for MoveGroup approach planning or press Stop.")
-                            continue
                         if action in ("load","clear","clear_all"):
                             candidate=dict(tracks)
                             if action=="clear_all":
@@ -467,31 +488,48 @@ def run(directory):
                             phase="idle";schedule=None;approach_started=None;approach_elapsed=0.;certified_times=None
                             pending=None;exact_tf.reset();next_sample=0.
                             trace.clear();publish_paths(True);publish_paths();trace_dirty=False
+                            queue_preparation()
                         elif action=="play" and duration>0:
                             if phase=="approach":
                                 approach_started=time.monotonic()-approach_elapsed
                             elif phase=="painting" and elapsed<duration:
                                 started=time.monotonic()-elapsed
-                            else:
-                                origin,duration,speed=preview_clock(tracks.values(),product_x)
-                                boundaries=preview_boundaries(tracks.values(),origin,duration,speed)
-                                elapsed=0.;started=time.monotonic()
-                                phase="painting";schedule=None;approach_started=None;approach_elapsed=0.;certified_times=None
+                            elif phase=="prepared" and schedule is not None:
+                                # The request was planned and checked at import.
+                                # Play never launches a MoveGroup process.
+                                if not all(np.array_equal(current_q[s],schedule.starts[s]) for s in STATIONS):
+                                    raise RuntimeError("Initial pose changed; Reset to prepare another approach.")
+                                elapsed=0.;started=None
                                 checked_mode=False;first_preview_frame=True
+                                phase="approach";approach_elapsed=0.;approach_started=time.monotonic()
                                 trace.clear();publish_paths();trace_dirty=False
-                                event("approach",message="Direct RViz preview · no collision preflight or planned approach")
+                                event("approach",message=f"Using prepared MoveGroup approach · {schedule.duration:.2f}s · conveyor held")
+                            else:
+                                raise RuntimeError("Prepare the initial approach first, or Reset after playback.")
                             pending=None;exact_tf.reset();next_sample=0.
                         elif action=="check_play" and duration>0:
                             # Opt-in only. The original combined MoveIt
                             # preflight and initial approach remain available.
+                            if planner is not None or prepare_at is not None:raise RuntimeError("Wait for initial approach preparation to finish.")
                             origin,duration,speed=clock(tracks.values())
                             elapsed=0.;started=None;checked_mode=True;first_preview_frame=False
                             phase="idle";schedule=None;approach_started=None;approach_elapsed=0.;certified_times=None
                             trace.clear();publish_paths();trace_dirty=False
                             pending=None;exact_tf.reset();next_sample=0.
-                            start_planner()
+                            start_planner(combined=True)
+                        elif action=="prepare" and duration>0:
+                            if phase not in ("idle","prepare_failed","prepared"):raise RuntimeError("Reset or stop playback before preparing.")
+                            origin,duration,speed=preview_clock(tracks.values(),product_x)
+                            boundaries=preview_boundaries(tracks.values(),origin,duration,speed)
+                            elapsed=0.;checked_mode=False
+                            queue_preparation()
                         elif action=="pause":
                             started=None;approach_started=None
+                            if phase in ("preparing","planning","cancelling"):
+                                prepare_at=None;superseded=True
+                                if planner is not None:
+                                    (directory/"approach-stop").touch();phase="cancelling"
+                                else:phase="prepare_failed";prepare_error="Approach preparation cancelled. Retry or Reset."
                         elif action=="reset":
                             pending=None;exact_tf.reset();next_sample=0.
                             started=None;elapsed=0.;phase="idle"
@@ -502,6 +540,7 @@ def run(directory):
                             # Explicit simulation reset, not a planned motion.
                             current_q={s:np.asarray(nominal,float).copy() for s in STATIONS}
                             trace.clear();publish_paths();trace_dirty=False
+                            queue_preparation()
                         elif action=="seek":
                             if phase!="painting":raise RuntimeError("Press Play before seeking.")
                             fraction=float(cmd["fraction"])
@@ -518,29 +557,43 @@ def run(directory):
                 now=time.monotonic()
                 if planner is not None and planner.poll() is not None:
                     code=planner.returncode;planner=None
-                    if phase=="cancelling":
-                        phase="idle";event("approach",message="Approach planning cancelled")
+                    if superseded:
+                        if phase=="cancelling":
+                            phase="prepare_failed";prepare_error="Approach preparation cancelled. Retry or Reset."
+                        # A newer file selection or Reset owns the next request.
                     elif code:
-                        phase="idle"
+                        phase="prepare_failed"
                         error=directory/"approach-error.txt"
-                        event("error",message=error.read_text() if error.is_file() else f"MoveGroup approach planner exited ({code})")
+                        prepare_error=error.read_text() if error.is_file() else f"MoveGroup approach planner exited ({code})"
+                        event("error",message=prepare_error)
                     else:
-                        result=json.loads((directory/"approach-result.json").read_text())
-                        if result.get("combined_sampled_collision_passed") is not True:
-                            raise RuntimeError("Missing synchronized three-robot collision result")
-                        certified_times=np.asarray(result["sample_times"],float)
-                        if (certified_times.ndim!=1 or len(certified_times)<2 or not np.isfinite(certified_times).all() or np.any(np.diff(certified_times)<=0) or certified_times[0]!=0. or certified_times[-1]!=duration):
-                            raise RuntimeError("Invalid combined collision clock")
-                        plans=result["plans"]
-                        if set(plans)!=set(planner_request["goals"]):raise RuntimeError("Incomplete MoveGroup approach result")
-                        for station,plan in plans.items():
-                            if (not np.allclose(plan["joints"][0],planner_request["starts"][station],atol=1e-9,rtol=0) or
-                                    not np.allclose(plan["joints"][-1],planner_request["goals"][station],atol=1e-9,rtol=0)):
-                                raise RuntimeError("MoveGroup approach result endpoint mismatch")
-                        schedule=ApproachSchedule(plans,planner_request["starts"])
-                        phase="approach";approach_elapsed=0.;approach_started=now
-                        pending=None;exact_tf.reset();next_sample=0.
-                        event("approach",message=f"Combined cell preflight passed · {schedule.duration:.2f}s approach · conveyor held")
+                        try:
+                            result=json.loads((directory/"approach-result.json").read_text())
+                            candidate=accept_prepared_approach(result,planner_request)
+                            if planner_key!=approach_key(tracks,current_q,origin):
+                                raise ValueError("Replay inputs changed during approach preparation")
+                            if planner_request["scope"]=="combined":
+                                certified_times=np.asarray(result["sample_times"],float)
+                                if (certified_times.ndim!=1 or len(certified_times)<2 or not np.isfinite(certified_times).all() or np.any(np.diff(certified_times)<=0) or certified_times[0]!=0. or certified_times[-1]!=duration):
+                                    raise ValueError("Invalid combined collision clock")
+                                schedule=candidate
+                                phase="approach";approach_elapsed=0.;approach_started=now
+                                event("approach",message=f"Combined cell preflight passed · {schedule.duration:.2f}s approach · conveyor held")
+                            else:
+                                if len(prepared_cache)>=8:prepared_cache.pop(next(iter(prepared_cache)))
+                                prepared_cache[planner_key]=candidate
+                                schedule=candidate;phase="prepared";approach_elapsed=0.
+                                event("approach",message=f"Initial approaches ready · {schedule.duration:.2f}s · press Play")
+                            pending=None;exact_tf.reset();next_sample=0.
+                        except (OSError,ValueError,KeyError,TypeError) as exc:
+                            schedule=None;phase="prepare_failed";prepare_error=str(exc)
+                            event("error",message=prepare_error)
+                if planner is None and prepare_at is not None and now>=prepare_at:
+                    prepare_at=None
+                    try:start_planner()
+                    except (OSError,RuntimeError,ValueError) as exc:
+                        phase="prepare_failed";prepare_error=str(exc)
+                        event("error",message=prepare_error)
                 if pending is None and now>=next_sample:
                     recording=started is not None and phase=="painting"
                     approaching=phase=="approach" and approach_started is not None
@@ -587,9 +640,9 @@ def run(directory):
                     publish_paths();trace_dirty=False;last_trace_publish=now
                 if now-last_state>=.1:
                     event("state",ready=True,domain=DOMAIN,tf_verified=3,models=3,
-                          elapsed=elapsed,duration=duration,x=x,playing=started is not None or approach_started is not None or phase=="planning",
-                          phase=phase,checked_mode=checked_mode,approach_elapsed=approach_elapsed,approach_duration=schedule.duration if schedule else 0.,
-                          planning_detail=(directory/"approach-progress.txt").read_text() if phase=="planning" and (directory/"approach-progress.txt").is_file() else "",
+                          elapsed=elapsed,duration=duration,x=x,playing=started is not None or approach_started is not None,
+                          phase=phase,approach_ready=phase=="prepared",planner_active=planner is not None,prepare_error=prepare_error,checked_mode=checked_mode,approach_elapsed=approach_elapsed,approach_duration=schedule.duration if schedule else 0.,
+                          planning_detail=(directory/"approach-progress.txt").read_text() if phase in ("planning","preparing") and planner is not None and not superseded and (directory/"approach-progress.txt").is_file() else "",
                           stations=states,verified_frames=verified_frames)
                     last_state=now
         except Exception as exc:

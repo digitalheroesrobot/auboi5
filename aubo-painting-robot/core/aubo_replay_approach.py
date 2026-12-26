@@ -143,3 +143,26 @@ class ApproachSchedule:
             if t>=offset:result[s]=sample_approach(plan,t-offset)
             offset+=duration
         return result
+
+
+def approach_key(tracks,starts,origin):
+    """Session-local cache identity; scene/model/settings never change in a replay session."""
+    from core.aubo_cell_collision import track_digest
+    return (float(origin),tuple((s,np.asarray(starts[s],dtype="<f8").tobytes()) for s in STATIONS),
+            tuple((s,track_digest(tracks[s])) for s in STATIONS if s in tracks))
+
+
+def accept_prepared_approach(result,request):
+    """Reject stale, incomplete or mismatched approach results before caching."""
+    if (result.get("request_id")!=request.get("request_id") or result.get("scope")!=request.get("scope")
+            or result.get("approach_sampled_collision_passed") is not True):
+        raise ValueError("Stale or incomplete MoveGroup approach result")
+    plans=result["plans"]
+    if set(plans)!=set(request["goals"]):raise ValueError("Incomplete MoveGroup approach result")
+    schedule=ApproachSchedule(plans,request["starts"])
+    for s,goal in request["goals"].items():
+        if not np.allclose(plans[s]["joints"][-1],goal,rtol=0,atol=1e-9):
+            raise ValueError("MoveGroup approach endpoint mismatch")
+    if request["scope"]=="combined" and result.get("combined_sampled_collision_passed") is not True:
+        raise ValueError("Missing synchronized collision result")
+    return schedule

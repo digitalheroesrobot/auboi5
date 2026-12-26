@@ -408,13 +408,19 @@ a fake viewer or silently opening an external window.
    Absolute conveyor World X aligns
    different CSV start times; the CAD product moves on this shared clock.
    Loading CSVs leaves the robot at its current simulated pose (initial on fresh startup).
-   **Play** is direct visualization: no new MoveIt collision preflight or
-   planned approach is requested. The product starts from the configured CAD
-   World X (or the earliest CSV X if starting later would skip paint), and
-   advances at the original conveyor speed. Each loaded arm displays its
-   first waypoint with spray off until its own recorded start X; the initial
-   pose change is a display jump, not a planned approach. Exact spray-window
-   boundaries are displayed even if the renderer falls behind.
+   Loading a CSV automatically prepares initial MoveGroup joint approaches
+   in the background, with the product held at the configured conveyor X
+   (or earliest recorded X if needed to avoid skipping paint). These new
+   approaches are retimed and collision checked against CAD, walls and held
+   peer arms; the already exported AT4/AT5 painting path is not rechecked.
+   Adding or clearing a CSV supersedes a stale preparation. **Play** is
+   enabled when the prepared approaches are ready and immediately animates
+   them, without making any planning requests. Then the conveyor moves at
+   the original speed; each robot starts painting at its recorded X.
+   Exact spray-window boundaries are displayed even if rendering is late.
+   Reset restores the nominal pose and reuses matching cached approaches
+   (or prepares new ones if inputs changed). Reset before replaying a
+   finished run; pause/resume and seeking remain available.
    **Validate & Play** is an optional separate action retaining the original
    combined sampled collision preflight and serial MoveGroup approaches in
    isolated domain 85, including scene-bound AT4 witness reuse. The conveyor
@@ -456,8 +462,9 @@ RViz displays actual ROS joint states and URDF transforms, not physics or a
 new collision certificate. No physical driver or trajectory action is started.
 AT4 alone does not certify approaches, stops, transfers or synchronized
 inter-robot collisions. AT5 is required for actual transfer motion. Replay
-accepts AT4 and AT5 pairs. Direct Play is not collision checked; the
-optional Validate & Play retains the sampled preflight. Neither playback
+accepts AT4 and AT5 pairs. Normal Play uses separately checked initial
+approaches, then visualizes the CSV without a new combined painting-path
+check; the optional Validate & Play retains the sampled preflight. Neither playback
 mode is continuous collision detection or a hardware execution certificate.
 
 The TCP configuration is shared using

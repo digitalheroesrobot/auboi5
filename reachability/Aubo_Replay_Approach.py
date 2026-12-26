@@ -12,7 +12,7 @@ import numpy as np
 
 WORKSPACE=Path(__file__).resolve().parents[1]
 sys.path[:0]=[str(WORKSPACE/"aubo-painting-robot"),str(WORKSPACE/"src/auboi5_painting_moveit")]
-from core.aubo_replay import STATIONS,load_track,clock
+from core.aubo_replay import STATIONS,load_track,clock,preview_clock
 from core.aubo_replay_approach import approach_path,smooth_approach,collision_samples
 from core.aubo_rviz import base_matrix
 from core.aubo_preview import joint_bounds,load_model
@@ -32,6 +32,9 @@ def run(root):
     directory=Path(root)
     settings=json.loads((directory/"settings.json").read_text())
     request=json.loads((directory/"approach-request.json").read_text())
+    scope=request.get("scope","combined")
+    if scope not in ("approach_only","combined"):raise ValueError("Unknown replay planning scope")
+    combined=scope=="combined"
     cancelled=False
     def cancel(*_):
         nonlocal cancelled
@@ -41,14 +44,15 @@ def run(root):
     lockpath=Path(tempfile.gettempdir())/f"auboi5-atx-{os.getuid()}-85.lock"
     with lockpath.open("a") as lock:
         try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        except BlockingIOError:raise RuntimeError("Another AUBO analysis owns the planning scene; retry Play when finished.")
+        except BlockingIOError:raise RuntimeError("Another AUBO analysis owns the planning scene; retry approach preparation when finished.")
         rclpy.init(args=[])
         for sig in (signal.SIGINT,signal.SIGTERM):signal.signal(sig,cancel)
         node=rclpy.create_node("auboi5_replay_approach_"+uuid.uuid4().hex[:8])
         scene=None
         try:
+            stop()
             product=settings.get("product_matrix")
-            if product is None:raise RuntimeError("Select the actual CAD product before combined collision preflight")
+            if product is None:raise RuntimeError("Select the actual CAD product before MoveGroup approach planning")
             v=f=None
             if product is not None:
                 with np.load(directory/"product.npz",allow_pickle=False) as mesh:v,f=mesh["vertices"],mesh["faces"]
@@ -67,10 +71,17 @@ def run(root):
                 tmp=directory/"approach-progress.tmp";tmp.write_text(message);tmp.replace(directory/"approach-progress.txt")
                 print("[RVIZ CELL] "+message,flush=True)
             for s,item in request["tracks"].items():
+                stop()
                 t=load_track(item["path"],s,offline,settings["workspace_conveyor_speed_mm_s"],bases[s],bases)
                 if track_digest(t)!=item["digest"]:raise RuntimeError("CSV/joint JSON changed after loading")
                 tracks[s]=t
-            if not np.allclose(clock(tracks.values()),[request["origin"],request["duration"],request["speed"]],atol=1e-9,rtol=0):raise RuntimeError("Combined conveyor clock mismatch")
+            expected_clock=clock(tracks.values()) if combined else preview_clock(tracks.values(),float(np.asarray(product)[0,3]))
+            if not np.allclose(expected_clock,[request["origin"],request["duration"],request["speed"]],atol=1e-9,rtol=0):raise RuntimeError("Replay conveyor clock mismatch")
+            if set(request["starts"])!=set(STATIONS) or set(request["goals"])!=set(tracks):
+                raise ValueError("Incomplete initial approach input")
+            for s,t in tracks.items():
+                if not np.array_equal(np.asarray(request["goals"][s],float),t.groups[0].joints[0]):
+                    raise ValueError(f"{s}: first waypoint changed after loading")
             def place(s,x):
                 transform=np.asarray(product,float).copy();transform[0,3]=float(x)
                 scene.place(np.linalg.inv(bases[s])@transform)
@@ -83,48 +94,53 @@ def run(root):
                 stop();scene.configure_workplace(s,bases[s],bases=bases,held=held)
                 place(s,request["origin"])
                 if not scene.valid(held[s]):raise RuntimeError(f"{s}: initial pose intersects CAD, self, wall or another held arm")
-            # Build and check the common sampled clock before starting motion.
-            goals={s:np.asarray(request["goals"].get(s,held[s]),float) for s in STATIONS}
-            samples=[]
-            screen=ReplayScreen(guard,v,f,product,bases,scene.background)
-            try:
-                known={s:known_witnesses(scene_digest(v,f,product,offline,mesh_path,scene.background,
-                           signature(s,bases[s],bases))) for s in STATIONS}
-            except (OSError,ValueError,TypeError) as exc:
-                progress(f"Optional AT4 witness cache unavailable; using local/live checks: {exc}")
-                known={s:set() for s in STATIONS}
-            pending={s:[] for s in STATIONS}; reused=proven=0
-            progress("Checking shared conveyor clock and robot separation locally")
-            for i,(t,qs) in enumerate(synchronized_samples(tracks,goals,request["origin"],request["duration"],request["speed"])):
-                stop()
-                conflict=guard.conflict(bases,qs)
-                if conflict:raise RuntimeError(f"Combined schedule conflict at {t:.3f}s, World X={request['origin']+t*request['speed']:.6f}m: {conflict}")
-                samples.append((t,qs))
-                x=request["origin"]+t*request["speed"]
+            certified_times=None
+            if combined:
+                # Build and check the common sampled clock before starting motion.
+                goals={s:np.asarray(request["goals"].get(s,held[s]),float) for s in STATIONS}
+                samples=[]
+                screen=ReplayScreen(guard,v,f,product,bases,scene.background)
+                try:
+                    known={s:known_witnesses(scene_digest(v,f,product,offline,mesh_path,scene.background,
+                               signature(s,bases[s],bases))) for s in STATIONS}
+                except (OSError,ValueError,TypeError) as exc:
+                    progress(f"Optional AT4 witness cache unavailable; using local/live checks: {exc}")
+                    known={s:set() for s in STATIONS}
+                pending={s:[] for s in STATIONS}; reused=proven=0
+                progress("Checking shared conveyor clock and robot separation locally")
+                for i,(t,qs) in enumerate(synchronized_samples(tracks,goals,request["origin"],request["duration"],request["speed"])):
+                    stop()
+                    conflict=guard.conflict(bases,qs)
+                    if conflict:raise RuntimeError(f"Combined schedule conflict at {t:.3f}s, World X={request['origin']+t*request['speed']:.6f}m: {conflict}")
+                    samples.append((t,qs))
+                    x=request["origin"]+t*request["speed"]
+                    for s in STATIONS:
+                        if exact_witness(tracks.get(s),x,qs[s],known[s]):reused+=1
+                        elif screen.clear(s,bases[s],qs[s],x):proven+=1
+                        else:pending[s].append((t,qs[s]))
+                    if i%500==0:progress(f"Local synchronized check: {i+1} samples")
+                # Already validated exact knots and proven disjoint envelopes
+                # need no duplicate live service call. Only ambiguous or new
+                # states are escalated. Unloaded/held robots are included.
+                progress(f"Reused {reused} AT4 states; {proven} locally clear; {sum(map(len,pending.values()))} unresolved states")
                 for s in STATIONS:
-                    if exact_witness(tracks.get(s),x,qs[s],known[s]):reused+=1
-                    elif screen.clear(s,bases[s],qs[s],x):proven+=1
-                    else:pending[s].append((t,qs[s]))
-                if i%500==0:progress(f"Local synchronized check: {i+1} samples")
-            # Already validated exact knots and proven disjoint envelopes
-            # need no duplicate live service call. Only ambiguous or new
-            # states are escalated. Unloaded/held robots are included.
-            progress(f"Reused {reused} AT4 states; {proven} locally clear; {sum(map(len,pending.values()))} unresolved states")
-            for s in STATIONS:
-                if not pending[s]:continue
-                scene.configure_workplace(s,bases[s],bases=bases,include_peers=False)
-                for i,(t,q) in enumerate(pending[s]):
-                    stop();place(s,request["origin"]+t*request["speed"])
-                    if not scene.valid(q):
-                        raise RuntimeError(f"{s}: unresolved CAD/self/wall collision at common t={t:.3f}s, World X={request['origin']+t*request['speed']:.6f}m")
-                    if i%25==0:progress(f"{s}: checking only unresolved states {i+1}/{len(pending[s])}")
+                    if not pending[s]:continue
+                    scene.configure_workplace(s,bases[s],bases=bases,include_peers=False)
+                    for i,(t,q) in enumerate(pending[s]):
+                        stop();place(s,request["origin"]+t*request["speed"])
+                        if not scene.valid(q):
+                            raise RuntimeError(f"{s}: unresolved CAD/self/wall collision at common t={t:.3f}s, World X={request['origin']+t*request['speed']:.6f}m")
+                        if i%25==0:progress(f"{s}: checking only unresolved states {i+1}/{len(pending[s])}")
+                    scene.verify()
                 scene.verify()
-            scene.verify()
-            certified_times=[t for t,_ in samples]
-            progress("Combined painting clock passed; planning serial initial approaches")
+                certified_times=[t for t,_ in samples]
+                progress("Combined painting clock passed; planning serial initial approaches")
+            else:
+                progress("Preparing MoveGroup approaches only · existing AT4/AT5 painting data reused")
             for s in STATIONS:
                 if s not in request["goals"]:continue
                 stop()
+                progress(f"{s}: planning initial MoveGroup approach")
                 start=np.asarray(request["starts"][s],float);goal=np.asarray(request["goals"][s],float)
                 if start.shape!=(6,) or goal.shape!=(6,) or not np.isfinite([start,goal]).all():raise ValueError("Invalid approach joints")
                 scene.configure_workplace(s,bases[s],bases=bases,held=held)
@@ -172,6 +188,7 @@ def run(root):
                 # still requires the original dense MoveIt collision validation.
                 for name,plan in sorted(candidates,key=lambda item:item[1]["times"][-1]):
                     stop()
+                    progress(f"{s}: checking initial approach ({name})")
                     try:samples=collision_samples(plan)
                     except ValueError:continue
                     if np.any(samples<bounds[:,0]-1e-9) or np.any(samples>bounds[:,1]+1e-9):continue
@@ -193,7 +210,10 @@ def run(root):
             finally:
                 node.destroy_node()
                 if rclpy.ok():rclpy.shutdown()
-        (directory/"approach-result.json").write_text(json.dumps(dict(plans=plans,combined_sampled_collision_passed=True,sample_times=certified_times),allow_nan=False))
+        stop()
+        (directory/"approach-result.json").write_text(json.dumps(dict(
+            plans=plans,scope=scope,request_id=request.get("request_id"),approach_sampled_collision_passed=True,
+            combined_sampled_collision_passed=combined,sample_times=certified_times),allow_nan=False))
 
 if __name__=="__main__":
     root=Path(sys.argv[1])
