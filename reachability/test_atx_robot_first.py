@@ -181,7 +181,7 @@ class RobotFirstTests(unittest.TestCase):
                 return np.asarray(x)
             def __getattr__(self,k):return getattr(np,k)
         fake=Fake();self.backend.cp=fake
-        with patch("ATX_Robot_First.qualify_six_axis_backend",return_value=True):
+        with patch("Compute_Backend.qualify_six_axis_backend",return_value=True):
             actual=batch_fk(self.model,q,self.backend,lambda:None)
             self.assertEqual(self.backend.gpu_calls,1)
             for a,b in zip(actual,expected):np.testing.assert_allclose(a,b,atol=1e-12)

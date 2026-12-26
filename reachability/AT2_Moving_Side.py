@@ -4,6 +4,7 @@ Every original source row is solved at its scheduled product station and
 checked against the live simulation scene. AT4 must independently certify
 the continuous motion, dynamics, surface corridor and dense collisions.
 """
+from Compute_Backend import batch_fk_cpu
 import time
 from types import SimpleNamespace
 from pathlib import Path
@@ -81,9 +82,9 @@ def solve_moving(model,poses,clock,axis,conveyor,initial,velocity,acceleration,
                 path=[]
                 from Waypoint_Alternatives import axial_roll_deg
                 rotations=Rotation.from_quat(moving[:,3:]).as_matrix()
-                for j,p,r in zip(q,moving[:,:3],rotations):
+                points,actual_rotations,*_=batch_fk_cpu(model,q,stop)
+                for j,p,r,actual,orientation in zip(q,moving[:,:3],rotations,points,actual_rotations):
                     stop()
-                    actual,orientation,*_=model.fk(j)
                     ep=float(np.linalg.norm(actual-p));ea=float(np.linalg.norm(orientation[:,2]-r[:,2]))
                     roll_error=float(axial_roll_deg(r,orientation))
                     if ep>1e-5 or ea>1e-4 or abs(roll_error)>roll+1e-6:break
@@ -207,7 +208,7 @@ def preflight(session,request,stop=lambda:None):
             raise PlanRejected(f"{exc}; AT2 diagnostic saved to {capture}") from exc
         # Keep original TCP and spray axis. Use actual free axial rolls as
         # AT4's warm-start orientation, not a fabricated stationary solution.
-        poses[:,3:]=Rotation.from_matrix([model.fk(j)[1] for j in q]).as_quat()
+        poses[:,3:]=Rotation.from_matrix(batch_fk_cpu(model,q,stop)[1]).as_quat()
         session.place(transform);session.verify()
         return dict(status=STATUS,robot=ANALYSIS_ROBOT,frame=session.frame,joint_names=list(LEFT_JOINTS),
              model_signature=signature,world_x_m=x,at2_speed_range_mm_s=[timing["speed"]*1000]*2,

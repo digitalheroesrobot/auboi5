@@ -274,6 +274,75 @@ def qualify_six_axis_backend(model, backend, stop=lambda:None):
 
 
 
+def batch_fk_cpu(model, joints, stop=lambda:None):
+    """Bounded FP64 CPU FK for *every* original sample, in original order.
+
+    Native AxialIK uses the same SciPy rotation-vector conversion as scalar
+    FK. Non-native models keep their scalar semantics. No scene, validity
+    or trajectory certificate is cached; CUDA is not used by this API.
+    """
+    from scipy.spatial.transform import Rotation
+    q=np.asarray(joints,dtype=np.float64)
+    if q.ndim!=2:
+        raise ValueError("FK batch requires a joint matrix")
+    if not len(q):
+        return (np.empty((0,3)),np.empty((0,3,3)),
+                np.empty((0,3,q.shape[1])),np.empty((0,3,q.shape[1])))
+    adapter=getattr(model,"fk_batch_cpu",None)
+    if adapter is not None:
+        return adapter(q,stop)
+    if not _native_chain(model) or q.shape[1]!=len(model.lower):
+        values=[]
+        for row in q:
+            stop()
+            values.append(model.fk(row))
+        return tuple(np.asarray(v) for v in zip(*values))
+    parts=[]
+    for begin in range(0,len(q),512):
+        stop()
+        rows=q[begin:begin+512]; n=len(rows)
+        p=np.zeros((n,3));r=np.broadcast_to(np.eye(3),(n,3,3)).copy()
+        origins=np.zeros((n,q.shape[1],3));axes=np.zeros_like(origins)
+        for xyz,rotation,index,axis in model.chain:
+            p=p+(r@xyz[:,None])[:,:,0]
+            r=r@rotation
+            if index is not None:
+                origins[:,index]=p
+                axes[:,index]=(r@axis[:,None])[:,:,0]
+                r=r@Rotation.from_rotvec(rows[:,index,None]*axis).as_matrix()
+        jp=np.cross(axes,p[:,None,:]-origins).transpose(0,2,1)
+        ja=np.cross(axes,r[:,None,:,2]).transpose(0,2,1)
+        parts.append((p,r,jp,ja))
+    stop()
+    return tuple(np.concatenate(v,axis=0) for v in zip(*parts))
+
+
+def batch_fk_proposals(model, joints, backend, stop=lambda:None):
+    """Chunked GPU proposal FK, with vectorized CPU fallback and model parity."""
+    q=np.asarray(joints,dtype=np.float64)
+    if not _native_chain(model) or q.ndim!=2 or q.shape[1]!=6 or not len(q):
+        return batch_fk_cpu(model,q,stop)
+    if backend.cp is None or len(q)<32 or not qualify_six_axis_backend(model,backend,stop):
+        backend.cpu_calls+=1
+        return batch_fk_cpu(model,q,stop)
+    parts=[]
+    for begin in range(0,len(q),2048):
+        stop()
+        rows=q[begin:begin+2048]; n=len(rows)
+        def packed(xp):
+            p,r,jp,ja=_batch_fk(xp,model.chain,xp.asarray(rows))
+            return xp.concatenate((p,r.reshape(n,9),jp.reshape(n,18),ja.reshape(n,18)),axis=1)
+        def cpu():
+            p,r,jp,ja=batch_fk_cpu(model,rows)
+            return np.concatenate((p,r.reshape(n,9),jp.reshape(n,18),ja.reshape(n,18)),axis=1)
+        x=backend.run("batched FK/Jacobian proposals",cpu,packed,size=n,threshold=32,
+                      check=lambda v:v.shape==(n,48) and np.isfinite(v).all())
+        parts.append(x)
+    stop()
+    x=np.concatenate(parts)
+    return x[:,:3],x[:,3:12].reshape(-1,3,3),x[:,12:30].reshape(-1,3,6),x[:,30:48].reshape(-1,3,6)
+
+
 def candidate_fk_points(model, points, backend, stop=lambda:None):
     """FK seed matching only, never the authoritative collision/pose validator."""
     points=np.asarray(points,dtype=np.float64)
@@ -283,11 +352,7 @@ def candidate_fk_points(model, points, backend, stop=lambda:None):
         stop()
         q=points[begin:begin+2048]
         def cpu():
-            values=[]
-            for x in q:
-                stop()
-                values.append(model.fk(x)[0])
-            return np.asarray(values)
+            return batch_fk_cpu(model,q,stop)[0]
         if not hasattr(model,"chain") or (len(getattr(model,"lower",()))==6 and (not _native_chain(model)
                 or (len(q)>=128 and backend.cp is not None and not qualify_six_axis_backend(model,backend,stop)))):
             result.append(cpu())

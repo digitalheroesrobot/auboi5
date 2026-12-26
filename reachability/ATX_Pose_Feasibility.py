@@ -54,15 +54,58 @@ def _job(task):
     return _solve(_MODEL, task)
 
 
-def _fast_batch(model, tasks, scene, pool, workers, stop, *, hole_ik_only=False):
+def _analytic_fast_pass(model,tasks,scene,stop,*,hole_ik_only=False):
+    """Use exact finite AUBO axial branches before iterative multi-start IK.
+
+    Only the verified native coaxial chain is eligible. One nearest in-limit
+    branch per pose is tried, with the same independent CPU FK and scene gate.
+    Unsuccessful or colliding proposals keep the original numerical fallback.
+    """
+    from Compute_Backend import _native_chain
+    from Aubo_Axial_Analytic import dimensions, axial_branches, TURN
+    accepted=[None]*len(tasks)
+    if not _native_chain(model) or len(model.lower)!=6:return accepted
+    geom=dimensions(model)
+    if geom is None:return accepted
+    indices=[];verified=[]
+    for i,(p,r,seeds) in enumerate(tasks):
+        stop()
+        if not len(seeds):continue
+        ref=np.asarray(seeds[0],float)
+        if ref.shape!=(6,) or not np.isfinite(ref).all():continue
+        choices=axial_branches(model,p,r,geom,float(np.clip(ref[5],model.lower[5],model.upper[5])))
+        ranked=[]
+        for q in choices:
+            lo=np.ceil((model.lower-q)/TURN);hi=np.floor((model.upper-q)/TURN)
+            if np.any(lo>hi):continue
+            q=q+TURN*np.clip(np.rint((ref-q)/TURN),lo,hi)
+            ranked.append((float(np.linalg.norm(q-ref)),q))
+        if not ranked:continue
+        q=min(ranked,key=lambda item:item[0])[1]
+        value=_checked(model,q,p,r)
+        if value is not None:indices.append(i);verified.append(value)
+    if verified:
+        joints=[v["joints_rad"] for v in verified]
+        many=getattr(scene,"valid_many",None)
+        valid=([True]*len(joints) if hole_ik_only else
+               many(joints) if many is not None else [scene.valid(q) for q in joints])
+        if len(valid)!=len(verified):raise RuntimeError("Incomplete ATX collision batch")
+        for i,value,ok in zip(indices,verified,valid):
+            stop()
+            if ok:accepted[i]=value
+    return accepted
+
+
+def _fast_batch(model, tasks, scene, pool, workers, stop, *, hole_ik_only=False, initial_accepted=None):
     """Same ordered seeds/admission as V1, but stop solving a pose upon PASS.
 
     Each pose is independent; a round may solve/check multiple poses against
     the SAME verified station. Never cache a collision reply or skip CPU FK.
     """
     count=len(tasks)
-    accepted=[None]*count
-    pending=list(range(count))
+    accepted=(initial_accepted.copy() if initial_accepted is not None else
+              _analytic_fast_pass(model,tasks,scene,stop,hole_ik_only=hole_ik_only))
+    pending=[i for i,v in enumerate(accepted) if v is None]
     # V1 deduplicates within the fallback seed list (not against the first).
     seen=[[] for _ in tasks]
     max_seeds=max((len(t[2]) for t in tasks),default=0)
@@ -337,10 +380,18 @@ def scan(model, poses, product, robot, lo, hi, step, scene, *,
                 positions=origin[chunk]+(x-product[0,3])*axis
                 rs=rotations[chunk]
                 seeds=[hints.get(int(i),scene.arm) for i in chunk]
-                gpu=axial_gpu_seed_batch(model,positions,rs,seeds,backend,stop)
+                analytical=(_analytic_fast_pass(model,[(p,r,[seed]) for p,r,seed in zip(positions,rs,seeds)],
+                              scene,stop,hole_ik_only=hole_ik_only) if engine=="v2" else [None]*len(chunk))
+                pending=[i for i,v in enumerate(analytical) if v is None]
+                gpu={}
+                if pending:
+                    proposed=axial_gpu_seed_batch(model,positions[pending],rs[pending],
+                        [seeds[i] for i in pending],backend,stop)
+                    if len(proposed)==len(pending):gpu=dict(zip(pending,proposed))
                 tasks=[]
                 for j,(p,r,seed) in enumerate(zip(positions,rs,seeds)):
-                    proposals=([gpu[j]] if len(gpu)==len(chunk) else [])+list(model.seeds(seed,4))
+                    proposals=([] if analytical[j] is not None else
+                               ([gpu[j]] if j in gpu else [])+list(model.seeds(seed,4)))
                     tasks.append((p,r,proposals))
                 if engine=="v2":
                     # A large GPU launch need not make CPU cancellation and
@@ -350,7 +401,8 @@ def scan(model, poses, product, robot, lo, hi, step, scene, *,
                         stop()
                         if time.monotonic()-start >= budget_s:break
                         part=chunk[begin:begin+cpu_chunks]
-                        values=_fast_batch(model,tasks[begin:begin+cpu_chunks],scene,pool,workers,stop,hole_ik_only=hole_ik_only)
+                        values=_fast_batch(model,tasks[begin:begin+cpu_chunks],scene,pool,workers,stop,
+                            hole_ik_only=hole_ik_only,initial_accepted=analytical[begin:begin+cpu_chunks])
                         for i,value in zip(part,values):
                             i=int(i)
                             entry["checked_ids"].append(i)

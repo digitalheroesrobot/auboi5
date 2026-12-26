@@ -4,6 +4,7 @@ Imported samples are immutable. Reconstruct the joint interpolation explicitly
 and certify it again. No ROS calls, controller commands or hardware authority
 in this module. Collision and optional MoveIt proposal callbacks are injected.
 """
+from Compute_Backend import batch_fk_cpu
 from Joint_Dimensions import joint_count
 import math
 import numpy as np
@@ -77,9 +78,9 @@ def reconstruct(group, model, limits, stop):
         raise PlanRejected("Invalid imported painting samples")
     local=ts-ts[0]
     rot=Rotation.from_quat(xyz[:,3:])
-    for i,j in enumerate(q):
+    points,matrices,*_=batch_fk_cpu(model,q,stop)
+    for i,(p,r) in enumerate(zip(points,matrices)):
         stop()
-        p,r,*_=model.fk(j)
         # AT4 exported actual FK, not requested pose; pair mismatches are
         # evidence of stale model or mismatched files, not a planning target.
         if np.linalg.norm(p-xyz[i,:3])>1e-5 or (rot[i].inv()*Rotation.from_matrix(r)).magnitude()>1e-4:
@@ -109,9 +110,9 @@ def dense_paint_check(plan, group, model, samples, stop):
     target=np.column_stack([np.interp(samples,t,pose[:,k]) for k in range(3)])
     rotations=interpolation(samples)
     joints=plan["spline"](samples)
-    for i,now in enumerate(samples):
+    points,matrices,*_=batch_fk_cpu(model,joints,stop)
+    for i,(now,p,r) in enumerate(zip(samples,points,matrices)):
         stop()
-        p,r,*_=model.fk(joints[i])
         if (np.linalg.norm(p-target[i])>.0005 or
                 (rotations[i].inv()*Rotation.from_matrix(r)).magnitude()>math.radians(.5)):
             raise PlanRejected(f"Group {group['group_id']}: reconstructed painting leaves captured TCP corridor at {now:.6f}s")
@@ -470,8 +471,8 @@ def export_schedule(phases, model, settings, robot_name):
             if not len(local):
                 raise PlanRejected("Transfer interval too short to export an interior sample")
             absolute=(start+local).tolist()
-            q=s(local);fk=[model.fk(j) for j in q]
-            poses=np.array([np.r_[p,Rotation.from_matrix(r).as_quat()] for p,r,*_ in fk])
+            q=s(local);p,r,*_=batch_fk_cpu(model,q)
+            poses=np.column_stack((p,Rotation.from_matrix(r).as_quat()))
             xs=[origin+speed*t for t in absolute]
             # AT4's scalar velocity is in m/s. For a spray-off transfer,
             # report the sampled TCP travel distance / full assigned gap,

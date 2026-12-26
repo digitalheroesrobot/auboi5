@@ -4,6 +4,7 @@ All joints use radians and TCP geometry uses metres. No ROS dependencies.
 Strict retime preserves requested cruise speed. The explicit adaptive policy
 may use a bounded 100–150 mm/s cruise profile, never relaxed joint limits.
 """
+from Compute_Backend import batch_fk_cpu
 from Joint_Dimensions import joint_count, aubo_context
 import math
 import numpy as np
@@ -215,7 +216,7 @@ def retime(points, model, velocity, acceleration, *, paint_speed=None, jerk=None
             knot,joint=invalid[0]
             raise PlanRejected(f"Position limit exceeded at source joint knot {knot+1}, "
                                f"joint {joint+1}; requested painting speed preserved")
-        p = np.array([model.fk(x)[0] for x in q])
+        p = batch_fk_cpu(model,q)[0]
         lengths = np.linalg.norm(np.diff(p,axis=0),axis=1)
         if np.any(lengths<1e-8):
             raise PlanRejected("Pure rotation/zero TCP translation requires a separately designed stroke")
@@ -412,7 +413,7 @@ def _short_stroke_retime(points,model,velocity,acceleration,speed,jerk,geometry_
             or not np.isfinite(q).all() or np.any(q<model.lower) or np.any(q>model.upper)
             or not np.isfinite(speed) or speed<=0):
         raise PlanRejected("Invalid short-stroke geometry or live limits")
-    lengths=np.linalg.norm(np.diff([model.fk(x)[0] for x in q],axis=0),axis=1)
+    lengths=np.linalg.norm(np.diff(batch_fk_cpu(model,q)[0],axis=0),axis=1)
     if not np.isfinite(lengths).all() or np.any(lengths<1e-8):
         raise PlanRejected("Degenerate short stroke")
     s=np.r_[0.,np.cumsum(lengths)]
@@ -461,6 +462,9 @@ class SurfaceSpeedModel:
     def fk(self,q):
         p,r,jac,axis_jac=self.model.fk(q)
         return p+self.distance*r[:,2],r,jac+self.distance*axis_jac,axis_jac
+    def fk_batch_cpu(self,q,stop):
+        p,r,jac,axis_jac=batch_fk_cpu(self.model,q,stop)
+        return p+self.distance*r[:,:,2],r,jac+self.distance*axis_jac,axis_jac
 
 
 class _ArcLengthJointPath:
@@ -475,7 +479,7 @@ class _ArcLengthJointPath:
         grids=[np.linspace(a,b,n+1)[:-1] for a,b,n in zip(parameter,parameter[1:],counts)]
         t=np.r_[np.concatenate(grids),parameter[-1]]
         q=path(t); dq=path(t,1)
-        g=np.asarray([np.linalg.norm(model.fk(x)[2]@v) for x,v in zip(q,dq)])
+        g=np.linalg.norm((batch_fk_cpu(model,q)[2]@dq[:,:,None])[:,:,0],axis=1)
         if not np.isfinite(g).all() or np.min(g)<1e-4:
             raise PlanRejected("Cannot invert a stationary TCP arc-length segment")
         length=np.r_[0.,np.cumsum(.5*(g[1:]+g[:-1])*np.diff(t))]
@@ -509,7 +513,7 @@ def retime_actual_tcp_arc(points,model,velocity,acceleration,*,paint_speed,jerk=
         if jerk.shape!=(joint_count(),) or np.isnan(jerk).any() or np.any(jerk<=0):
             raise PlanRejected("Invalid live jerk limits")
     q=clean_positions(points,model)
-    xyz=np.asarray([model.fk(a)[0] for a in q])
+    xyz=batch_fk_cpu(model,q)[0]
     s=np.r_[0.,np.cumsum(np.linalg.norm(np.diff(xyz,axis=0),axis=1))]
     if len(q)<2 or np.any(np.diff(s)<1e-8):
         raise PlanRejected("Degenerate TCP arc-length path")
@@ -557,7 +561,7 @@ def retime_side_window(points, model, velocity, acceleration, *, paint_speed, wi
             or (j is not None and (j.shape!=(joint_count(),) or np.isnan(j).any() or np.any(j<=0)))
             or np.any(q<model.lower-1e-9) or np.any(q>model.upper+1e-9)):
         raise PlanRejected("Invalid side adaptive window or joint path")
-    xyz=np.asarray([model.fk(x)[0] for x in q])
+    xyz=batch_fk_cpu(model,q)[0]
     lengths=np.linalg.norm(np.diff(xyz,axis=0),axis=1)
     if not np.isfinite(lengths).all() or lengths.sum()<=1e-8:
         raise PlanRejected("Degenerate side TCP path")
@@ -663,7 +667,7 @@ def retime_exterior_window(points, model, velocity, acceleration, *, paint_speed
             or (j is not None and (j.shape!=(joint_count(),) or np.isnan(j).any() or np.any(j<=0)))
             or np.any(q<model.lower-1e-9) or np.any(q>model.upper+1e-9)):
         raise PlanRejected("Invalid exterior adaptive window or joint path")
-    xyz=np.asarray([model.fk(x)[0] for x in q])
+    xyz=batch_fk_cpu(model,q)[0]
     lengths=np.linalg.norm(np.diff(xyz,axis=0),axis=1)
     delta=np.abs(np.diff(q,axis=0))
     if not np.isfinite(lengths).all() or lengths.sum()<=1e-8:
@@ -1276,9 +1280,9 @@ def validate_paint_geometry(plan, model, poses, samples, *, position_tol=.0005,
             return (expected.inv()*actual).magnitude()
         a,b=expected.as_matrix()[...,2],actual.as_matrix()[...,2]
         return np.arctan2(np.linalg.norm(np.cross(a,b),axis=-1),np.sum(a*b,axis=-1))
-    fk=[model.fk(q) for _,q in samples]
-    points=np.array([x[0] for x in fk])
-    rotations=Rotation.from_matrix(np.array([x[1] for x in fk]))
+    points,matrices,jacobians,axis_jacobians=batch_fk_cpu(model,np.asarray([q for _,q in samples]))
+    fk=list(zip(points,matrices,jacobians,axis_jacobians))
+    rotations=Rotation.from_matrix(matrices)
     matched=[0]
     def match(index, sample):
         return (np.linalg.norm(points[sample]-xyz[index])<=position_tol and

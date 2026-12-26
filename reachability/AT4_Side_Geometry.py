@@ -10,6 +10,7 @@ dense AT4 validator is the sole admission gate.
 import copy
 import time
 import numpy as np
+from Compute_Backend import batch_fk_cpu
 from scipy.interpolate import BPoly, CubicSpline
 from scipy.ndimage import gaussian_filter1d
 from scipy.optimize import brentq, LinearConstraint, minimize
@@ -122,7 +123,7 @@ def balanced_surface_guide(p0,p1,h0,h1,d0,d1,r0,r1,alpha):
 
 def _revised(poses, model, q):
     base=Rotation.from_quat(poses[:,3:])
-    roll=np.array([axial_roll_deg(r,model.fk(j)[1]) for r,j in zip(base.as_matrix(),q)])
+    roll=np.array([axial_roll_deg(r,a) for r,a in zip(base.as_matrix(),batch_fk_cpu(model,q)[1])])
     return base*Rotation.from_rotvec(np.column_stack((np.zeros((len(roll),2)),np.radians(roll))))
 
 
@@ -144,9 +145,9 @@ def _insertion_candidates(curve,t,u,poses,reference,hits,dist,velocity,offset,mo
             middle=np.concatenate([local[:-1]+f*np.diff(local) for f in (.25,.5,.75)])
             samples=np.unique(np.r_[samples,local[1:-1],middle])
         q=curve(samples)
-        fk=[model.fk(j) for j in q]
-        points=np.array([x[0] for x in fk])-offset-samples[:,None]*velocity
-        rotation=Rotation.from_matrix([x[1] for x in fk])
+        points,matrices,*_=batch_fk_cpu(model,q,stop)
+        points=points-offset-samples[:,None]*velocity
+        rotation=Rotation.from_matrix(matrices)
         edge=xyz[i+1]-xyz[i]
         denom=edge@edge
         if denom<1e-16:continue
@@ -199,9 +200,9 @@ def _targeted_clock(model,t,q,bounds,limits,velocity,stop):
     n=len(t)
     lo,hi,floor=bounds
     qdot=[]
-    for joints in q:
+    _,_,jps,jas=batch_fk_cpu(model,q,stop)
+    for jp,ja in zip(jps,jas):
         stop()
-        _,_,jp,ja=model.fk(joints)
         qdot.append(np.linalg.lstsq(np.vstack((jp,.25*ja)),np.r_[velocity,np.zeros(3)],rcond=1e-9)[0])
     qdot=np.asarray(qdot)
     acc=CubicSpline(t,q,axis=0)(t,2)/limits[1]

@@ -1,4 +1,5 @@
 """Simulation-only moving-product scheduling, separate from stationary AT2/AT3."""
+from Compute_Backend import batch_fk_cpu
 from Joint_Dimensions import joint_count, aubo_context
 import csv
 import math
@@ -143,6 +144,16 @@ class RelativeModel:
         p,r,jac,ja=self.model.fk(sample[:-1])
         if self.progress is not None: self.progress.advance()
         return p-self.offset-self.velocity*sample[-1],r,np.column_stack((jac,-self.velocity)),np.column_stack((ja,np.zeros(3)))
+    def fk_batch_cpu(self,samples,stop):
+        p,r,jac,ja=batch_fk_cpu(self.model,samples[:,:-1],stop)
+        if self.progress is not None:
+            for _ in samples:
+                stop()
+                self.progress.advance()
+        n=len(samples)
+        return (p-self.offset-samples[:,-1,None]*self.velocity,r,
+                np.concatenate((jac,np.broadcast_to(-self.velocity[None,:,None],(n,3,1))),axis=2),
+                np.concatenate((ja,np.zeros((n,3,1))),axis=2))
 
 
 class RelativeSpline:
@@ -365,14 +376,10 @@ def hole_arc_guide(points,poses,model,duration,speed,stop,*,sample_step=.0175):
     q=clean_positions(points)
     if len(q)!=len(poses) or len(q)<4:
         return None
-    fk=[]
-    for row in q:
-        stop()
-        fk.append(model.fk(row))
-    xyz=np.array([f[0] for f in fk])
+    xyz,rotations,*_=batch_fk_cpu(model,q,stop)
     axes=Rotation.from_quat(np.asarray(poses)[:,3:]).as_matrix()[:,:,2]
     if (np.max(np.linalg.norm(xyz-np.asarray(poses)[:,:3],axis=1))>.0005
-            or np.any(np.einsum("ni,ni->n",axes,np.array([f[1][:,2] for f in fk]))<np.cos(np.radians(.5)))):
+            or np.any(np.einsum("ni,ni->n",axes,rotations[:,:,2])<np.cos(np.radians(.5)))):
         return None
     arc=np.r_[0.,np.cumsum(np.linalg.norm(np.diff(xyz,axis=0),axis=1))]
     if np.any(np.diff(arc)<1e-8):
@@ -393,9 +400,8 @@ def hole_arc_guide(points,poses,model,duration,speed,stop,*,sample_step=.0175):
     joints=guide(ts/duration*length)
     derivatives=guide(ts/duration*length,1)*length/duration
     samples=[]
-    for row,rate in zip(joints,derivatives):
+    for p,r,jp,ja,rate in zip(*batch_fk_cpu(model,joints,stop),derivatives):
         stop()
-        p,r,jp,ja=model.fk(row)
         samples.append((p,r,jp@rate,ja@rate))
     return ts,source_times,joints,samples
 
@@ -507,11 +513,7 @@ def paint_candidate(ref, poses, check, model, limits, offset, velocity, stop, ik
     # exact CPU FK once; moving IK and dense validation are still independent.
     stationary=ref["spline"](ts)
     if "_at4_reference_fk" not in ref:
-        fk=[]
-        for q in stationary:
-            stop()
-            fk.append(model.fk(q)[:2])
-        ref["_at4_reference_fk"]=fk
+        ref["_at4_reference_fk"]=list(zip(*batch_fk_cpu(model,stationary,stop)[:2]))
     reference_fk=ref["_at4_reference_fk"]
     targets=[(p+offset+velocity*t,r) for (p,r),t in zip(reference_fk,ts)]
     errors=[]
@@ -949,9 +951,7 @@ def moving_pose_reference(points, poses, model, duration, speed, stop, spacing=.
         # same exact stationary curve, rather than imposing uniform TCP speed.
         knots=np.unique(np.r_[gt,clock]);ts=np.unique(np.r_[knots,np.linspace(0.,duration,max(2,math.ceil(duration/.005)+1))])
         if len(ts)>30000:raise PlanRejected("Adaptive side moving pose proposal exceeds knot budget")
-        seed=spline(ts);fk=[]
-        for row in seed:
-            stop();fk.append(model.fk(row)[:2])
+        seed=spline(ts);fk=list(zip(*batch_fk_cpu(model,seed,stop)[:2]))
         return dict(times=ts,positions=seed,spline=spline,duration=duration,paint=True,
             cruise_speed=speed,ramp=0.,speed_profile=adaptive_profile,side_max_speed=side_max_speed,
             _at4_reference_fk=fk,_at4_pose_proposal=True,_at4_ordered_source_times=clock)
@@ -963,11 +963,8 @@ def moving_pose_reference(points, poses, model, duration, speed, stop, spacing=.
         source_times=u*duration
     xyz=np.column_stack([np.interp(fractions,u,poses[:,i]) for i in range(3)])
     rotations=Slerp(u,Rotation.from_quat(poses[:,3:]))(fractions).as_matrix()
-    fk=[]
-    for row in q:
-        stop()
-        p,r,*_=model.fk(row)
-        fk.append(p if surface_distance_m is None else p+surface_distance_m*r[:,2])
+    p,r,*_=batch_fk_cpu(model,q,stop)
+    fk=p if surface_distance_m is None else p+surface_distance_m*r[:,:,2]
     arc=np.r_[0.,np.cumsum(np.linalg.norm(np.diff(fk,axis=0),axis=1))]
     keep=np.r_[True,np.diff(arc)>1e-10]
     if arc[-1]<=1e-8 or keep.sum()<2: raise PlanRejected("Degenerate AT2 seed arc")
@@ -1035,9 +1032,9 @@ def moving_side_reference(section,source,transform,x,settings,model,timing,stop)
     # No trust in the previous process's IK, collision or dynamics outcome.
     axis=np.asarray(settings["axis"],float)
     rotations=Rotation.from_quat(poses[:,3:]).as_matrix()
-    for t,j,p,r in zip(clock,q,poses,rotations):
+    points,matrices,*_=batch_fk_cpu(model,q,stop)
+    for t,p,r,xyz,rot in zip(clock,poses,rotations,points,matrices):
         stop()
-        xyz,rot,*_=model.fk(j)
         if (np.linalg.norm(xyz-p[:3]-axis*settings["conveyor"]*t)>1e-5+1e-9
                 or np.linalg.norm(rot[:,2]-r[:,2])>1e-4+1e-9):
             raise PlanRejected("Moving side AT2 seed no longer matches source pose")
@@ -1445,8 +1442,10 @@ def export_csv(path, phases, model, settings):
             for index,(start,plan,item) in enumerate(phases):
                 times=sample_times(plan,settings["conveyor"])
                 if not paint_only and index<len(phases)-1: times=times[:-1]
-                for t in times:
-                    q=plan["spline"](t); p,r,jac,_=model.fk(q)
+                if not len(times):continue
+                qs=np.asarray([plan["spline"](t) for t in times])
+                points,rotations,jacs,_=batch_fk_cpu(model,qs)
+                for t,q,p,r,jac in zip(times,qs,points,rotations,jacs):
                     rel=np.linalg.norm(jac@plan["spline"](t,1)-np.asarray(settings["axis"])*settings["conveyor"])
                     writer.writerow([f"{start+t:.17g}","PAINT" if item else "TRANSFER",
                         item["group"] if item else "",item["stroke"] if item else "",int(item is not None),

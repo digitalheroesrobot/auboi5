@@ -6,6 +6,7 @@ hardware or execution certificates. The independent AT2/AT4 gates remain.
 """
 import time
 import numpy as np
+from Compute_Backend import batch_fk_cpu
 from scipy.interpolate import BPoly, CubicSpline
 from scipy.spatial.transform import Rotation
 
@@ -67,9 +68,10 @@ def screen(model, rows, transform, axis, conveyor, window, speed, maximum,
         mids=(clock[:-1]+clock[1:])*.5
         geom=0.
         hits,dist=check.at4_surface_fit
-        for i,(at,joints) in enumerate(zip(mids,curve(mids))):
+        points,rotations,*_=batch_fk_cpu(model,curve(mids),check_time)
+        for i,(at,p,r) in enumerate(zip(mids,points,rotations)):
             check_time()
-            p,r,*_=model.fk(joints);p=p-at*velocity
+            p=p-at*velocity
             edge=reference[i+1,:3]-reference[i,:3]
             f=float(np.clip((p-reference[i,:3])@edge/(edge@edge),0.,1.))
             hit=hits[i]+f*(hits[i+1]-hits[i])
@@ -118,7 +120,7 @@ def screen(model, rows, transform, axis, conveyor, window, speed, maximum,
             # Match the reference orientation used by AT2: actual axial roll
             # of the exact IK branch on the immutable source clock.
             reference=poses.copy()
-            reference[:,3:]=Rotation.from_matrix([model.fk(j)[1] for j in q]).as_quat()
+            reference[:,3:]=Rotation.from_matrix(batch_fk_cpu(model,q,check_time)[1]).as_quat()
             clock=t.copy()
             for k in range(5 if refine else 3):
                 check_time()

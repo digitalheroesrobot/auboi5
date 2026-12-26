@@ -222,6 +222,16 @@ not three independently running MoveIt sessions.
   numerical proposals across ATX–AT5, with automatic CPU fallback and
   unchanged exact CPU and live MoveIt certification. See
   [GPU acceleration](reachability/GPU_ACCELERATION.md).
+- The shared bounded FP64 batch engine computes FK and Jacobians for all
+  original joint witnesses across ATX, AT2, AT4 and AT5. The verified
+  coaxial six-axis model also uses analytical axial IK before iterative
+  ATX search; rejected or unsupported branches retain numerical fallback.
+  CUDA is used for qualified numerical proposals, not live collision
+  admission. CPU certification batches evaluate the same rotation-vector
+  chain as scalar FK; all source rows, collision samples, derivative hulls,
+  tolerances, and fixed conveyor clocks remain mandatory. No GPU is needed
+  to benefit from vectorization. Whole-stage runtime is still dependent on
+  live MoveIt service latency and CAD checks.
 - Apply the selected ATX groups and finish the spray path. Run **ANALYSE TRAJECTORY 2** for the fixed-X preflight, or **ANALYSE TRAJECTORY 3** to search candidate X stations. Then run **ANALYSE TRAJECTORY 4** for moving-conveyor painting validation and the matched compensated CSV/joint JSON.
 - **OPTIMIZE SIDE SURFACE** (AUBO i5) now runs a robot-first optimizer:
   global candidate stroke order, analytical IK branch seeds, cubic joint

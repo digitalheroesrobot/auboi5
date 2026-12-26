@@ -7,6 +7,7 @@ singular rows and reduced roll limits fall back to the existing numerical IK.
 Every proposed knot is independently checked with the actual model FK.
 No ROS, collisions, motion commands or dynamics certification.
 """
+from Compute_Backend import batch_fk_cpu
 from itertools import product
 import numpy as np
 from scipy.spatial.transform import Rotation
@@ -59,10 +60,14 @@ def axial_branches(model,position,rotation,geometry,final_joint):
                 q4=beta-q2+q3
                 q=np.array([q1,q2,q3,q4,q5,final_joint])
                 q[:5]=(q[:5]+np.pi)%TURN-np.pi
-                p,r,*_=model.fk(q)
-                if np.linalg.norm(p-position)>1e-6 or np.linalg.norm(r[:,2]-axis)>1e-5:continue
-                if not any(np.max(np.abs(q-old))<1e-9 for old in result):result.append(q)
-    return result
+                result.append(q)
+    if not result:return []
+    points,rotations,*_=batch_fk_cpu(model,np.asarray(result))
+    checked=[]
+    for q,p,r in zip(result,points,rotations):
+        if np.linalg.norm(p-position)>1e-6 or np.linalg.norm(r[:,2]-axis)>1e-5:continue
+        if not any(np.max(np.abs(q-old))<1e-9 for old in checked):checked.append(q)
+    return checked
 
 
 def _wraps(q,lo,hi):
@@ -130,9 +135,9 @@ def candidates(model,poses,times,initial,velocity,jump_limit,roll_limit,stop,*,m
         # Equivalent full-turn offsets have identical physical geometry.
         if any(np.max(np.abs((q-old+np.pi)%TURN-np.pi))<1e-7 for old in emitted):continue
         path=[]
-        for j,(values,p,r) in enumerate(zip(q,poses[:,:3],rotations)):
+        points,actual_rotations,*_=batch_fk_cpu(model,q,stop)
+        for values,p,r,actual,orientation in zip(q,poses[:,:3],rotations,points,actual_rotations):
             stop()
-            actual,orientation,*_=model.fk(values)
             ep=float(np.linalg.norm(actual-p));ea=float(np.linalg.norm(orientation[:,2]-r[:,2]))
             if ep>1e-5 or ea>1e-4 or np.any(values<lower) or np.any(values>upper):break
             roll=float(np.degrees(np.arctan2((r.T@orientation)[1,0],(r.T@orientation)[0,0])))
@@ -180,9 +185,8 @@ def track_branch(model,positions,rotations,guide,stop):
     q=np.c_[q1,q2,q3,beta-q2+q3,q5,guide[:,5]]
     q+=TURN*np.rint((guide-q)/TURN)
     if np.any(q<model.lower) or np.any(q>model.upper):return None
-    for j,p,r in zip(q,positions,rotations):
-        stop()
-        actual,orientation,*_=model.fk(j)
-        if np.linalg.norm(actual-p)>1e-5 or np.linalg.norm(orientation[:,2]-r[:,2])>1e-4:
-            return None
+    actual,orientation,*_=batch_fk_cpu(model,q,stop)
+    if (np.any(np.linalg.norm(actual-positions,axis=1)>1e-5)
+            or np.any(np.linalg.norm(orientation[:,:,2]-axis,axis=1)>1e-4)):
+        return None
     return q

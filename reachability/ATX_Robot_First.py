@@ -20,7 +20,7 @@ from Aubo_Axial_Analytic import dimensions, candidates, axial_branches
 from AT4_Side_Timing import clock_bounds, feasible_clock, global_path_clock, dynamic_demand
 from AT4_Planner import (check_bounds, check_side_corridor, surface_check,
                          sample_times, RelativeModel, RelativeSpline)
-from Compute_Backend import get_backend, qualify_six_axis_backend, _batch_fk, _native_chain
+from Compute_Backend import get_backend, batch_fk_proposals
 from Painting_Timing import PlanRejected, validate_paint_geometry, SIDE_ADAPTIVE_PROFILE
 
 
@@ -36,24 +36,7 @@ class Proposal:
 
 
 def batch_fk(model,q,backend,stop):
-    """The exact same FP64 chain arithmetic for GPU and vectorized CPU."""
-    stop()
-    q=np.asarray(q,float)
-    if not _native_chain(model):
-        return tuple(np.asarray(v) for v in zip(*(model.fk(j) for j in q)))
-    def packed(xp):
-        p,r,jp,ja=_batch_fk(xp,model.chain,xp.asarray(q))
-        return xp.concatenate((p,r.reshape(len(q),9),jp.reshape(len(q),18),ja.reshape(len(q),18)),axis=1)
-    qualified=backend.cp is not None and qualify_six_axis_backend(model,backend,stop)
-    if qualified:
-        x=backend.run("robot-first B-spline FK/Jacobians",lambda:packed(np),
-            packed,size=len(q),threshold=32,
-            check=lambda x:x.shape==(len(q),48) and np.isfinite(x).all())
-    else:
-        backend.cpu_calls+=1
-        x=packed(np)
-    stop()
-    return x[:,:3],x[:,3:12].reshape(-1,3,3),x[:,12:30].reshape(-1,3,6),x[:,30:48].reshape(-1,3,6)
+    return batch_fk_proposals(model,q,backend,stop)
 
 
 def _fit(model,poses,hits,gaps,clock,seed,velocity,corridor,limits,minimum,maximum,
