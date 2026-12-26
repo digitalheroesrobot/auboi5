@@ -1063,19 +1063,82 @@ def finalized_timing_rows(records, factor):
     return result
 
 
-def report_timing(route, conveyor_mm_s):
-    """Display provisional geometry length and required selected-window cruise."""
-    if route.get("side_partials"):
-        parts=route["side_partials"]
+def report_metrics(route, conveyor_mm_s, *, start_x=None, end_x=None, edited=False):
+    """Read-only ATX planning metrics; never infer a validated motion route.
+
+    Use the cached dense standard guide where possible, and do not count
+    jumps between rejected controls or distinct strokes as painting distance.
+    """
+    route = route or {}
+    x0 = route.get("start_x_m") if start_x is None else start_x
+    x1 = route.get("end_x_m") if end_x is None else end_x
+    conveyor = float(conveyor_mm_s)
+    seconds = ((x1-x0)*1000./conveyor
+               if x0 is not None and x1 is not None and x1>x0
+               and math.isfinite(conveyor) and conveyor>0 else None)
+    result = dict(conveyor=conveyor if math.isfinite(conveyor) and conveyor>0 else None,
+                  window=seconds,length=None,time=None,speed=None,speed_range=None,
+                  status="No route for selected area; distance and velocity unavailable.")
+    if edited:
+        result["status"]="Unconfirmed X area — confirm to calculate route distance and velocity."
+        return result
+    parts=route.get("side_partials")
+    if parts:
         length=sum(p["length_mm"] for p in parts)
-        seconds=sum(p["painting_time_s"] for p in parts)
+        time=sum(p["painting_time_s"] for p in parts)
         speeds=[p["speed_mm_s"] for p in parts]
-        return f"Scheduled length {length:.3f} mm · paint time {seconds:.3f} s · velocity {min(speeds):.3f}–{max(speeds):.3f} mm/s (provisional)"
-    if route.get("single_station") or conveyor_mm_s<=0:
-        return "Single station: no positive conveyor window; timing calculated on Apply."
-    seconds=(route["end_x_m"]-route["start_x_m"])*1000./conveyor_mm_s
-    if seconds<=0:return "No positive conveyor window."
-    points=np.asarray([p["nozzle_mm"] for p in route["poses"]],float)
-    length=float(np.linalg.norm(np.diff(points,axis=0),axis=1).sum())
-    return (f"Selected conveyor window {seconds:.3f} s · sparse length estimate {length:.3f} mm · "
-            f"estimated required velocity {length/seconds:.3f} mm/s. Exact CAD route timing on Apply.")
+        result.update(length=length,time=time,speed=length/time if time>0 else None,
+                      speed_range=(min(speeds),max(speeds)),
+                      status=("Unscheduled preview only; no executable route." if route.get("preview_only")
+                              else "Scheduled side-surface proposal; AT2/AT4 validation required."))
+        return result
+    poses=route.get("poses",[])
+    if not poses:
+        return result
+    from itertools import groupby
+    chosen={p.get("pose_id",i) for i,p in enumerate(poses)}
+    source=route.get("source_poses",poses)
+    guides=route.get("_standard_strokes",{})
+    length=0.
+    segments=0
+    dense=True
+    def key(p):
+        return (p.get("surface_id"),p.get("standard_stroke_index"))
+    for (_,si),group in groupby(source,key=key):
+        controls=list(group)
+        raw=guides.get(si)
+        for accepted,run in groupby(controls,key=lambda p:p.get("pose_id") in chosen if "pose_id" in p else True):
+            run=list(run)
+            if not accepted or len(run)<2:continue
+            internal=bool(raw and raw.get("pattern","").startswith("internal_"))
+            if raw and all("standard_point_index" in p for p in run):
+                points=raw["points"]
+                lo,hi=run[0]["standard_point_index"],run[-1]["standard_point_index"]
+                if internal and len(run)==len(controls):lo,hi=0,len(points)-1
+                xyz=[p["surface" if internal else "nozzle"] for p in points[lo:hi+1]]
+            else:
+                dense=False
+                xyz=[p["nozzle_mm"] for p in run]
+            if len(xyz)<2:continue
+            length+=float(np.linalg.norm(np.diff(np.asarray(xyz,float),axis=0),axis=1).sum())
+            segments+=1
+    if segments:
+        result.update(length=length,time=seconds,speed=length/seconds if seconds else None,
+                      status=("Dense guide estimate" if dense else "Sparse path estimate")+
+                      (" — not a confirmed route" if route.get("preview_only") else "")+
+                      "; excludes unplanned connections. Exact CAD route timing on Apply.")
+    if seconds is None:
+        result["status"]+=" No positive conveyor window; moving velocity unavailable."
+    return result
+
+
+def report_timing(route, conveyor_mm_s):
+    """Text equivalent for route previews and older callers."""
+    m=report_metrics(route,conveyor_mm_s)
+    if m["length"] is None:return m["status"]
+    if m["speed_range"]:
+        lo,hi=m["speed_range"]
+        return f"Scheduled length {m['length']:.3f} mm · paint time {m['time']:.3f} s · velocity {lo:.3f}–{hi:.3f} mm/s (provisional)"
+    if m["speed"] is None:return f"Path length {m['length']:.3f} mm · {m['status']}"
+    return (f"Selected conveyor window {m['window']:.3f} s · path length estimate {m['length']:.3f} mm · "
+            f"estimated required velocity {m['speed']:.3f} mm/s. {m['status']}")

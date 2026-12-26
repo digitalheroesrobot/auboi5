@@ -6,7 +6,7 @@ import pyvista as pv
 from pyvistaqt import QtInteractor
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import (QDialog,QVBoxLayout,QHBoxLayout,QLabel,QComboBox,
-    QPushButton,QFileDialog,QMessageBox,QTabWidget,QWidget,QCheckBox)
+    QPushButton,QFileDialog,QMessageBox,QTabWidget,QWidget,QCheckBox,QGridLayout,QGroupBox)
 from core.standard_waypoints import preview_world_points
 from ui.standard_waypoints_dialog import _apply_camera
 from ui.atx_group_graph import ATXGroupGraph
@@ -75,6 +75,20 @@ class ATXPoseReport(QDialog):
             desc=f"{len(s['solutions'])}/{len(result['poses'])} {self.pass_label}" if s else "untested"
             self.station.addItem(f"X={x:.5f} m · {desc}",i)
         layout.addWidget(self.station)
+        timing_box=QGroupBox("Selected group — painting timing")
+        timing_layout=QGridLayout(timing_box)
+        self.timing_values={}
+        for i,(key,title) in enumerate((
+                ("length","Painting distance"),("window","Conveyor window"),
+                ("time","Painting time"),("speed","Painting speed / velocity"),
+                ("conveyor","Conveyor speed"))):
+            timing_layout.addWidget(QLabel(title),0,i)
+            value=QLabel("—"); value.setStyleSheet("font-weight: bold;")
+            timing_layout.addWidget(value,1,i)
+            self.timing_values[key]=value
+        self.timing_status=QLabel();self.timing_status.setWordWrap(True)
+        timing_layout.addWidget(self.timing_status,2,0,1,5)
+        layout.addWidget(timing_box)
         self.tabs=QTabWidget(self); layout.addWidget(self.tabs,1)
         self.graph=ATXGroupGraph(result,self,availability=availability)
         self.tabs.addTab(self.graph,"Group availability vs X")
@@ -153,8 +167,43 @@ class ATXPoseReport(QDialog):
         self.tabs.setCurrentIndex(0)
         self.sync_window()
 
+    def refresh_timing(self, *, edited=False):
+        from core.atx_route_draft import report_metrics
+        gid=self.graph.groups.currentData()
+        route=next((r for r in self.routes if r["group"]==gid),None)
+        if route is None:
+            route=next((r["preview_route"] for r in self.failed_groups
+                        if r["group"]==gid and r.get("preview_route")),None)
+            if route is not None:route=dict(route,preview_only=True)
+        grid=self.result["world_x_m"]
+        lo,hi=self.window_start.currentData(),self.window_end.currentData()
+        start,end=(grid[lo],grid[hi]) if lo is not None and hi is not None else (None,None)
+        settings=getattr(self.parent(),"world_robot_settings",{})
+        conveyor=settings.get("workspace_conveyor_speed_mm_s",0.)
+        if route is None and gid in self._side_groups and gid not in self._excluded_groups:
+            # Deferred side groups still have design controls. Display their
+            # design length as an estimate, never as a scheduled stroke.
+            poses=[p for p in self.result["poses"] if p["group_id"]==gid]
+            geometry=self.result.get("_standard_geometry") or {}
+            route=dict(poses=poses,source_poses=poses,preview_only=True,
+                       _standard_strokes={i:s for i,s in enumerate(geometry.get("strokes",[]))
+                                          if int(s["surface_group_id"])==gid})
+        m=report_metrics(route,conveyor,start_x=start,end_x=end,edited=edited)
+        if not edited and gid not in self._selected_windows and not any(r["group"]==gid for r in self.routes):
+            m["status"]="Displayed X range is not confirmed. "+m["status"]
+        for key,unit in (("length","mm"),("window","s"),("time","s"),
+                         ("speed","mm/s"),("conveyor","mm/s")):
+            value=m[key]
+            label="—" if value is None else f"{value:.3f} {unit}"
+            if key=="speed" and m["speed_range"]:
+                a,b=m["speed_range"]
+                if abs(a-b)>1e-9:label=f"{a:.3f}–{b:.3f} {unit}"
+            self.timing_values[key].setText(label)
+        self.timing_status.setText(m["status"])
+
     def window_edited(self,*_):
         self._window_dirty=True
+        self.refresh_timing(edited=True)
         self.window_info.setText("X area changed — click Use selected X area to check every sampled station.")
         for name in ("save_button","finish_button"):
             button=getattr(self,name,None)
@@ -186,10 +235,6 @@ class ATXPoseReport(QDialog):
                  if route.get("side_partials") and route.get("uncovered_pose_ids") else "")+
                 (f" · Planned baseline envelope ±{route['side_baseline']['corridor_mm']:.1f} mm (coverage first)."
                  if route.get("side_baseline",{}).get("fixed_baseline") else ""))
-            from core.atx_route_draft import report_timing
-            settings=getattr(self.parent(),"world_robot_settings",{})
-            conveyor=float(settings.get("workspace_conveyor_speed_mm_s",0.))
-            self.window_info.setText(self.window_info.text()+"\n"+report_timing(route,conveyor))
             self.graph.plot.set_window(route["start_x_m"],route["end_x_m"])
             if hasattr(self,"route_choice"):
                 index=next(i for i,r in enumerate(self.routes) if r["group"]==gid)
@@ -212,6 +257,7 @@ class ATXPoseReport(QDialog):
         if hasattr(self,"route_choice"):
             idx=next((i for i,r in enumerate(self._preview_routes()) if r["group"]==gid),-1)
             if idx>=0:self.route_choice.setCurrentIndex(idx)
+        self.refresh_timing()
         if hasattr(self,"save_button"):self.save_button.setEnabled(bool(route))
         if hasattr(self,"finish_button"):self.finish_button.setEnabled(bool(self.routes))
 
@@ -351,7 +397,7 @@ class ATXPoseReport(QDialog):
             self.route_layout.addWidget(self.route_plot.interactor,1)
         self.route_info.setText(f"{len(route['covered_pose_ids'])}/{route['total']} sparse poses · "
             f"X {route['start_x_m']:.6f}–{route['end_x_m']:.6f} m · "
-            "Sparse controls only; speed and length calculated when applying ATX.\n"+
+            "Painting timing shown above; exact CAD route calculated on Apply.\n"+
             "; ".join(f"Surface {r['surface_id']}: {r['retained']}/{r['total']} poses"
                       for r in route.get("surface_pose_coverage",[])))
         if route.get("side_partials"):
