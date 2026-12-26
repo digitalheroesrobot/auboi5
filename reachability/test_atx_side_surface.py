@@ -300,7 +300,7 @@ class SideTests(unittest.TestCase):
         for st in c["stations"]:
             st["solutions"]=[r for r in st["solutions"] if r["pose_index"] not in (7,8)]
         route=select_sampled_groups(c)["groups"][0]
-        self.assertEqual([p["pose_id"] for p in unscheduled_anchors(route)],[7])
+        self.assertEqual([p["pose_id"] for p in unscheduled_anchors(route)],[7,8,9])
         self.assertEqual(set(route["covered_pose_ids"])|set(route["uncovered_reachable_pose_ids"]),set(range(1,8)))
         previous=0.
         for part in route["side_partials"]:
@@ -312,7 +312,7 @@ class SideTests(unittest.TestCase):
         self.assertAlmostEqual(route["spray_off_time_s"]+sum(p["painting_time_s"] for p in route["side_partials"]),route["available_time_s"])
         sparse=sparse_group_records(route,1.,np.eye(4),150.,context_signature(*self.mesh,self.profile,5.,45.))
         dense=finish_sparse_groups(sparse,*self.mesh,self.profile,5.,45.,1.,np.eye(4),.03,30.,300.,preferred_speed=150.)
-        self.assertEqual(len(recorded_unscheduled_points(dense,np.eye(4),1.)),1)
+        self.assertEqual(len(recorded_unscheduled_points(dense,np.eye(4),1.)),3)
         np.testing.assert_allclose(recorded_unscheduled_points(dense,np.eye(4),1.)[0],c["poses"][6]["nozzle_mm"])
         from core.trajectory_x_search import ordered_groups
         for part,rows in zip(route["side_partials"],ordered_groups(dense).values()):

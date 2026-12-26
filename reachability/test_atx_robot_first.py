@@ -114,6 +114,61 @@ class RobotFirstTests(unittest.TestCase):
                 self.assertEqual(len(clock),len(np.unique(expected)))
                 self.assertLessEqual(len(clock),2048)
 
+    def test_cad_feedback_projects_rejected_pose_without_mutating_targets(self):
+        from core.atx_side_manifold import projected_guards
+        from ATX_Robot_First import refit_with_cad
+        old=copy.deepcopy(self.part)
+        points=self.part["connected_points"];i=5
+        # A CAD-rejected pose is too close to the plane. The projected
+        # feedback must be a real checked witness, not a made-up hit.
+        p=np.array(points[i]["nozzle_mm"])+[0.,0.,20.]
+        quat=points[i]["quat_xyzw"]
+        self.assertIsNone(self.search.witness(p,quat))
+        result=projected_guards(self.dynamics,self.part,SimpleNamespace(clock=self.clock),
+            [(self.clock[i],p,quat,i,False)],self.tf,lambda:None)
+        self.assertIsNotNone(result)
+        gt,gp,gz=result
+        local=(gp-gt[:,None]*self.axis*self.conveyor)@self.R*1000.
+        self.assertIsNotNone(self.search.witness(local[0],quat))
+        self.assertEqual(self.part,old)
+        normals=-Rotation.from_quat(self.poses[:,3:]).as_matrix()[:,:,2]
+        proposals=optimize(self.model,self.poses,self.hits,np.zeros(len(self.clock),bool),self.clock,
+            self.axis*self.conveyor,self.corr,self.limits,self.initial,.05,.09,45.,.35,
+            budget=3.,seed=self.seed,backend=self.backend,max_proposals=1,surface_normals=normals)
+        self.assertTrue(proposals)
+        revised=refit_with_cad(self.model,self.poses,self.hits,np.zeros(len(self.clock),bool),proposals[0],
+            self.axis*self.conveyor,self.corr,self.limits,.05,.09,45.,.35,self.backend,lambda:None,result,normals)
+        self.assertTrue(np.isfinite(revised.curve(self.clock)).all())
+        np.testing.assert_array_equal(revised.clock,self.clock)
+        self.search.block=True
+        self.assertIsNone(projected_guards(self.dynamics,self.part,SimpleNamespace(clock=self.clock),
+            [(self.clock[i],p,quat,i,False)],self.tf,lambda:None))
+        self.assertEqual(self.part,old)
+
+    def test_feedback_loop_runs_before_independent_admission(self):
+        from core import atx_robot_first as adapter
+        scorer=SideDynamics.__new__(SideDynamics);scorer.product=np.eye(4)
+        scorer.robot_inverse=self.tf;scorer.axis=self.axis;scorer.conveyor=self.conveyor
+        _,rows,tf,corr,window=scorer._inputs(self.part)
+        old=copy.deepcopy(self.part)
+        materialize=adapter._materialize
+        calls=[]
+        def reject_first(dynamics,part,rows,transform,corridor,proposal,clock,indices,stop,feedback):
+            calls.append(1)
+            if len(calls)==1:
+                j=5;p=part["connected_points"][j]
+                feedback.append((float(proposal.clock[j]),np.asarray(p["nozzle_mm"])+[0.,0.,20.],
+                    p["quat_xyzw"],j,False))
+                return None
+            return materialize(dynamics,part,rows,transform,corridor,proposal,clock,indices,stop,feedback)
+        with patch("core.atx_robot_first._materialize",side_effect=reject_first):
+            trial,report=solve(self.dynamics,self.part,rows,tf,corr,window,15.,lambda:None)
+        self.assertGreaterEqual(report["robot_first_cad_feedback_rounds"],1,report)
+        self.assertIsNotNone(trial,report)
+        self.assertEqual(report["status"],"NUMERICAL_PAINT_PASS_ONLY")
+        audit(trial,trial["connected_points"],self.search,self.dynamics.profile,np.eye(4),self.conveyor)
+        self.assertEqual(self.part,old)
+
     def test_gpu_batch_and_cpu_fallback(self):
         q=np.tile(self.initial,(64,1))
         expected=batch_fk(self.model,q,self.backend,lambda:None)

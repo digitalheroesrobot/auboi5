@@ -74,6 +74,11 @@ def load_at5_groups(paths, conveyor_mm_s, robot_name):
                     raise ValueError("CSV and JSON timing, conveyor speed or joint shape differs")
                 clean.append([float(_number(v,"joint")) for v in q])
             imported.append(dict(group_id=gid,velocity=str(vel),joints=clean,entries=entries,**({"robot_model_sha256":digest,"model_signature":g["model_signature"]} if digest else {})))
+            if g.get("side_coverage_status")=="PARTIAL_TARGETS_PENDING":
+                pending=g.get("side_pending_coverage")
+                if not isinstance(pending,list) or not pending:
+                    raise ValueError("Partial side export is missing its recovery target IDs")
+                imported[-1].update(side_coverage_status="PARTIAL_TARGETS_PENDING",side_pending_coverage=pending)
     imported.sort(key=lambda g:g["entries"][0][1])
     if len(imported)<2:raise ValueError("AT5 requires at least two painting groups (one or multiple CSV pairs)")
     origin=imported[0]["entries"][0][1];result=[];previous_end=None
@@ -162,6 +167,13 @@ def build_at5_payload(phases, robot_name, source_groups):
             count+=1
     stream=io.StringIO(newline="")
     writer=csv.writer(stream);writer.writerow(AT5_COLUMNS);writer.writerows(rows)
+    # Coverage provenance originates in the input pair, not the simulation
+    # worker. Transfer validation cannot certify missing painting targets.
+    phases=[dict(g) for g in phases]
+    for i,source in enumerate(source_groups):
+        if source.get("side_coverage_status")=="PARTIAL_TARGETS_PENDING":
+            phases[2*i].update(side_coverage_status="PARTIAL_TARGETS_PENDING",
+                               side_pending_coverage=source["side_pending_coverage"])
     return dict(csv=stream.getvalue().encode("utf-8"),joints=json.dumps(phases,allow_nan=False,indent=2).encode("utf-8"),
                 groups=len(source_groups),transfers=count,samples=len(rows),duration_s=previous,robot_name=robot_name,
                 painting_live_limit_failures=[g["group_id"] for g in phases if g["phase"]=="PAINT" and not g["live_dynamics_passed"]],
@@ -179,6 +191,9 @@ def run_at5(paths, vertices, faces, base, settings, reachability_dir, *,
     def cancelled():return stop_event is not None and stop_event.is_set()
     if cancelled():raise RuntimeError("AT5 cancelled")
     groups=load_at5_groups(paths,settings["conveyor"]*1000,robot_name)
+    partial=[g["group_id"] for g in groups if g.get("side_coverage_status")=="PARTIAL_TARGETS_PENDING"]
+    if partial:log("[AT5 COVERAGE] Pending original side targets in painting groups "+", ".join(partial)+
+                   "; transfer validation does not complete their coverage.")
     directory=Path(reachability_dir).resolve()
     runtime=Robot1ReachabilityRuntime(directory.parent)
     with tempfile.TemporaryDirectory(prefix="aubo_at5_") as tmp:

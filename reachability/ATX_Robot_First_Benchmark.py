@@ -22,7 +22,7 @@ from Compute_Backend import get_backend
 from Painting_Timing import PlanRejected
 
 
-def replay(path,budget,mode,current):
+def replay(path,budget,mode,current,ray_normal_hypothesis=False):
     with zipfile.ZipFile(path) as archive:
         # Read only the two expected JSON entries; never extract anything.
         for key in ("request.json","kinematic_model.json"):
@@ -58,13 +58,20 @@ def replay(path,budget,mode,current):
     minimum=max(.05,nominal);maximum=max(minimum,maximum)
     cap=min(.350,float(s["paint_speed"]))
     backend=get_backend(mode);began=time.monotonic()
+    normals=None
+    if ray_normal_hypothesis:
+        # Archive has no true CAD normals. This explicitly tests only the
+        # numerical manifold objective under the archived nozzle-axis hypothesis.
+        normals=-Rotation.from_quat(poses[:,3:]).as_matrix()[:,:,2]
+        normals[gaps]=0.
     proposals=optimize(model,poses,hits,gaps,clock,velocity,corridor,limits,
         np.asarray(m["initial_joints"]),minimum,maximum,job["approved_tilt_deg"],cap,
-        budget=budget,backend=backend,max_proposals=12)
+        budget=budget,backend=backend,max_proposals=12,surface_normals=normals)
     summary=dict(status="NOT_CERTIFIED",profile="CURRENT_I5_SIMULATION" if current else "ARCHIVED",
         original_rows=len(rows),physical_rows=int((~gaps).sum()),virtual_connector_rows=int(gaps.sum()),
         window_s=float(clock[-1]),proposals=len(proposals),backend=backend.name,gpu_batches=backend.gpu_calls,
-        cpu_batches=backend.cpu_calls,CAD_mesh_present=False,live_collision_checked=False)
+        cpu_batches=backend.cpu_calls,CAD_mesh_present=False,live_collision_checked=False,
+        surface_normals="RAY_AXIS_HYPOTHESIS_ONLY" if ray_normal_hypothesis else "NOT_AVAILABLE")
     for proposal in proposals:
         if not proposal.ratio<=1.01:continue
         for subdivisions in (2,3,4):
@@ -105,8 +112,11 @@ def main():
     parser.add_argument("--budget",type=float,default=45.)
     parser.add_argument("--backend",choices=("auto","cpu","gpu"),default="auto")
     parser.add_argument("--current-i5-profile",action="store_true")
+    parser.add_argument("--ray-normal-hypothesis",action="store_true",
+                        help="Numerical experiment only: archive axes are not real CAD normals")
     args=parser.parse_args()
-    print(json.dumps(replay(args.archive,args.budget,args.backend,args.current_i5_profile),indent=2,allow_nan=False))
+    print(json.dumps(replay(args.archive,args.budget,args.backend,args.current_i5_profile,
+                            args.ray_normal_hypothesis),indent=2,allow_nan=False))
 
 
 if __name__=="__main__":main()

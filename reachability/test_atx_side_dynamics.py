@@ -169,6 +169,41 @@ class SelectionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"preview-only"):
             sparse_group_records(preview,1.,np.eye(4),20.,{})
 
+    def test_dynamic_failure_recovers_certified_partial_and_retains_originals(self):
+        from test_atx_side_continuous import PlaneSearch
+        from core.atx_route_draft import select_sampled_groups,sparse_group_records,finish_sparse_groups
+        from core.atx_catalogue import context_signature
+        f,cat=self.fixture();old=copy.deepcopy(cat["poses"])
+        def assess(part,refine=False):
+            good=len(part["pose_ids"])<9
+            part["side_dynamics"]=dict(status=PASS if good else "NOT_CERTIFIED",
+                ratio=.8 if good else 2.,geometry_error=.5 if good else 4.,reason="Joint acceleration")
+            return part
+        with patch("core.atx_group_connection.ConnectionSearch",return_value=PlaneSearch()), \
+             patch("core.atx_side_dynamics.SideDynamics") as cls:
+            cls.return_value.assess.side_effect=assess
+            result=select_sampled_groups(cat,selected_windows={1:(0,18)},side_context=f.context)
+        self.assertEqual(result["failed_groups"],[])
+        route=result["groups"][0]
+        self.assertTrue(route["coverage_recovery"])
+        self.assertEqual(route["coverage_status"],"PARTIAL_TARGETS_PENDING")
+        self.assertEqual(route["side_dynamics"]["status"],PASS)
+        retained=set(route["covered_pose_ids"]);pending=set(route["uncovered_pose_ids"])
+        self.assertTrue(retained and pending and not retained&pending)
+        self.assertEqual(retained|pending,set(range(1,10)))
+        self.assertEqual(cat["poses"],old)
+        self.assertEqual(route["start_x_m"],cat["world_x_m"][0])
+        self.assertEqual(route["end_x_m"],cat["world_x_m"][18])
+        sparse=sparse_group_records(route,1.,np.eye(4),150.,context_signature(*f.context))
+        with patch("core.atx_group_connection.ConnectionSearch",return_value=PlaneSearch()):
+            dense=finish_sparse_groups(sparse,*f.context,1.,np.eye(4),.03,20.,350.)
+        self.assertEqual({p["pose_id"] for p in dense[0]["_atx_side_unscheduled_anchors"]},pending)
+        self.assertEqual({i for r in dense for i in r["_atx_side_original_anchor_ids"]},retained)
+        from core.trajectory_4 import pending_side_coverage,at4_source_records
+        self.assertEqual(pending_side_coverage(dense),[dict(source_group=1,pending_pose_ids=sorted(pending))])
+        self.assertFalse(any("_atx_side_unscheduled_anchors" in r for r in at4_source_records(dense)))
+
+
     def test_unsupported_analytic_route_retains_legacy_validation(self):
         from test_atx_side_continuous import PlaneSearch
         from core.atx_route_draft import select_sampled_groups

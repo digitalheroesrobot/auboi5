@@ -57,6 +57,17 @@ def at4_source_records(records):
     return [{k:r[k] for k in fields if k in r} for r in records]
 
 
+def pending_side_coverage(records):
+    """Display-only recovery identity, never part of the motion certificate."""
+    pending={}
+    for row in records:
+        if "_atx_side_source_group" not in row:continue
+        gid=int(row["_atx_side_source_group"])
+        for anchor in row.get("_atx_side_unscheduled_anchors",[]):
+            pending.setdefault(gid,set()).add(int(anchor["pose_id"]))
+    return [dict(source_group=gid,pending_pose_ids=sorted(ids)) for gid,ids in sorted(pending.items()) if ids]
+
+
 def run_at4(groups, vertices, faces, base, settings, reachability_dir, *,
             stop_event=None, progress_callback=None, robot_name="robot1"):
     from core.robot1_reachability_runtime import Robot1ReachabilityRuntime
@@ -77,9 +88,13 @@ def run_at4(groups, vertices, faces, base, settings, reachability_dir, *,
             if isinstance(value,np.generic): return value.item()
             raise TypeError(f"Unsupported AT4 source metadata: {type(value).__name__}")
         # Only serialize fields consumed by the new planner, not VTK/UI objects.
-        jobs=[]
+        jobs=[];side_pending={}
         for g in groups:
             j=g["validated_job"]
+            pending=pending_side_coverage(j["source_records"])
+            if pending:
+                side_pending[str(g["group_id"])]=pending
+                log(f"[AT4 COVERAGE] Group {g['group_id']}: {sum(len(p['pending_pose_ids']) for p in pending)} original side targets pending recovery; validating selected subset only.")
             source=at4_source_records(j["source_records"])
             jobs.append(dict(group_id=g["group_id"],selected_x_m=g["selected_x_m"],
                  validated_job=dict(source_records=source,plan=j["plan"],
@@ -129,6 +144,7 @@ def run_at4(groups, vertices, faces, base, settings, reachability_dir, *,
                 or p.get("execution_preflight_required") is not True for p in phases)):
             raise RuntimeError("AT4 did not produce a painting-only validation result; no export. Update and restart the Control Station.")
         result=dict(phases=phases,csv=(root/"result.csv").read_bytes(),robot_name=robot_name)
+        if side_pending:result["side_pending_coverage"]=side_pending
         log("[AT4 EXPORT] Preparing matched compensated CSV and joint JSON")
         result["_export_payload"]=build_at4_export_payload(result)
         if stop_event is not None and stop_event.is_set(): raise RuntimeError("AT4 cancelled")
@@ -226,6 +242,10 @@ def compensated_export_rows(result):
                 joints=[], time_s=[], world_x_m=[], validation_scope="PAINT_ONLY_SIMULATION",
                 execution_preflight_required=True, executable=False)
         group = groups[gid]
+        pending=result.get("side_pending_coverage",{}).get(gid)
+        if pending:
+            group.update(side_coverage_status="PARTIAL_TARGETS_PENDING",
+                         side_pending_coverage=pending)
         robot=result.get("robot_name","robot1")
         if digest:
             group.update(robot_name=robot,joint_names=names,robot_family="aubo_i5_proxy",robot_model_sha256=digest,model_signature=p["model_signature"])

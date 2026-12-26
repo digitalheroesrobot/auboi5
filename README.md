@@ -241,14 +241,31 @@ not three independently running MoveIt sessions.
   hint FK/limits and every live MoveIt collision at its actual conveyor X.
   AT4 independently repeats exact continuous dynamics, paint geometry,
   speed, corridor and moving collision validation; AT5 remains mandatory.
-  The earlier fixed-baseline numerical optimizer remains an independent
-  fallback; unresolved routes stay preview-only. A numerical pass is never
-  a live RViz/MoveIt, paint-deposition or hardware certificate.
-  The optimizer is bounded (short candidate screens, up to 65 s for the
-  selected group's numerical refinement plus CAD/route searches). Use the
+  The side-only CAD-in-the-loop optimizer uses actual per-row surface
+  normals for clearance/incidence proposal costs, then projects rejected
+  source or guide poses onto nearby real CAD-checked poses and reoptimizes
+  the whole joint spline with these guards. The original target identities,
+  coverage and exact validation gates are not relaxed. The earlier
+  fixed-baseline numerical optimizer remains an independent fallback.
+  If the full retained route fails numerical screening, a bounded strip
+  partition search tries contiguous lower-coverage routes in the SAME
+  selected window. Only a CAD-checked, independently numerical-passing
+  subset can be offered for explicit partial-route approval. All omitted
+  original sparse targets (including unresolved reachability) remain as
+  recovery references; no claim of completed surface coverage is made.
+  AT2–AT5 still validate the selected subset; unresolved routes stay preview-only.
+  Pending original target IDs are also carried in the AT4/AT5 joint JSON
+  and reported during analysis, independently of the unchanged CSV motion
+  schema. The original ATX catalogue contains full recovery coordinates.
+  A numerical pass is never a live RViz/MoveIt, paint-deposition or hardware
+  certificate. The optimizer is bounded (short candidate screens, up to 65 s
+  for numerical refinement, up to 90 s additional subset recovery, plus
+  CAD/route searches). Use the
   existing compute setting or `AUBO_COMPUTE_BACKEND=cpu` to force CPU.
   For an authorized local AT4 failure archive, run
   `python reachability/ATX_Robot_First_Benchmark.py PATH_TO_ARCHIVE.zip --current-i5-profile`.
+  Add `--ray-normal-hypothesis` to exercise the new manifold costs using
+  archived nozzle axes as hypothetical normals (not measured CAD normals).
   The diagnostic reports numerical hypotheses only (archives contain no CAD
   mesh); it does not export motion files or certify a physical ray.
 - On baseline-first moving side strokes, AT4 tries a global acceleration-aware

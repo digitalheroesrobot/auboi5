@@ -66,9 +66,9 @@ def audit(part,points,search,profile,product,conveyor,stop=lambda:None):
             if (old is None or np.linalg.norm(np.asarray(old["surface_mm"])-target["surface_mm"])>1e-4
                     or not target_covered(target,p["nozzle_mm"],witness,search,profile,quat=p["quat_xyzw"])):
                 raise ValueError("Robot-first original physical witness lost coverage")
-    for a,b in zip(points,points[1:]):
+    for i,(a,b) in enumerate(zip(points,points[1:])):
         stop()
-        if search.segment(a,b) is None:raise ValueError("Robot-first CAD connection blocked")
+        if search.segment(a,b) is None:raise ValueError(f"Robot-first CAD connection blocked at edge {i+1}")
     arc=_arc(points);clock=np.asarray(part["robot_first_clock_s"],float)
     duration=(part["end_x_m"]-part["start_x_m"])/conveyor
     cap=float(part["robot_first_max_speed_mm_s"])
@@ -96,7 +96,7 @@ def _rows(points,refs,clock):
         _atx_side_robot_first=True,_atx_side_source_time_s=float(t)) for p,ref,t in zip(points,refs,clock)]
 
 
-def _materialize(dynamics,part,rows,transform,corridor,proposal,clock,indices,stop):
+def _materialize(dynamics,part,rows,transform,corridor,proposal,clock,indices,stop,feedback=None):
     from core.atx_side_fixed_baseline import target_covered
     from ATX_Robot_First import batch_fk
     from Compute_Backend import get_backend
@@ -109,7 +109,7 @@ def _materialize(dynamics,part,rows,transform,corridor,proposal,clock,indices,st
     quat=Rotation.from_matrix(rotation.T@r).as_quat()
     required=part["fixed_baseline_source_points"]
     source_idx={int(i):j for j,i in enumerate(indices)}
-    points=[];refs=[]
+    points=[];refs=[];failed=False
     for i,(pos,orientation) in enumerate(zip(local,quat)):
         stop()
         j=source_idx.get(i)
@@ -120,15 +120,19 @@ def _materialize(dynamics,part,rows,transform,corridor,proposal,clock,indices,st
         else:
             ref=required[j];gap=bool(ref.get("side_gap_connector"))
         w=search.gap_witness(pos,orientation) if gap else search.witness(pos,orientation)
-        if w is None:return None
+        invalid=w is None
+        if not invalid and not gap:
+            invalid=((ref is not None and not ref.get("connector_only")
+                      and not target_covered(ref,pos,w,search,profile,quat=orientation))
+                     or (j is not None and not target_covered(part["connected_points"][j],pos,w,search,profile,quat=orientation)))
+        if invalid:
+            if feedback is None:return None
+            feedback.append((float(clock[i]),pos,orientation,j,gap))
+            failed=True;continue
         if ref is None:ref=dict(w,connector_only=True,atx_pose_ids=[])
-        if not gap:
-            if not ref.get("connector_only") and not target_covered(ref,pos,w,search,profile,quat=orientation):
-                return None
-            if j is not None and not target_covered(part["connected_points"][j],pos,w,search,profile,quat=orientation):
-                return None
         points.append(dict(w,atx_pose_ids=list(ref.get("atx_pose_ids",[]))))
         refs.append(copy.deepcopy(ref))
+    if failed:return None
     arc=_arc(points);duration=clock[-1]
     if np.any(np.diff(arc)<=1e-8) or np.any(np.diff(arc)/np.diff(clock)>min(350.,dynamics.maximum*1000.)+1e-6):
         return None
@@ -164,7 +168,7 @@ def _materialize(dynamics,part,rows,transform,corridor,proposal,clock,indices,st
 
 
 def solve(dynamics,part,rows,transform,corridor,window,budget,stop):
-    from ATX_Robot_First import optimize,guide_clock,certify,refinement_edges
+    from ATX_Robot_First import optimize,guide_clock,certify,refinement_edges,refit_with_cad
     from AT2_Moving_Side import source_clock
     from Painting_Timing import PlanRejected
     from Compute_Backend import get_backend
@@ -175,33 +179,68 @@ def solve(dynamics,part,rows,transform,corridor,window,budget,stop):
     gaps=np.asarray([r["_atx_side_gap_connector"] for r in rows],bool)
     velocity=dynamics.axis*dynamics.conveyor
     cap=min(.350,dynamics.maximum)
+    search_min=dynamics.search.minimum/1000.;search_max=dynamics.search.maximum/1000.
     clock=source_clock(poses,window,part["speed_mm_s"]/1000.)
     deadline=time.monotonic()+budget
     def bounded():
         stop()
         if time.monotonic()>=deadline:raise TimeoutError("Robot-first CAD/dynamics search budget")
     backend=get_backend();before=backend.gpu_calls;cpu_before=backend.cpu_calls
-    # Leave time for actual CAD auditing and dense validation, not just search.
+    # Actual CAD normals guide the search away from surface-clearance and
+    # incidence boundaries before a candidate reaches the exact witness gate.
+    normals=np.asarray([p.get("surface_normal",[0.,0.,0.]) for p in part["connected_points"]],float)@rot.T
+    # Reserve time for feedback and independent admission, not just fitting.
     proposals=optimize(dynamics.model,poses,hits,gaps,clock,velocity,corridor,dynamics.limits,
         dynamics.initial,dynamics.search.minimum/1000.,dynamics.search.maximum/1000.,
-        dynamics.tilt,cap,bounded,budget=max(.1,budget*.52),backend=backend,
-        max_proposals=12 if budget>=18 else 2)
+        dynamics.tilt,cap,bounded,budget=max(.1,budget*(.43 if budget>=8. else .52)),backend=backend,
+        max_proposals=8 if budget>=18 else 2,surface_normals=normals)
     best=proposals[0] if proposals else None
     report=dict(status="NOT_CERTIFIED",reason="No robot-first proposal passed unchanged CAD and dynamics gates.",
                 robot_first_proposals=len(proposals),robot_first_backend=backend.name,
                 robot_first_gpu_calls=backend.gpu_calls-before,robot_first_cpu_calls=backend.cpu_calls-cpu_before,
-                window_s=window,robot_first_required_rows=len(rows))
+                window_s=window,robot_first_required_rows=len(rows),
+                robot_first_cad_feedback_rounds=0,robot_first_cad_rejected_rows=0)
     if best is not None:report.update(robot_first_proposed_ratio=best.ratio,robot_first_ray_miss_mm=best.aim_mm)
+    queue=[(p,0,None) for p in proposals]
+    def feed_back(proposal,failures,round_id,prior_guards):
+        if not failures:return
+        report["robot_first_cad_rejected_rows"]+=len(failures)
+        report["reason"]=f"CAD rejected {len(failures)} source/guide evaluations; original coverage unchanged."
+        if round_id>=3 or budget<8. or time.monotonic()>=deadline-.8:return
+        from core.atx_side_manifold import projected_guards
+        guards=projected_guards(dynamics,part,proposal,failures,transform,bounded)
+        if guards is None:return
+        if prior_guards is not None:
+            merged=[np.concatenate((a,b),axis=0) for a,b in zip(prior_guards,guards)]
+            # Latest checked guard for each exact time.
+            _,idx=np.unique(merged[0][::-1],return_index=True)
+            idx=len(merged[0])-1-idx
+            guards=tuple(x[idx] for x in merged)
+        report["robot_first_cad_feedback_rounds"]+=1
+        revised=refit_with_cad(dynamics.model,poses,hits,gaps,proposal,velocity,corridor,
+            dynamics.limits,search_min,search_max,dynamics.tilt,cap,backend,bounded,guards,normals)
+        if revised.ratio<report.get("robot_first_proposed_ratio",float("inf")):
+            report.update(robot_first_proposed_ratio=revised.ratio,robot_first_ray_miss_mm=revised.aim_mm)
+        if revised.ratio<=1.01:
+            queue.insert(0,(revised,round_id+1,guards))
+        elif revised.ratio<=1.10:
+            queue.append((revised,round_id+1,guards))
     try:
-        for proposal in proposals:
+        # Repair a promising candidate against real CAD, then try other
+        # branches. Every proposal still faces the same independent gates.
+        while queue:
             bounded()
-            if proposal.ratio>1.01 or proposal.chord_speed>cap+1e-6:continue
+            proposal,round_id,prior_guards=queue.pop(0)
+            if proposal.ratio>(1.10 if round_id else 1.01) or proposal.chord_speed>cap+1e-6:continue
             try:clock,indices=guide_clock(proposal,2)
             except PlanRejected:continue
             for _ in range(5):
                 bounded()
-                made=_materialize(dynamics,part,rows,transform,corridor,proposal,clock,indices,bounded)
-                if made is None:break
+                failures=[]
+                made=_materialize(dynamics,part,rows,transform,corridor,proposal,clock,indices,bounded,failures)
+                if made is None:
+                    feed_back(proposal,failures,round_id,prior_guards)
+                    break
                 trial,q=made
                 rr=_rows(trial["connected_points"],trial["fixed_baseline_source_points"],clock)
                 try:
@@ -215,8 +254,23 @@ def solve(dynamics,part,rows,transform,corridor,window,budget,stop):
                     audit(trial,trial["connected_points"],dynamics.search,dynamics.profile,dynamics.product,dynamics.conveyor,bounded)
                     result=certify(dynamics.model,rr,transform,clock,q,velocity,corridor,dynamics.limits,
                         dynamics.nominal,dynamics.tilt,cap,bounded)
-                except (ValueError,PlanRejected):break
+                except (ValueError,PlanRejected) as exc:
+                    report["reason"]=str(exc)
+                    import re
+                    blocked=re.search(r"CAD connection blocked at edge (\d+)",str(exc))
+                    if blocked:
+                        i=int(blocked.group(1))-1
+                        t=float((clock[i]+clock[i+1])/2.)
+                        p,r,*_=dynamics.model.fk(proposal.curve(t))
+                        pos=(p-t*velocity-trans)@rot*1000.
+                        quat=Rotation.from_matrix(rot.T@r).as_quat()
+                        gap=bool(trial["connected_points"][i].get("side_gap_connector") or
+                                 trial["connected_points"][i+1].get("side_gap_connector"))
+                        feed_back(proposal,[(t,pos,quat,None,gap)],round_id,prior_guards)
+                    break
                 if result["status"]=="NUMERICAL_PAINT_PASS_ONLY":
+                    report.update(robot_first_gpu_calls=backend.gpu_calls-before,
+                                  robot_first_cpu_calls=backend.cpu_calls-cpu_before)
                     result.update({k:v for k,v in report.items() if k.startswith("robot_first_")})
                     result.update(robot_first=True,robot_first_added_guides=len(clock)-len(rows))
                     trial["side_dynamics"]=result
@@ -235,4 +289,6 @@ def solve(dynamics,part,rows,transform,corridor,window,budget,stop):
                 break
     except TimeoutError:
         report["reason"]="Robot-first bounded optimization or CAD audit exhausted; no proposal admitted."
+    report.update(robot_first_gpu_calls=backend.gpu_calls-before,
+                  robot_first_cpu_calls=backend.cpu_calls-cpu_before)
     return None,report

@@ -57,7 +57,8 @@ def batch_fk(model,q,backend,stop):
 
 
 def _fit(model,poses,hits,gaps,clock,seed,velocity,corridor,limits,minimum,maximum,
-         tilt,cap,controls,backend,stop,*,aim_weight=.002,max_evaluations=70):
+         tilt,cap,controls,backend,stop,*,aim_weight=.002,max_evaluations=70,
+         surface_normals=None,guards=None):
     """Simultaneous constrained joint-spline fit over every source row."""
     duration=float(clock[-1])
     knots=np.r_[np.zeros(3),np.linspace(0,duration,controls-2),np.full(3,duration)]
@@ -83,6 +84,25 @@ def _fit(model,poses,hits,gaps,clock,seed,velocity,corridor,limits,minimum,maxim
     w=np.where(physical,1/aim_weight,0.)
     sw=np.where(physical,1/.004,0.)
     direction=velocity/np.linalg.norm(velocity)
+    # Surface tangent-plane and incidence constraints are proposals only:
+    # the exact CAD ray, clearance, cone and segment checks still decide.
+    if surface_normals is not None:
+        normals=np.asarray(surface_normals,float)
+        if normals.shape!=(len(clock),3) or not np.isfinite(normals).all():
+            raise ValueError("Invalid side surface normals")
+        normal_length=np.linalg.norm(normals,axis=1)
+        normal_active=physical&(normal_length>.9)
+        normals=normals/np.maximum(normal_length[:,None],1e-12)
+        clearance_margin=min(.002,max(0.,(maximum-minimum)*.10))
+        incidence=np.cos(np.deg2rad(max(0.,tilt-2.)))
+    if guards is not None:
+        gt,gp,gz=map(lambda x:np.asarray(x,float),guards)
+        if (gt.ndim!=1 or gp.shape!=(len(gt),3) or gz.shape!=(len(gt),3)
+                or not np.isfinite(np.r_[gt,gp.ravel(),gz.ravel()]).all()
+                or np.any(gt<0.) or np.any(gt>duration)):
+            raise ValueError("Invalid CAD feedback guard")
+        GB=BSpline(knots,np.eye(n),3)(gt)
+        GBK=kron(csr_matrix(GB),eye(6),format="csr")
     cache=[None,None,None]
     def evaluate(x):
         stop()
@@ -101,6 +121,16 @@ def _fit(model,poses,hits,gaps,clock,seed,velocity,corridor,limits,minimum,maxim
         e=np.c_[err*w[:,None],(z-a0)*aw[:,None],(p-worldp)*pw[:,None],(d-dc)*sw]
         blocks=[J*w[:,None,None],ja*aw[:,None,None],jp*pw[:,None,None],
                 (jd*(~inside)[:,None]*sw[:,None])[:,None,:]]
+        if surface_normals is not None:
+            clearance=np.sum((p-worldhit)*normals,axis=1)
+            close=normal_active&(clearance<minimum+clearance_margin)
+            tilt_dot=-np.sum(z*normals,axis=1)
+            oblique=normal_active&(tilt_dot<incidence)
+            e=np.c_[e,np.where(close,(minimum+clearance_margin-clearance)/.002,0.),
+                    np.where(oblique,(incidence-tilt_dot)/.025,0.)]
+            cj=-np.einsum("ni,nij->nj",normals,jp)*(close/.002)[:,None]
+            tj=np.einsum("ni,nij->nj",normals,ja)*(oblique/.025)[:,None]
+            blocks.extend([cj[:,None,:],tj[:,None,:]])
         if corridor is not None:
             ce=p@direction-corridor[0]
             margin=min(.002,corridor[1]*.1)
@@ -126,6 +156,15 @@ def _fit(model,poses,hits,gaps,clock,seed,velocity,corridor,limits,minimum,maxim
         jac=bsr_matrix((j2,np.arange(len(clock)),np.arange(len(clock)+1)),
             shape=(len(clock)*e.shape[1],len(clock)*6)).tocsr()@BK
         vals=[e.ravel(),smooth@x,speed_pen];jacs=[jac,smooth,speedjac]
+        if guards is not None:
+            pp,rr,jpp,jaa=batch_fk(model,GB@c,backend,stop)
+            # Explicit CAD-safe guides, with no constraint change to the
+            # original source surface targets. They are not new source rows.
+            ge=np.c_[(pp-gp)/.002,(rr[:,:,2]-gz)/.025]
+            gj=np.concatenate((jpp/.002,jaa/.025),axis=1)
+            G=bsr_matrix((gj,np.arange(len(gt)),np.arange(len(gt)+1)),
+                shape=(len(gt)*6,len(gt)*6)).tocsr()@GBK
+            vals.append(ge.ravel());jacs.append(G)
         for D,L,Dk in zip(matrices,limits,DK):
             ratio=D@c/L
             pen=np.maximum(abs(ratio)-.84,0)*18
@@ -193,7 +232,7 @@ def proposed_clocks(poses,clock,seed,velocity,corridor,limits,cap,deadline):
 
 def optimize(model,poses,hits,gaps,clock,velocity,corridor,limits,initial,
              minimum,maximum,tilt,cap,stop=lambda:None,*,budget=25.,seed=None,
-             backend=None,max_proposals=12):
+             backend=None,max_proposals=12,surface_normals=None):
     """Bounded multi-start engine. Return ranked proposals, no certificates."""
     poses=np.asarray(poses,float);hits=np.asarray(hits,float);gaps=np.asarray(gaps,bool)
     clock=np.asarray(clock,float);velocity=np.asarray(velocity,float)
@@ -228,13 +267,23 @@ def optimize(model,poses,hits,gaps,clock,velocity,corridor,limits,initial,
                 for k in (sizes[:3] if si==0 else sizes[:2]):
                     check()
                     proposal=_fit(model,poses,hits,gaps,t,q,velocity,corridor,limits,
-                        minimum,maximum,tilt,cap,k,backend,check,max_evaluations=70)
+                        minimum,maximum,tilt,cap,k,backend,check,max_evaluations=70,
+                        surface_normals=surface_normals)
                     done.append(proposal)
                     if len(done)>=max_proposals:return sorted(done,key=lambda p:p.rank)
             if si>=2:break
     except TimeoutError:
         pass
     return sorted(done,key=lambda p:p.rank)
+
+
+def refit_with_cad(model,poses,hits,gaps,proposal,velocity,corridor,limits,
+                   minimum,maximum,tilt,cap,backend,stop,guards,surface_normals=None):
+    """Re-optimize the whole spline against real CAD feedback, not just the bad knot."""
+    sizes=len(proposal.curve.c)
+    return _fit(model,poses,hits,gaps,proposal.clock,proposal.curve(proposal.clock),
+        velocity,corridor,limits,minimum,maximum,tilt,cap,sizes,backend,stop,
+        max_evaluations=55,surface_normals=surface_normals,guards=guards)
 
 
 def guide_clock(proposal,subdivisions=2):

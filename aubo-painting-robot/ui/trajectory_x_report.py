@@ -181,8 +181,9 @@ class ATXPoseReport(QDialog):
                 f"{route['start_x_m']:.6f}–{route['end_x_m']:.6f} m · "
                 f"{len(route['covered_pose_ids'])}/{route['total']} available controls." +
                 (f" · {len(route['side_partials'])} painting runs." if route.get("side_partials") else "")+
-                (f" PARTIAL: {len(route['uncovered_reachable_pose_ids'])} reachable controls remain unscheduled; approval required."
-                 if route.get("baseline_first_status")=="PARTIAL_WINDOW_SINGLE_RUN" else "")+
+                (f" PARTIAL: {len(route['uncovered_pose_ids'])} original controls remain pending "
+                 f"({len(route['uncovered_reachable_pose_ids'])} reachable); approval required."
+                 if route.get("side_partials") and route.get("uncovered_pose_ids") else "")+
                 (f" · Planned baseline envelope ±{route['side_baseline']['corridor_mm']:.1f} mm (coverage first)."
                  if route.get("side_baseline",{}).get("fixed_baseline") else ""))
             self.graph.plot.set_window(route["start_x_m"],route["end_x_m"])
@@ -303,7 +304,8 @@ class ATXPoseReport(QDialog):
         detail+=("Unavailable groups: "+", ".join(str(r["group"]) for r in self.failed_groups)+". "
                  if self.failed_groups else "")
         return QMessageBox.question(self,"Approve provisional ATX route",detail+
-            "Only scheduled controls become motion rows; unscheduled side anchors remain visible as reference points. Continue?",
+            "Only scheduled controls become motion rows; all omitted side anchors (including unresolved poses) "
+            "remain as recovery references. This is not complete painting coverage. Continue?",
             QMessageBox.Yes|QMessageBox.No,QMessageBox.No)==QMessageBox.Yes
 
     def save_group(self):
@@ -355,6 +357,10 @@ class ATXPoseReport(QDialog):
                       else "PARTIAL COVERAGE: one checked full-window spray-on run; remaining targets retained for reanalysis. "
                       if status=="PARTIAL_WINDOW_SINGLE_RUN" else "Not schedulable as one checked spray-on run. Separate trial strokes are preview-only, not exportable. "
                       if status=="CONTINUOUS_ROUTE_UNRESOLVED" else "")
+            if route.get("coverage_status")=="PARTIAL_TARGETS_PENDING":
+                strategy+=f"{len(route.get('uncovered_pose_ids',[]))} original anchors pending recovery, not paint-complete. "
+            if route.get("coverage_recovery"):
+                strategy+="Dynamically certified subset selected after full-route numerical failure. "
             if route.get("side_dynamics"):
                 from core.atx_side_dynamics import describe
                 strategy+=describe(route["side_dynamics"],baseline["conveyor_mm_s"]/1000.)+" "

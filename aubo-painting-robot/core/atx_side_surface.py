@@ -695,7 +695,7 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
                 # small sampling allowance. AT4 still checks this envelope
                 # and all dynamics; never use 500 mm as the final corridor.
                 meta=primary["fixed_baseline"]
-                if not part.get("robot_first"):
+                if not primary.get("robot_first"):
                         meta["half_width_mm"]=min(500.,max(1.,float(math.ceil(meta["max_deviation_mm"]+1.))))
                 primary["adaptive_baseline"]=meta["max_deviation_mm"]>corridor_mm+1e-7
                 primary["requested_corridor_mm"]=corridor_mm
@@ -799,6 +799,48 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
             if not dynamics_passed(part) and part["side_dynamics"].get("status")!="UNSUPPORTED":
                 dynamic_failure=describe(part["side_dynamics"],conveyor)
                 continuous_ready=False
+                # Second-level recovery: search real, independently checked
+                # strip subsets AFTER the full coverage route failed. Keep
+                # the exact original window and all omitted source anchors.
+                from core.atx_side_manifold import recover_subset
+                import time
+                recovery_end=time.monotonic()+90.
+                def recovery_stop():
+                    stop()
+                    if time.monotonic()>=recovery_end:raise TimeoutError("Side subset recovery budget")
+                def build(subset,ids):
+                    return baseline_first_route([subset],geometry["strokes"],by_id,pose_index,
+                        grid,passed,occupied,lo,hi,product,conveyor,maximum,turn_search,recovery_stop,
+                        ids,fixed_context=(profile,500.),dynamics=recovery_dynamics)
+                recovery_dynamics=SideDynamics(catalogue,profile,tilt,conveyor,maximum,recovery_stop,
+                    total_budget=35.,max_candidates=12,refine_budget=18.)
+                recovery_dynamics.search=turn_search
+                try:
+                    recovered=recover_subset([maximal,combined],by_id,reachable,build,
+                        lambda p:recovery_dynamics.assess(p,refine=True),recovery_stop,limit=8)
+                except TimeoutError:
+                    recovered=None
+                if recovered is not None:
+                    metrics=_baseline_metrics([recovered],geometry["strokes"],by_id,product,conveyor)
+                    if admissible([recovered],metrics):
+                        # Original route and omitted anchors are still recorded;
+                        # this is not a completed surface or a combined schedule.
+                        recovered["coverage_recovery"]=True
+                        recovered["baseline_first"]=True
+                        meta=recovered["fixed_baseline"]
+                        if not recovered.get("robot_first"):
+                            meta["half_width_mm"]=min(500.,max(1.,float(math.ceil(meta["max_deviation_mm"]+1.))))
+                        recovered["adaptive_baseline"]=meta["max_deviation_mm"]>corridor_mm+1e-7
+                        metrics.update(world_x_m=meta["world_x_m"],max_deviation_mm=meta["max_deviation_mm"],
+                            fixed_baseline=True,max_tcp_shift_mm=meta["max_tcp_shift_mm"],compression=meta["compression"],
+                            effective_corridor_mm=meta["half_width_mm"],adaptive_baseline=recovered["adaptive_baseline"])
+                        next_busy=grid[:-1][occupied & (grid[:-1]>=recovered["end_x_m"]-1e-10)]
+                        reserve=min(float(grid[-1]),recovered["end_x_m"]+gap_m)
+                        if len(next_busy):reserve=min(reserve,float(next_busy[0]))
+                        recovered["reserved_until_x_m"]=max(recovered["end_x_m"],reserve)
+                        partials,baseline=[recovered],metrics
+                        baseline_first_status="PARTIAL_WINDOW_SINGLE_RUN"
+                        continuous_ready=True
         # Store the exact common clock, including idle gaps. It is not a
         # fabricated inter-stroke robot transfer. Preserve the selected origin.
         cursor=float(grid[lo])
@@ -826,6 +868,8 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
             explicit_window=fixed_first,
             reachable_in_window_count=len(reachable),
             uncovered_reachable_pose_ids=sorted(reachable-chosen),dense_waypoint_count=dense_count,
+            coverage_recovery=any(p.get("coverage_recovery") for p in partials),
+            coverage_status=("PARTIAL_TARGETS_PENDING" if len(chosen)<len(source) else "ALL_SOURCE_ANCHORS_RETAINED"),
             available_time_s=available_s, requested_guide_length_mm=target_length,
             spray_off_time_s=max(0.,available_s-sum(p["painting_time_s"] for p in partials)),
             continuous_connection_count=sum(p.get("connected_stroke_count",1)-1 for p in partials),
@@ -893,8 +937,8 @@ def virtual_aligned_points(world_points_mm, baseline_x_m):
 
 
 def unscheduled_anchors(route):
-    """Keep only reachable but unscheduled anchors, with original pose metadata."""
-    ids=set(route.get("uncovered_reachable_pose_ids",[]))
+    """Keep every unscheduled original anchor, including unresolved reachability."""
+    ids=set(route.get("uncovered_reachable_pose_ids",[]))|set(route.get("uncovered_pose_ids",[]))
     return [p for p in route.get("source_poses",[]) if p["pose_id"] in ids]
 
 

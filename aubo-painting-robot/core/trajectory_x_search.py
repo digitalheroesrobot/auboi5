@@ -320,7 +320,10 @@ def search(records, product_transform, source_unit, reachability_dir, *,
                         nominal_mm=float(kwargs["working_distance_mm"]),scale=_unit_scale_to_meters(source_unit))
                     report["preflight_scope"]=STATUS
                     started=time.perf_counter()
-                    log(f"[AT2 MOVING SIDE] {label}: checking {len(rows)} original targets at scheduled X; no stationary export.")
+                    from core.trajectory_4 import pending_side_coverage
+                    pending=pending_side_coverage(rows)
+                    if pending:log(f"[AT2 COVERAGE] {label}: {sum(len(p['pending_pose_ids']) for p in pending)} original side targets pending recovery; checking selected subset only.")
+                    log(f"[AT2 MOVING SIDE] {label}: checking {len(rows)} selected source/guide poses at scheduled X; no stationary export.")
                     scene.place(target)
                     try:
                         plan=scene.moving_side(dict(rows=at4_source_records(rows),settings=settings,x=start_x,
@@ -342,7 +345,7 @@ def search(records, product_transform, source_unit, reachability_dir, *,
                                 robot_product_transform=target.tolist(),source_records=copy.deepcopy(rows),
                                 approved_tilt_deg=float(kwargs.get("fixed_x_max_tilt_deg",10.)))
                         reason=None
-                        log("[AT2 MOVING SIDE] All original poses passed live station checks; AT4 continuous dynamics required.")
+                        log("[AT2 MOVING SIDE] All selected poses passed live station checks; AT4 continuous dynamics required.")
                     except RuntimeError as exc:
                         scene.verify()
                         reason=str(exc)

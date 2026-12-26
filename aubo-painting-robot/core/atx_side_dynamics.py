@@ -56,6 +56,9 @@ def describe(report,conveyor):
     text="No numerical moving paint candidate certified in the selected window. "+report.get("reason","")
     if report.get("robot_first_proposed_ratio") is not None:
         text+=f" Robot-first {report.get('robot_first_backend','CPU')} proposed hull ratio {report['robot_first_proposed_ratio']:.3f}, not CAD-certified."
+    if report.get("robot_first_cad_rejected_rows",0):
+        text+=(f" CAD feedback: {report['robot_first_cad_rejected_rows']} rejected source/guide evaluations, "
+               f"{report.get('robot_first_cad_feedback_rounds',0)} whole-spline refits.")
     if report.get("ratio") is not None:
         text+=f" Selected candidate dynamic hull ratio {report['ratio']:.3f} (target ≤1; not a feasibility proof)."
     if report.get("estimated_duration_s",0)>report.get("window_s",0)>0:
@@ -68,11 +71,11 @@ def describe(report,conveyor):
 class SideDynamics:
     """One bounded search/cache per group; the local model must match ATX."""
     def __init__(self,catalogue,profile,tilt,conveyor,maximum,stop,*,model_data=None,
-                 total_budget=45.,max_candidates=18):
+                 total_budget=45.,max_candidates=18,refine_budget=65.):
         self.stop=stop;self.conveyor=conveyor;self.maximum=maximum/1000.
         self.profile=profile;self.search=None;self.optimized={}
         self.cache={};self.max_candidates=max_candidates
-        self.deadline=None;self.total_budget=total_budget;self.error=None
+        self.deadline=None;self.total_budget=total_budget;self.refine_budget=refine_budget;self.error=None
         try:
             self.nominal=float(profile["standoff_mm"]);self.tilt=float(tilt)
             from core.aubo_preview import load_model
@@ -156,7 +159,7 @@ class SideDynamics:
             # coverage-preserving geometry; never alter its selected area.
             robot_report={}
             started=time.monotonic()
-            budget=65. if refine else min(6.,remaining)
+            budget=self.refine_budget if refine else min(6.,remaining)
             # The primary optimizer changes the entire joint-space spline,
             # nozzle geometry, and local arrival clock. It may propose, but
             # never admit, a new route without actual CAD and dense checks.
