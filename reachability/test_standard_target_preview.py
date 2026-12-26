@@ -44,7 +44,38 @@ class TargetPreviewTests(unittest.TestCase):
         with (patch("core.standard_waypoints.generate_and_screen",side_effect=AssertionError("screen")),
              patch("core.standard_waypoints.generate_standard_geometry",side_effect=AssertionError("filter"))):
             result=self.build()
-        self.assertGreater(len(result["nozzle_mm"]),2)
+        self.assertGreater(result["coverage_sample_count"],2)
+        self.assertGreaterEqual(len(result["nozzle_mm"]),2)
+
+    def test_footprint_reduces_waypoints_and_covers_every_planar_cell(self):
+        v=np.array([[0.,0.,0.],[200.,0.,0.],[200.,200.,0.],[0.,200.,0.]])
+        f=np.array([[0,1,2],[0,2,3]])
+        def build(distance,overlap):
+            profile=dict(standoff_mm=distance,spray_cone_angle_deg=50.,overlap_percent=overlap)
+            return build_standard_target_preview(v,f,[1,1],[True,True],[1],profile,5.,
+                threading.Event(),surface_groups={1:1})
+        r=build(50.,40.)
+        self.assertEqual(r["represented_face_count"],2)
+        self.assertEqual(len(r["coverage_owner_index"]),r["coverage_sample_count"])
+        self.assertLess(len(r["nozzle_mm"]),r["coverage_sample_count"]//10)
+        owner=r["coverage_owner_index"]
+        self.assertTrue(np.all((owner>=0)&(owner<len(r["surface_mm"]))))
+        radial=np.linalg.norm(r["coverage_surface_mm"]-r["surface_mm"][owner],axis=1)
+        self.assertTrue(np.all(radial+r["coverage_cell_radius_mm"]<=r["coverage_core_radius_mm"]+1e-8))
+        self.assertAlmostEqual(r["weights_mm2"].sum(),40000.)
+        self.assertAlmostEqual(r["coverage_weights_mm2"].sum(),40000.)
+        self.assertEqual(set(r["coverage_face_ids"]),{0,1})
+        self.assertGreater(len(build(50.,65.)["nozzle_mm"]),len(r["nozzle_mm"]))
+        self.assertLess(len(build(75.,40.)["nozzle_mm"]),len(r["nozzle_mm"]))
+
+    def test_opposite_surface_and_other_patch_cannot_share_footprints(self):
+        from core.standard_target_preview import footprint_cover
+        p=np.array([[0.,0.,0.],[0.,0.,0.],[0.,0.,0.]])
+        normals=np.array([[0.,0.,1.],[0.,0.,-1.],[0.,0.,1.]])
+        chosen,owner,_=footprint_cover(p,normals,np.array([1,1,2]),np.ones(3),
+            np.ones(3),50.,20.,20.,threading.Event(),lambda _:None)
+        self.assertEqual(len(chosen),3)
+        self.assertEqual(len(set(owner)),3)
 
     def test_budget_never_silently_drops_targets(self):
         with self.assertRaisesRegex(ValueError,"sampling budget exceeded"):
