@@ -4,7 +4,9 @@ from pathlib import Path
 import os
 import unittest
 import xml.etree.ElementTree as ET
-from auboi5_painting_moveit.model import prepare_model, planning_parameters
+from auboi5_painting_moveit.model import (prepare_model, planning_parameters,
+    expected_limit_parameters, verify_limit_profile)
+from types import SimpleNamespace
 
 
 def fixture():
@@ -86,6 +88,37 @@ class ModelTests(unittest.TestCase):
         self.assertEqual(m["root"],"world")
         self.assertIsNone(ET.fromstring(m["srdf"]).find("virtual_joint"))
 
+    def test_vendor_97_percent_limits_and_stale_profile_rejection(self):
+        r,s = fixture()
+        r.set("name","aubo_i5")
+        s.set("name","aubo_i5")
+        names=("shoulder_joint","upperArm_joint","foreArm_joint",
+               "wrist1_joint","wrist2_joint","wrist3_joint")
+        # Both lower-URDF and lower-vendor cases; no limit may be widened.
+        urdf_speeds=(2.5964,2.5964,2.5964,3.1105,3.1105,5.0)
+        for joint,name,speed in zip(r.findall("joint"),names,urdf_speeds):
+            joint.set("name",name)
+            joint.find("limit").set("velocity",str(speed))
+        m=prepare(r,s)
+        self.assertEqual(m["limit_profile"],"vendor_i5_97")
+        for i,j in enumerate(names):
+            vendor=3.15 if i<3 else 3.2
+            self.assertAlmostEqual(m["limits"][j]["max_velocity"],.97*min(urdf_speeds[i],vendor))
+            self.assertAlmostEqual(m["limits"][j]["max_acceleration"],.97*vendor)
+        p=planning_parameters(m)
+        self.assertEqual(p["robot_description_planning"]["default_velocity_scaling_factor"],1.)
+        self.assertEqual(p["robot_description_planning"]["default_acceleration_scaling_factor"],1.)
+        self.assertFalse(p["allow_trajectory_execution"])
+        self.assertFalse(p["moveit_manage_controllers"])
+        expected=expected_limit_parameters(m)
+        def params(margin):
+            return [SimpleNamespace(type=1,bool_value=v) if isinstance(v,bool)
+                    else SimpleNamespace(type=3,double_value=v*margin/.97)
+                    for _,v in expected]
+        verify_limit_profile(expected,params(.97))
+        with self.assertRaisesRegex(RuntimeError,"joint-limit profile differs"):
+            verify_limit_profile(expected,params(.95))
+
     def test_pinned_vendor_model(self):
         vendor = os.environ.get("AUBO_TEST_MODEL_DIR")
         if not vendor:
@@ -96,10 +129,10 @@ class ModelTests(unittest.TestCase):
         self.assertEqual(m["group"],"manipulator_i5")
         self.assertEqual(m["tip"],"wrist3_Link")
         self.assertEqual(len(m["joints"]),6)
-        self.assertEqual(m["limit_profile"],"vendor_i5_95")
+        self.assertEqual(m["limit_profile"],"vendor_i5_97")
         for i,j in enumerate(m["joints"]):
-            self.assertAlmostEqual(m["limits"][j]["max_velocity"],.95*(2.5964 if i<3 else 3.1105))
-            self.assertAlmostEqual(m["limits"][j]["max_acceleration"],.95*(3.15 if i<3 else 3.2))
+            self.assertAlmostEqual(m["limits"][j]["max_velocity"],.97*(2.5964 if i<3 else 3.1105))
+            self.assertAlmostEqual(m["limits"][j]["max_acceleration"],.97*(3.15 if i<3 else 3.2))
         self.assertEqual(len(ET.fromstring(m["srdf"]).findall("disable_collisions")),9)
 
 

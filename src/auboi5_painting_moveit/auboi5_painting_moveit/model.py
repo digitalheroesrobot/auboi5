@@ -10,7 +10,7 @@ I5_VENDOR_DYNAMICS = {j: (3.15, 3.15) for j in
                       ("shoulder_joint", "upperArm_joint", "foreArm_joint")}
 I5_VENDOR_DYNAMICS.update({j: (3.2, 3.2) for j in
                            ("wrist1_joint", "wrist2_joint", "wrist3_joint")})
-I5_SIM_MARGIN = .95
+I5_SIM_MARGIN = .97
 
 
 def _check(condition, message):
@@ -124,7 +124,7 @@ def prepare_model(urdf, srdf, *, mesh_exists=None):
             "srdf": ET.tostring(semantic, encoding="unicode"),
             "name": robot.get("name"), "root": root, "base": base, "tip": tip,
             "group": group.get("name"), "joints": ordered, "limits": limits,
-            "initial": initial, "limit_profile": "vendor_i5_95" if vendor_profile else "conservative_custom"}
+            "initial": initial, "limit_profile": "vendor_i5_97" if vendor_profile else "conservative_custom"}
 
 
 def planning_parameters(model):
@@ -137,8 +137,8 @@ def planning_parameters(model):
             "kinematics_solver_search_resolution": 0.005,
             "kinematics_solver_timeout": 0.1}},
         "robot_description_planning": {"joint_limits": model["limits"],
-            "default_velocity_scaling_factor": 1.0 if model.get("limit_profile")=="vendor_i5_95" else 0.2,
-            "default_acceleration_scaling_factor": 1.0 if model.get("limit_profile")=="vendor_i5_95" else 0.2},
+            "default_velocity_scaling_factor": 1.0 if model.get("limit_profile")=="vendor_i5_97" else 0.2,
+            "default_acceleration_scaling_factor": 1.0 if model.get("limit_profile")=="vendor_i5_97" else 0.2},
         "planning_pipelines": ["ompl"],
         "default_planning_pipeline": "ompl",
         "ompl": {"planning_plugin": "ompl_interface/OMPLPlanner",

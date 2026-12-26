@@ -135,8 +135,8 @@ ros2 param get /move_group robot_description_planning.joint_limits.shoulder_join
 ps -eo pid,ppid,args | grep '[p]ainting_simulation.launch.py'
 ```
 
-For the pinned standard i5 proxy the expected values are 2.46658 rad/s and
-2.9925 rad/s². Close the GUI, rebuild if needed, source the workspace in a fresh terminal
+For the pinned standard i5 proxy the expected values are 2.518508 rad/s and
+3.0555 rad/s². Close the GUI, rebuild if needed, source the workspace in a fresh terminal
 and run the GUI again. It replaces a recognized older dedicated launch.
 Do not terminate unrelated ROS processes. The new
 launch logs its joint-limit profile; ATX reports the exact mismatched
@@ -332,12 +332,12 @@ ros2 launch auboi5_painting_moveit painting_simulation.launch.py \
 
 The GUI preview currently uses the standard pinned model; custom-model GUI
 integration will require an explicit matching model adapter.
-The standard i5 simulation uses 95% of the lower URDF/vendor MoveIt velocity
-limit and 95% of the vendor MoveIt acceleration settings. The pinned vendor
+The standard i5 simulation uses 97% of the lower URDF/vendor MoveIt velocity
+limit and 97% of the vendor MoveIt acceleration settings. The pinned vendor
 source is [joint_limits.yaml](https://github.com/AuboRobot/aubo_ros2_driver/blob/af101dad9c83f5883f205ae451b07039d38d5bd0/aubo_moveit_config/config/joint_limits.yaml).
 The URDF supplies 2.5964 rad/s for J1–J3 and 3.1105 rad/s for J4–J6; the
-effective simulation caps are 2.46658 and 2.954975 rad/s. The acceleration
-settings are 2.9925 and 3.04 rad/s², respectively. These are vendor planning
+effective simulation caps are 2.518508 and 3.017185 rad/s. The acceleration
+settings are 3.0555 and 3.104 rad/s², respectively. These are vendor planning
 configuration values, not certified hardware or i5FB acceleration ratings.
 Unknown custom models keep the conservative 0.5 rad/s and 0.5 rad/s² caps.
 The AUBO app initializes its motion scales to 1.0 once; the live limits

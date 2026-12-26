@@ -26,11 +26,11 @@ class FakeScene:
 
 class AuboTests(unittest.TestCase):
     def test_live_limit_profile_reports_mismatch(self):
-        expected=[("joint.max_velocity",2.46658),("joint.has_velocity_limits",True)]
-        correct=[SimpleNamespace(type=3,double_value=2.46658),
+        expected=[("joint.max_velocity",2.518508),("joint.has_velocity_limits",True)]
+        correct=[SimpleNamespace(type=3,double_value=2.518508),
                  SimpleNamespace(type=1,bool_value=True)]
         verify_limit_profile(expected,correct)
-        with self.assertRaisesRegex(RuntimeError,r"joint.max_velocity: live 0.5, expected 2.46658"):
+        with self.assertRaisesRegex(RuntimeError,r"joint.max_velocity: live 0.5, expected 2.518508"):
             verify_limit_profile(expected,[SimpleNamespace(type=3,double_value=.5),correct[1]])
         with self.assertRaisesRegex(RuntimeError,"missing or invalid ROS type 0"):
             verify_limit_profile(expected,[SimpleNamespace(type=0),correct[1]])
