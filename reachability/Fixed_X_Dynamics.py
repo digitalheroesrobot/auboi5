@@ -861,7 +861,25 @@ def _certify_at_speed(node,start,targets,result,method=None,*,optimize=True):
                 log=lambda msg:node.get_logger().info(f"[FIXED X DYNAMICS] {msg}"))
         try:
             try:
-                q,poses,distance=optimize(seeds)
+                direct=None
+                if (aubo_context() is not None and hole and not strict_bore
+                        and alternate_seed is not None and 4<=len(targets)<=120
+                        and not any(t.row_index in constraints for t in targets)):
+                    # The continuity-selected six-axis branch is a much
+                    # better starting point for the coupled HOLE corridor
+                    # solver than a heavily smoothed or changing-roll seed.
+                    # Admission still invokes numerical_preflight including
+                    # the original live approach/CAD/self/wall checks.
+                    from Integrated_Painting import optimize_integrated_hole
+                    log=lambda msg:node.get_logger().info(f"[FIXED X DYNAMICS] {msg}")
+                    log("Six-axis HOLE: trying direct continuity-seeded dual-corridor recovery")
+                    try:
+                        direct=optimize_integrated_hole(model,targets,reference,alternate_seed,
+                            v,a,seed_speed,node.args.orientation_limit_deg,allowance,
+                            stop=node.check_stop,budget=45.,log=log,candidate_validator=numerical_preflight)
+                    except (PlanRejected,TimeoutError) as exc:
+                        log(f"Direct dual-corridor recovery rejected: {exc}; trying existing recovery")
+                q,poses,distance=direct if direct is not None else optimize(seeds)
             except PlanRejected as first:
                 if alternate_seed is None or len(targets)<4 or np.max(np.abs(alternate_seed-seeds))<1e-5:
                     raise

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Plan initial replay approaches on existing domain-85 MoveGroup, never execute."""
+from itertools import permutations
 import fcntl
 import json
 import os
@@ -21,6 +22,13 @@ from core.aubo_replay_screen import ReplayScreen,scene_digest,known_witnesses,ex
 from core.aubo_workplace import signature
 from Aubo_ATX import Scene
 from ATX_Pose_Feasibility import collision_requests
+
+class ApproachUnavailable(RuntimeError):
+    """One valid scene but an infeasible candidate order."""
+
+
+class ApproachPathUnavailable(ApproachUnavailable):
+    """A different MoveGroup path may still work in the same valid scene."""
 
 def run(root):
     if os.environ.get("ROS_DOMAIN_ID")!="85" or os.environ.get("ROS_LOCALHOST_ONLY")!="1":
@@ -84,7 +92,20 @@ def run(root):
                     raise ValueError(f"{s}: first waypoint changed after loading")
             def place(s,x):
                 transform=np.asarray(product,float).copy();transform[0,3]=float(x)
-                scene.place(np.linalg.inv(bases[s])@transform)
+                target=np.linalg.inv(bases[s])@transform
+                if scene.target is not None and np.array_equal(scene.target,target):
+                    scene.verify()
+                else:
+                    scene.place(target)
+            def pose_failure(q):
+                response=scene.call(scene.valid_client,scene.request(q))
+                scene.verify()
+                if response.valid:return None
+                contacts=[]
+                for c in getattr(response,"contacts",[]):
+                    pair=f"{c.contact_body_1} ↔ {c.contact_body_2}"
+                    if pair not in contacts:contacts.append(pair)
+                return ", ".join(contacts[:6]) or "MoveIt did not return contact names"
             # Each parked arm is checked against the product, walls, self
             # and the other two arms before any initial movement.
             progress("Checking all initial robot poses against CAD and cell")
@@ -93,7 +114,10 @@ def run(root):
             for s in STATIONS:
                 stop();scene.configure_workplace(s,bases[s],bases=bases,held=held)
                 place(s,request["origin"])
-                if not scene.valid(held[s]):raise RuntimeError(f"{s}: initial pose intersects CAD, self, wall or another held arm")
+                reason=pose_failure(held[s])
+                if reason:
+                    raise RuntimeError(f"{s}: configured initial pose is invalid at World X={request['origin']:.6f} m: {reason}. "
+                        "Reset and verify the physical home pose/installation; no approach can start from a collision.")
             certified_times=None
             if combined:
                 # Build and check the common sampled clock before starting motion.
@@ -137,8 +161,7 @@ def run(root):
                 progress("Combined painting clock passed; planning serial initial approaches")
             else:
                 progress("Preparing MoveGroup approaches only · existing AT4/AT5 painting data reused")
-            for s in STATIONS:
-                if s not in request["goals"]:continue
+            def plan_one(s,held,plans):
                 stop()
                 progress(f"{s}: planning initial MoveGroup approach")
                 start=np.asarray(request["starts"][s],float);goal=np.asarray(request["goals"][s],float)
@@ -146,15 +169,17 @@ def run(root):
                 scene.configure_workplace(s,bases[s],bases=bases,held=held)
                 place(s,request["origin"])
                 scene.verify()
-                if not scene.valid(start) or not scene.valid(goal):
-                    raise RuntimeError(f"{s}: initial or first CSV pose is in collision at the stationary conveyor position")
+                for label,q in (("initial",start),("first CSV",goal)):
+                    reason=pose_failure(q)
+                    if reason:
+                        raise ApproachUnavailable(f"{s}: {label} pose is invalid at the stationary conveyor position: {reason}")
                 if np.max(np.abs(start-goal))<=1e-10:
-                    plans[s]={"times":[0.],"joints":[goal.tolist()]};held[s]=goal;continue
+                    plans[s]={"times":[0.],"joints":[goal.tolist()]};held[s]=goal;return
                 query=GetMotionPlan.Request();mpr=query.motion_plan_request
                 mpr.group_name=model["group"]
                 mpr.start_state=scene.request(start).robot_state
                 mpr.start_state.joint_state.velocity=[];mpr.start_state.joint_state.effort=[]
-                mpr.num_planning_attempts=2;mpr.allowed_planning_time=3.
+                mpr.num_planning_attempts=3;mpr.allowed_planning_time=5.
                 mpr.max_velocity_scaling_factor=.99;mpr.max_acceleration_scaling_factor=.99
                 goal_constraints=Constraints()
                 for name,value in zip(model["joints"],goal):
@@ -164,7 +189,7 @@ def run(root):
                 mpr.goal_constraints=[goal_constraints]
                 answer=scene.call(motion,query).motion_plan_response
                 scene.verify()
-                if answer.error_code.val!=1:raise RuntimeError(f"{s}: MoveGroup approach failed ({answer.error_code.val})")
+                if answer.error_code.val!=1:raise ApproachPathUnavailable(f"{s}: MoveGroup approach failed ({answer.error_code.val})")
                 jt=answer.trajectory.joint_trajectory
                 if len(jt.joint_names)!=6 or set(jt.joint_names)!=set(model["joints"]) or not jt.points:
                     raise RuntimeError(f"{s}: invalid MoveGroup approach trajectory")
@@ -201,8 +226,37 @@ def run(root):
                     plans[s]=plan
                     held[s]=goal
                     print(f"[RVIZ APPROACH] {s}: {name}, {plan['times'][-1]:.3f}s, {len(samples)} collision checks passed",flush=True)
+                    return
+                else:raise ApproachPathUnavailable(f"{s}: no dynamically bounded MoveGroup approach passed all collision checks")
+            # A serial path can be feasible in only one ordering. Each order
+            # starts from the identical actual initial state and receives all
+            # original live MoveGroup and dense collision checks.
+            starts={s:np.asarray(request["starts"][s],float) for s in STATIONS}
+            errors=[]
+            order=None
+            for trial in permutations(s for s in STATIONS if s in request["goals"]):
+                stop()
+                held={s:q.copy() for s,q in starts.items()}
+                plans={}
+                progress("Trying approach order: "+" → ".join(trial))
+                try:
+                    for s in trial:
+                        for attempt in range(2):
+                            try:
+                                plan_one(s,held,plans)
+                                break
+                            except ApproachPathUnavailable as exc:
+                                stop()
+                                if attempt:raise
+                                progress(f"{s}: trying another MoveGroup path after {exc}")
+                    order=trial
                     break
-                else:raise RuntimeError(f"{s}: no dynamically bounded MoveGroup approach passed all collision checks")
+                except ApproachUnavailable as exc:
+                    stop()
+                    errors.append(" → ".join(trial)+": "+str(exc))
+                    progress(errors[-1])
+            if order is None:
+                raise RuntimeError("No collision-checked serial MoveGroup approach: "+"; ".join(errors))
             stop()
         finally:
             try:
@@ -212,7 +266,7 @@ def run(root):
                 if rclpy.ok():rclpy.shutdown()
         stop()
         (directory/"approach-result.json").write_text(json.dumps(dict(
-            plans=plans,scope=scope,request_id=request.get("request_id"),approach_sampled_collision_passed=True,
+            plans=plans,order=list(order),scope=scope,request_id=request.get("request_id"),approach_sampled_collision_passed=True,
             combined_sampled_collision_passed=combined,sample_times=certified_times),allow_nan=False))
 
 if __name__=="__main__":

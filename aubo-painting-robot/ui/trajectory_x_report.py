@@ -186,6 +186,10 @@ class ATXPoseReport(QDialog):
                  if route.get("side_partials") and route.get("uncovered_pose_ids") else "")+
                 (f" · Planned baseline envelope ±{route['side_baseline']['corridor_mm']:.1f} mm (coverage first)."
                  if route.get("side_baseline",{}).get("fixed_baseline") else ""))
+            from core.atx_route_draft import report_timing
+            settings=getattr(self.parent(),"world_robot_settings",{})
+            conveyor=float(settings.get("workspace_conveyor_speed_mm_s",0.))
+            self.window_info.setText(self.window_info.text()+"\n"+report_timing(route,conveyor))
             self.graph.plot.set_window(route["start_x_m"],route["end_x_m"])
             if hasattr(self,"route_choice"):
                 index=next(i for i,r in enumerate(self.routes) if r["group"]==gid)

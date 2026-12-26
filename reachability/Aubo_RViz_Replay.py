@@ -483,6 +483,9 @@ def run(directory):
                                 else:candidate.pop(station,None)
                             origin,duration,speed=preview_clock(candidate.values(),product_x)
                             tracks=candidate;elapsed=0.;started=None
+                            # A new CSV set is a fresh simulation, not a motion
+                            # from the previous run's stopped/painting pose.
+                            current_q={s:np.asarray(nominal,float).copy() for s in STATIONS}
                             boundaries=preview_boundaries(tracks.values(),origin,duration,speed)
                             checked_mode=False;first_preview_frame=False
                             phase="idle";schedule=None;approach_started=None;approach_elapsed=0.;certified_times=None

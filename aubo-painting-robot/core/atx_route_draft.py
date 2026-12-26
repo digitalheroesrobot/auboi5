@@ -1044,3 +1044,38 @@ def finish_sparse_groups(records,vertices,faces,labels,allowed,profile,spacing,t
             offset+=last-t+.01;t=last+.01
         r["timestamp"]+=offset;r["t_product_s"]=t;last=t
     return out
+
+def finalized_timing_rows(records, factor):
+    """Report exactly the finalized ATX metric and clock, excluding transfers."""
+    from itertools import groupby
+    from core.confirmed_world_x import FIELD
+    result=[]
+    for (gid,stroke),group in groupby(records,key=lambda r:(r["group_id"],r["stroke_id"])):
+        rows=list(group)
+        if not rows or not all(FIELD in r and SPEED_FIELD in r and all(k in r for k in TIMING_FIELDS) for r in rows):
+            continue
+        key="surface_point_product" if all(r.get("surface_point_source")=="INTERNAL_BORE_SURFACE" for r in rows) else "nozzle_point_product"
+        p=np.asarray([r[key] for r in rows],float)
+        length=float(np.linalg.norm(np.diff(p,axis=0),axis=1).sum()*factor)
+        result.append(dict(group=gid,stroke=stroke,start=float(rows[0][FIELD]),
+            end=float(rows[0][TIMING_FIELDS[0]]),time=float(rows[0][TIMING_FIELDS[2]]),
+            speed=float(rows[0][SPEED_FIELD]),length=length))
+    return result
+
+
+def report_timing(route, conveyor_mm_s):
+    """Display provisional geometry length and required selected-window cruise."""
+    if route.get("side_partials"):
+        parts=route["side_partials"]
+        length=sum(p["length_mm"] for p in parts)
+        seconds=sum(p["painting_time_s"] for p in parts)
+        speeds=[p["speed_mm_s"] for p in parts]
+        return f"Scheduled length {length:.3f} mm · paint time {seconds:.3f} s · velocity {min(speeds):.3f}–{max(speeds):.3f} mm/s (provisional)"
+    if route.get("single_station") or conveyor_mm_s<=0:
+        return "Single station: no positive conveyor window; timing calculated on Apply."
+    seconds=(route["end_x_m"]-route["start_x_m"])*1000./conveyor_mm_s
+    if seconds<=0:return "No positive conveyor window."
+    points=np.asarray([p["nozzle_mm"] for p in route["poses"]],float)
+    length=float(np.linalg.norm(np.diff(points,axis=0),axis=1).sum())
+    return (f"Selected conveyor window {seconds:.3f} s · sparse length estimate {length:.3f} mm · "
+            f"estimated required velocity {length/seconds:.3f} mm/s. Exact CAD route timing on Apply.")

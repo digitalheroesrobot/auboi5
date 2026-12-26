@@ -60,3 +60,15 @@ class ApproachTests(unittest.TestCase):
         v[1,0]=40.
         with self.assertRaisesRegex(ValueError,"position hull"):
             smooth_approach(q,q[0],q[-1],limits,bounds,times=[0,1,2],velocities=v)
+
+    def test_explicit_certified_order_is_used_for_playback(self):
+        start=np.zeros(6);goal=np.full(6,.2)
+        plan=dict(times=[0.,2.],joints=[start.tolist(),goal.tolist()])
+        starts={s:start for s in ("robot1","robot2","robot3")}
+        plans=dict(robot1=plan,robot2=plan)
+        schedule=ApproachSchedule(plans,starts,["robot2","robot1"])
+        np.testing.assert_allclose(schedule.sample(1.)["robot2"],goal/2)
+        np.testing.assert_array_equal(schedule.sample(1.)["robot1"],start)
+        np.testing.assert_allclose(schedule.sample(3.)["robot1"],goal/2)
+        with self.assertRaisesRegex(ValueError,"order"):
+            ApproachSchedule(plans,starts,["robot2","robot2"])

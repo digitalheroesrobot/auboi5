@@ -117,8 +117,11 @@ def collision_samples(plan):
 
 class ApproachSchedule:
     """Serial, synchronized pre-roll; conveyor stays stationary until completion."""
-    def __init__(self,plans,starts):
+    def __init__(self,plans,starts,order=None):
         self.plans=plans
+        self.order=tuple(s for s in STATIONS if s in plans) if order is None else tuple(order)
+        if len(self.order)!=len(plans) or set(self.order)!=set(plans):
+            raise ValueError("Invalid certified serial approach order")
         self.starts={s:np.asarray(starts[s],float) for s in STATIONS}
         for s,plan in plans.items():
             times=np.asarray(plan["times"],float);q=np.asarray(plan["joints"],float)
@@ -137,8 +140,7 @@ class ApproachSchedule:
     def sample(self,t):
         result={s:q.copy() for s,q in self.starts.items()}
         offset=0.
-        for s in STATIONS:
-            if s not in self.plans:continue
+        for s in self.order:
             plan=self.plans[s];duration=float(plan["times"][-1])
             if t>=offset:result[s]=sample_approach(plan,t-offset)
             offset+=duration
@@ -159,7 +161,7 @@ def accept_prepared_approach(result,request):
         raise ValueError("Stale or incomplete MoveGroup approach result")
     plans=result["plans"]
     if set(plans)!=set(request["goals"]):raise ValueError("Incomplete MoveGroup approach result")
-    schedule=ApproachSchedule(plans,request["starts"])
+    schedule=ApproachSchedule(plans,request["starts"],result.get("order"))
     for s,goal in request["goals"].items():
         if not np.allclose(plans[s]["joints"][-1],goal,rtol=0,atol=1e-9):
             raise ValueError("MoveGroup approach endpoint mismatch")

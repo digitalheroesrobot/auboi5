@@ -42,7 +42,7 @@ def sample_times(plan, conveyor):
         n=max(1,math.ceil((b-a)/step),math.ceil(float(vc[i])*(b-a)/math.radians(.25)))
         count+=n
         if count>=MAX_SAMPLES:raise PlanRejected("AT5 phase exceeds dense simulation sample budget")
-        chunks.append(np.linspace(a,b,n+1)[:-1])
+        chunks.append(np.asarray([a]) if n==1 else np.linspace(a,b,n+1)[:-1])
     base=np.r_[np.concatenate(chunks),knots[-1]]
     # Same linspace subdivision as AT4, with a fast path for the normal
     # one-millimetre conveyor condition. No sample is removed.
@@ -52,7 +52,7 @@ def sample_times(plan, conveyor):
     if np.all(divisions==1):
         samples=np.unique(np.r_[base,plan.get("_at4_source_times",[])])
     else:
-        parts=[np.linspace(a,b,n+1)[:-1] for a,b,n in zip(base,base[1:],divisions)]
+        parts=[np.asarray([a]) if n==1 else np.linspace(a,b,n+1)[:-1] for a,b,n in zip(base,base[1:],divisions)]
         samples=np.unique(np.r_[np.concatenate(parts),base[-1],plan.get("_at4_source_times",[])])
     if len(samples)>MAX_SAMPLES:raise PlanRejected("AT5 phase exceeds dense simulation sample budget")
     return samples
@@ -79,12 +79,14 @@ def reconstruct(group, model, limits, stop):
     local=ts-ts[0]
     rot=Rotation.from_quat(xyz[:,3:])
     points,matrices,*_=batch_fk_cpu(model,q,stop)
-    for i,(p,r) in enumerate(zip(points,matrices)):
+    for lo in range(0,len(points),256):
         stop()
-        # AT4 exported actual FK, not requested pose; pair mismatches are
-        # evidence of stale model or mismatched files, not a planning target.
-        if np.linalg.norm(p-xyz[i,:3])>1e-5 or (rot[i].inv()*Rotation.from_matrix(r)).magnitude()>1e-4:
-            raise PlanRejected(f"Group {group['group_id']}: imported joint/TCP witness {i+1} mismatches live model")
+        hi=min(lo+256,len(points))
+        error=np.linalg.norm(points[lo:hi]-xyz[lo:hi,:3],axis=1)
+        angle=(rot[lo:hi].inv()*Rotation.from_matrix(matrices[lo:hi])).magnitude()
+        bad=np.flatnonzero((error>1e-5)|(angle>1e-4))
+        if len(bad):
+            raise PlanRejected(f"Group {group['group_id']}: imported joint/TCP witness {lo+bad[0]+1} mismatches live model")
     # Nearly coincident clock witnesses can be present in AT4's union of
     # sample grids. Never silently drop them; reject an ill-conditioned fit.
     if np.min(np.diff(local))<1e-8:
@@ -111,11 +113,14 @@ def dense_paint_check(plan, group, model, samples, stop):
     rotations=interpolation(samples)
     joints=plan["spline"](samples)
     points,matrices,*_=batch_fk_cpu(model,joints,stop)
-    for i,(now,p,r) in enumerate(zip(samples,points,matrices)):
+    for lo in range(0,len(points),256):
         stop()
-        if (np.linalg.norm(p-target[i])>.0005 or
-                (rotations[i].inv()*Rotation.from_matrix(r)).magnitude()>math.radians(.5)):
-            raise PlanRejected(f"Group {group['group_id']}: reconstructed painting leaves captured TCP corridor at {now:.6f}s")
+        hi=min(lo+256,len(points))
+        error=np.linalg.norm(points[lo:hi]-target[lo:hi],axis=1)
+        angle=(rotations[lo:hi].inv()*Rotation.from_matrix(matrices[lo:hi])).magnitude()
+        bad=np.flatnonzero((error>.0005)|(angle>math.radians(.5)))
+        if len(bad):
+            raise PlanRejected(f"Group {group['group_id']}: reconstructed painting leaves captured TCP corridor at {samples[lo+bad[0]]:.6f}s")
 
 
 def connection_state(plan, end):

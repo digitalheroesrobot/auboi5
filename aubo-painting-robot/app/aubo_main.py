@@ -78,14 +78,6 @@ class AuboWindow(MainWindow):
         self.aubo_tcp_button.setObjectName("PrimaryButton")
         self.aubo_tcp_button.clicked.connect(self.open_robot_preview)
         panel.layout().insertWidget(panel.layout().indexOf(self.world_robot_settings_button)+1,self.aubo_tcp_button)
-        self.aubo_replay_button = QPushButton("3-ROBOT RVIZ SIMULATION")
-        self.aubo_replay_button.setObjectName("PrimaryButton")
-        self.aubo_replay_button.clicked.connect(self.open_csv_simulation)
-        panel.layout().insertWidget(panel.layout().indexOf(self.aubo_tcp_button)+1,self.aubo_replay_button)
-        self.aubo_installation_button=QPushButton("OPTIMIZE CELL INSTALLATION")
-        self.aubo_installation_button.setObjectName("PrimaryButton")
-        self.aubo_installation_button.clicked.connect(self.optimize_cell_installation)
-        panel.layout().insertWidget(panel.layout().indexOf(self.aubo_replay_button)+1,self.aubo_installation_button)
         return panel
 
     def _build_ui(self):
@@ -151,6 +143,26 @@ class AuboWindow(MainWindow):
             QMessageBox.warning(self,"Cell installation optimization",str(exc))
         finally:progress.close()
 
+    def _assign_selected_painting_area(self, robot):
+        import copy
+        previous=copy.deepcopy(self.painting_area_assignments)
+        super()._assign_selected_painting_area(robot)
+        if previous!=self.painting_area_assignments:
+            self._invalidate_replay_assignment()
+
+    def _complete_unassigned_painting_areas(self):
+        changed=super()._complete_unassigned_painting_areas()
+        if changed:self._invalidate_replay_assignment()
+        return changed
+
+    def _invalidate_replay_assignment(self):
+        panel=getattr(self,"replay_panel",None)
+        if panel is None:return
+        panel.close_session()
+        panel.attempted=False
+        panel.set_status("Surface assignments changed. Regenerate ATX–AT4 and load fresh CSV files.","idle")
+        panel.update_controls()
+
     def _open_world_robot_settings(self):
         import copy
         previous=copy.deepcopy(self.world_robot_settings["robots"])
@@ -174,13 +186,13 @@ class AuboWindow(MainWindow):
 
     def _workspace_tab_changed(self,index):
         if (self.workspace_tabs.widget(index) is self.replay_panel and
-                not self.replay_panel.attempted and not getattr(self,"_closing",False)):
+                not self.replay_panel.attempted and not self._operation_running and not getattr(self,"_closing",False)):
             # Start only at first selection, not at application construction.
             QTimer.singleShot(0,self._start_visible_replay)
 
     def _start_visible_replay(self):
         if (not getattr(self,"_closing",False) and self.workspace_tabs.currentWidget() is self.replay_panel and
-                not self.replay_panel.attempted):
+                not self.replay_panel.attempted and not self._operation_running):
             self.replay_panel.start()
 
     def open_csv_simulation(self):

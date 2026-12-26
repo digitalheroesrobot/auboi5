@@ -4425,7 +4425,7 @@ class MainWindow(QMainWindow):
         handoff=getattr(self,"_atx_handoff",None) or {}
         if handoff.get("side_groups",set()) & handoff.get("applied_groups",set()):
             self.optimize_side_surface_button.setToolTip(
-                "Side strokes are already applied. Save remaining groups normally; remove the applied routes and run/load ATX to replace them.")
+                "Optimize or replace existing side groups. A saved route is replaced only after explicit confirmation and fresh CAD validation.")
         else:
             self.optimize_side_surface_button.setToolTip(
                 "Optimize manual ATX controls as continuous vertical side strokes (optional)." if handoff.get("manual_side_groups")
@@ -7369,14 +7369,13 @@ class MainWindow(QMainWindow):
                 or self.selected_robot not in ("robot1","robot2","robot3") or handoff.get("robot","robot1")!=self.selected_robot or self.active_stage!=STAGE_SPRAY_TRAJECTORY
                 or not handoff.get("side_groups") or handoff.get("catalogue") is None
                 or handoff["robot_settings"]!=self.robot_settings
-                or handoff["side_groups"] & handoff.get("applied_groups",set())):
+                ):
             return False
         # X can change after a group is applied, but all other settings must
         # remain compatible with the retained catalogue.
         return (all(handoff["world_settings"].get(k)==v
                     for k,v in self.world_robot_settings.items() if k!="product_world")
-                and any(handoff["availability"].get(g,{}).get("best_pass_count",0)>=2
-                        for g in handoff["side_groups"]))
+                and bool(handoff["side_groups"]))
 
     def _confirm_manual_side_optimization(self):
         return QMessageBox.question(self,"Optimize manual ATX drawing?",
@@ -7480,6 +7479,9 @@ class MainWindow(QMainWindow):
             handoff["selected_windows"]=dict(dialog._selected_windows)
             handoff["side_optimized"]=True
             if dialog.selected_routes:
+                for route in dialog.selected_routes:
+                    if route["group"] in handoff.get("applied_groups",set()):
+                        route["explicit_window"]=True
                 self._commit_atx_handoff(dialog.selected_routes,confirmed=True)
             self.status_bar.showMessage("Side-surface optimization complete — AT2/AT4 validation required.",15000)
         except Exception as exc:
@@ -7660,6 +7662,14 @@ class MainWindow(QMainWindow):
         self.viewer._refresh_interactive_recorded_path_actor()
         self._refresh_recorded_spray_path_panel()
         self._refresh_workflow_ui()
+        from core.atx_route_draft import finalized_timing_rows
+        timing=finalized_timing_rows(merged,factor)
+        if timing:
+            QMessageBox.information(self,"ATX — calculated painting timing",
+                "\n".join(f"Group {g['group']} / stroke {g['stroke']}: X={g['start']:.6f}–{g['end']:.6f} m · "
+                          f"length {g['length']:.3f} mm · painting time {g['time']:.3f} s · "
+                          f"velocity {g['speed']:.3f} mm/s" for g in timing)
+                +"\n\nAT2 and AT4 validation still required.")
         self.status_bar.showMessage(f"ATX · {len(results)} GROUP(S) SAVED · "
             f"X={target[0,3]:.6f} m · CAD ROUTE READY · AT2 REQUIRED",15000)
 
