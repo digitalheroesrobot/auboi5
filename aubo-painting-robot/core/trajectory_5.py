@@ -28,8 +28,8 @@ def load_at5_groups(paths, conveyor_mm_s, robot_name):
     from core.aubo_motion import export_identity
     expected,digest=export_identity(robot_name)
     if digest:
-        from core.aubo_workplace import require_signature,saved_base
-        workplace_base=saved_base(Path(__file__).resolve().parents[2],robot_name)
+        from core.aubo_workplace import require_signature,saved_bases
+        bases=saved_bases(Path(__file__).resolve().parents[2]);workplace_base=bases[robot_name]
     imported=[]
     for path in paths:
         if path.suffix.lower()!=".csv":raise ValueError("Select compensated CSV files")
@@ -62,7 +62,7 @@ def load_at5_groups(paths, conveyor_mm_s, robot_name):
                 raise ValueError(f"{path.name}: wrong robot/joint order or not an AT4 painting-only export")
             if digest and (g.get("robot_model_sha256")!=digest or not g.get("model_signature")):
                 raise ValueError("AT4 export belongs to another AUBO model/TCP")
-            if digest:require_signature(g,robot_name,workplace_base)
+            if digest:require_signature(g,robot_name,workplace_base,bases)
             vel=_number(g.get("velocity"),"paint speed")
             if not 0<vel<=Decimal(".35"):raise ValueError("Invalid painting speed")
             joints=g.get("joints");ts=g.get("time_s");xs=g.get("world_x_m")
@@ -235,7 +235,7 @@ def save_at5_exports(path,result):
     if digest and any(p.get("robot_model_sha256")!=digest or p.get("joint_names")!=names for p in json.loads(result["joints"])):
         raise ValueError("AUBO TCP/model changed; rerun AT5")
     if digest:
-        from core.aubo_workplace import saved_base,require_signature
-        robot=result["robot_name"];base=saved_base(Path(__file__).resolve().parents[2],robot)
-        for phase in json.loads(result["joints"]):require_signature(phase,robot,base)
+        from core.aubo_workplace import saved_bases,require_signature
+        robot=result["robot_name"];bases=saved_bases(Path(__file__).resolve().parents[2]);base=bases[robot]
+        for phase in json.loads(result["joints"]):require_signature(phase,robot,base,bases)
     return save_merged_at4(path,result)

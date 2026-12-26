@@ -108,7 +108,9 @@ class Scene:
         self.target=None
         self.walls={}
         self.workplace_id=None
-        self.wall_ids={name:self.id+"_"+name for name in ("side_wall","ceiling")}
+        self.wall_ids={}
+        self.cell_guard=None
+        self._fixture_key=None
         self.dirty=False
 
     def call(self,client,request):
@@ -273,15 +275,36 @@ class Scene:
     def apply(self,obj):
         self.apply_many([obj])
 
-    def configure_workplace(self,station,base):
+    def configure_workplace(self,station,base,*,bases,held=None,include_peers=True):
+        """Walls + full-link occupancy of the other robots at explicit holds."""
         from moveit_msgs.msg import CollisionObject
         from shape_msgs.msg import SolidPrimitive
         from geometry_msgs.msg import Pose
         self.verify()
-        digest=signature(station,base)
-        if self.workplace_id==digest:return
-        walls={self.wall_ids[name]:(mat,size) for name,(mat,size) in local_boxes(base).items()}
+        digest=signature(station,base,bases)
+        if held is None:
+            held={s:[self.model["initial"][j] for j in self.model["joints"]] for s in bases}
+        key=(digest,include_peers,tuple((s,tuple(held[s])) for s in sorted(held)) if include_peers else ())
+        if self._fixture_key==key:return
+        source=local_boxes(base)
+        if include_peers:
+            if self.cell_guard is None:
+                from core.aubo_preview import load_model
+                from core.aubo_cell_collision import CellGuard
+                model,mesh_path=load_model(Path(__file__).resolve().parents[1])
+                if model_identity(model)!=self.expected:raise RuntimeError("Peer collision geometry model mismatch")
+                self.cell_guard=CellGuard(model,mesh_path)
+            inv=np.linalg.inv(base)
+            for name,(mat,size) in self.cell_guard.peer_boxes(station,bases,held).items():
+                source[name]=(inv@mat,size)
+        walls={}
+        for name,value in source.items():
+            oid=self.wall_ids.setdefault(name,self.id+"_"+name)
+            walls[oid]=value
         objects=[]
+        for name in set(self.walls)-set(walls):
+            obj=CollisionObject();obj.id=name;obj.header.frame_id=self.model["base"];obj.operation=CollisionObject.REMOVE
+            objects.append(obj)
         for name,(mat,size) in walls.items():
             obj=CollisionObject();obj.id=name;obj.header.frame_id=self.model["base"];obj.operation=CollisionObject.ADD
             primitive=SolidPrimitive();primitive.type=SolidPrimitive.BOX;primitive.dimensions=size.tolist()
@@ -292,9 +315,9 @@ class Scene:
             obj.primitives=[primitive];obj.primitive_poses=[pose];objects.append(obj)
         self.dirty=True
         self.apply_many(objects)
-        self.walls=walls;self.workplace_id=digest
+        self.walls=walls;self.workplace_id=digest;self._fixture_key=key
         self.verify()
-        print(f"[AUBO WORKPLACE] {station}: +Y wall and Z=2.2m ceiling verified",flush=True)
+        print(f"[AUBO CELL] {station}: walls and {'other two held robot envelopes' if include_peers else 'synchronized peers checked separately'} verified",flush=True)
 
     def place(self,target):
         from moveit_msgs.msg import CollisionObject
@@ -346,7 +369,7 @@ class Scene:
                     obj=CollisionObject();obj.id=existing.id;obj.header.frame_id=self.model["base"];obj.operation=CollisionObject.REMOVE
                     removals.append(obj)
             if removals:self.apply_many(removals)
-            self.target=None;self.walls={};self.workplace_id=None
+            self.target=None;self.walls={};self.workplace_id=None;self._fixture_key=None
             self.dirty=False
         self.verify()
         print("[AUBO ATX] Original empty planning scene restored.",flush=True)
@@ -375,7 +398,7 @@ def main():
         try:
             with np.load(args.mesh,allow_pickle=False) as mesh:
                 scene=Scene(node,mesh["vertices"]/1000.,mesh["faces"],request["model_sha256"],stop=stop)
-            scene.configure_workplace(request["robot_name"],robot)
+            scene.configure_workplace(request["robot_name"],robot,bases=request["cell_bases"])
             m=scene.model
             model=AxialIK(m["urdf"],m["base"],m["tip"],m["joints"])
             scene.valid_many=lambda qs:collision_requests(node,scene,scene.valid_client,scene.request,qs,stop)
@@ -393,7 +416,7 @@ def main():
             finally:
                 node.destroy_node();rclpy.shutdown()
         stop()
-        result.update(robot_name=request["robot_name"],robot_family="aubo_i5_proxy",robot_model_sha256=request["model_sha256"],workplace_sha256=signature(request["robot_name"],robot))
+        result.update(robot_name=request["robot_name"],robot_family="aubo_i5_proxy",robot_model_sha256=request["model_sha256"],workplace_sha256=signature(request["robot_name"],robot,request["cell_bases"]))
         args.output.write_text(json.dumps(result,allow_nan=False))
         print("[AUBO ATX] Scan complete; independent poses only.",flush=True)
 

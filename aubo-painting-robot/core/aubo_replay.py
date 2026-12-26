@@ -23,6 +23,7 @@ class PaintGroup:
     joints: np.ndarray
     target_xyz: np.ndarray | None = None
     target_quat: np.ndarray | None = None
+    paint: bool = True
 
 
 @dataclass(frozen=True)
@@ -100,7 +101,7 @@ def _fk_batch(chain, q):
     return p, r
 
 
-def load_track(path, station, model, conveyor_mm_s, base):
+def load_track(path, station, model, conveyor_mm_s, base, bases=None):
     """Check both files against installed model/TCP and every exported sample."""
     if station not in STATIONS:
         raise ValueError("Unknown robot station")
@@ -109,7 +110,11 @@ def load_track(path, station, model, conveyor_mm_s, base):
         raise ValueError("Set a positive conveyor speed in Robot Settings.")
     path = Path(path)
     if path.suffix.lower() != ".csv":
-        raise ValueError("Select the compensated AT4 CSV.")
+        raise ValueError("Select the compensated AT4 or AT5 CSV.")
+    with path.open(encoding="utf-8-sig",newline="") as f:
+        header=tuple(next(csv.reader(f),[]))
+    if header==AT4_WAYPOINT_COLUMNS+("spray_on",):
+        return load_at5_track(path,station,model,speed,base,bases)
     companion = Path(str(path)+".joints.json")
     if not companion.is_file():
         raise ValueError(f"Missing {companion.name}. Keep the matching AT4 joint JSON beside the CSV.")
@@ -141,7 +146,7 @@ def load_track(path, station, model, conveyor_mm_s, base):
     chain, signature = _chain(model)
     from core.aubo_workplace import require_signature
     for (name, batch), group in zip(batches.items(), groups):
-        require_signature(group,station,base)
+        require_signature(group,station,base,bases)
         n = len(batch)
         if (group.get("robot_name") != station or group.get("joint_names") != list(model["joints"])
                 or group.get("robot_family") != "aubo_i5_proxy"
@@ -187,6 +192,79 @@ def load_track(path, station, model, conveyor_mm_s, base):
         prev_t, prev_x = ts[-1], xs[-1]
     return Track(station, path, tuple(result), speed)
 
+
+@dataclass(frozen=True)
+class ScheduledTrack(Track):
+    spline: object
+    x0: float
+
+    def sample(self,x):
+        if x<self.start:return None,"Waiting / holding first sample",False
+        if x>self.end:return None,"Finished / holding final sample",False
+        t=np.clip((x-self.x0)/self.speed,self.spline.x[0],self.spline.x[-1])
+        group=self.group_at(x)
+        paint=group is not None and group.paint and x<group.world_x[-1]-1e-12
+        return np.asarray(self.spline(t),float),("PAINT / "+group.name if paint else "AT5 transfer / spray off"),paint
+
+    def speed_bound(self,x):
+        if x<self.start or x>self.end:return 0.
+        t=(x-self.x0)/self.speed
+        i=int(np.clip(np.searchsorted(self.spline.x,t,side="right")-1,0,len(self.spline.x)-2))
+        return float(np.abs(self.spline.derivative(1).c[:,i]).max())
+
+def load_at5_track(path,station,model,speed,base,bases):
+    """Import the exact exported quintic Q/V/A schedule, including transfers."""
+    from core.aubo_workplace import require_signature
+    from AT5_Paint_Spline import PaintHermite
+    with path.open(encoding="utf-8-sig",newline="") as f:rows=list(csv.DictReader(f))
+    companion=Path(str(path)+".joints.json")
+    if not companion.is_file():raise ValueError("Missing matching AT5 joint JSON")
+    data=json.loads(companion.read_text())
+    if not isinstance(data,list) or not data or len(data)%2!=1:raise ValueError("Invalid AT5 phase list")
+    chain,model_sig=_chain(model);digest=model_identity(model);bounds=np.asarray(joint_bounds(model))
+    groups=[];ts=[];qs=[];vs=[];acc=[];index=0;x0=None;names=set()
+    for i,g in enumerate(data):
+        require_signature(g,station,base,bases)
+        paint=i%2==0;name=str(g["group_id"])
+        if (name in names or g.get("robot_name")!=station or g.get("robot_family")!="aubo_i5_proxy"
+                or g.get("robot_model_sha256")!=digest or g.get("model_signature")!=model_sig
+                or g.get("joint_names")!=list(model["joints"]) or g.get("robot_base_frame")!=model["base"]
+                or g.get("phase")!=("PAINT" if paint else "TRANSFER") or g.get("validation_scope")!="PAINT_AND_TRANSFER_SIMULATION"
+                or g.get("interpolation")!="QUINTIC_HERMITE_Q_V_A" or g.get("spray_state_semantics")!="FOLLOWING_INTERVAL"
+                or g.get("live_dynamics_passed") is not True or g.get("executable") is not False
+                or g.get("execution_preflight_required") is not True or g.get("sampled_collision_validation_only") is not True
+                or not np.isclose(float(g["conveyor_mm_s"])/1000,speed,atol=1e-12,rtol=0)):
+            raise ValueError(f"Invalid AT5 phase {name}; regenerate AT5 for this station/cell")
+        names.add(name);n=len(g["time_s"])
+        if n<(2 if paint else 1) or index+n>len(rows):raise ValueError("Incomplete AT5 samples")
+        t=_finite(g["time_s"],(n,),"AT5 time");x=_finite(g["world_x_m"],(n,),"AT5 conveyor")
+        q=_finite(g["joints"],(n,6),"AT5 joints");v=_finite(g["joint_velocity_rad_s"],(n,6),"AT5 velocity")
+        a=_finite(g["joint_acceleration_rad_s2"],(n,6),"AT5 acceleration");pose=_finite(g["poses"],(n,7),"AT5 poses")
+        if x0 is None:x0=x[0]-speed*t[0]
+        expected_spray=[int(paint and j<n-1) for j in range(n)]
+        if (g["spray_on"]!=expected_spray or not np.allclose(x-speed*t,x0,atol=CLOCK_TOL,rtol=0)
+                or np.any(q<bounds[:,0]-1e-9) or np.any(q>bounds[:,1]+1e-9)
+                or not np.allclose(np.linalg.norm(pose[:,3:],axis=1),1,atol=1e-7,rtol=0)):
+            raise ValueError("AT5 conveyor, joint or spray mismatch")
+        for j,row in enumerate(rows[index:index+n]):
+            if row["group_id"]!=name or int(row["spray_on"])!=expected_spray[j] or not np.allclose(
+                    [float(row[k]) for k in AT4_WAYPOINT_COLUMNS[:-1]],np.r_[t[j],x[j],pose[j]],atol=1e-9,rtol=0):
+                raise ValueError("AT5 CSV/JSON sample mismatch")
+        p,r=_fk_batch(chain,q)
+        if np.any(np.linalg.norm(p-pose[:,:3],axis=1)>1e-6) or np.any((Rotation.from_matrix(r).inv()*Rotation.from_quat(pose[:,3:])).magnitude()>1e-6):
+            raise ValueError("AT5 FK witness mismatch")
+        if not paint:
+            if g.get("before_group_id")!=data[i-1]["group_id"] or g.get("after_group_id")!=data[i+1]["group_id"]:
+                raise ValueError("AT5 transfer boundary mismatch")
+        groups.append(PaintGroup(name,t,x,q,pose[:,:3],pose[:,3:],paint));ts.extend(t);qs.extend(q);vs.extend(v);acc.extend(a);index+=n
+    if index!=len(rows) or np.any(np.diff(ts)<=0) or ts[0]<0:raise ValueError("AT5 clock or group mismatch")
+    spline=PaintHermite(ts,qs,vs,acc)
+    vlim=np.array([model["limits"][j]["max_velocity"] for j in model["joints"]])
+    alim=np.array([model["limits"][j]["max_acceleration"] for j in model["joints"]])
+    if (np.any(spline.c<bounds[:,0]-1e-9) or np.any(spline.c>bounds[:,1]+1e-9)
+            or np.any(np.abs(spline.derivative(1).c)>vlim+1e-8) or np.any(np.abs(spline.derivative(2).c)>alim+1e-8)):
+        raise ValueError("AT5 reconstructed dynamic hull exceeds verified limits")
+    return ScheduledTrack(station,path,tuple(groups),speed,spline,x0)
 
 def clock(tracks):
     """Use absolute conveyor X to align exports with different local t=0."""

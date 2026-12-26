@@ -334,15 +334,25 @@ installation/workplace signatures are rejected. Regenerate from ATX
 with the new station orientations. Changing Robot Settings invalidates
 the old analysis and closes the replay session.
 
-The fixed Robot 1 base is only 95 mm from the side-wall plane at the
-repository's default position. This is not a guaranteed physical
-clearance: if the actual installed base or link geometry intersects the
-wall, the software rejects the pose instead of moving the base.
-Validation is planning-only and sampled; inter-robot collisions,
-unplanned gaps/stops, real clearances and installation accuracy still
-require separate verification.
+The original Robot 1 base center is only 95 mm from the side-wall plane.
+**OPTIMIZE CELL INSTALLATION** proposes new upright XYZ/yaw poses for all
+three stations without changing the product or conveyor. It uses the installed
+collision geometry, CAD surface witnesses and axial IK, searches bounded
+neighborhoods around the original mounts (X ±0.50 m, Y ±0.20 m, Z ±0.15 m,
+inward yaw ±30°), checks parked inter-arm envelopes, and prioritizes Robot 1
+nominal wall clearance. Review the proposal before applying; the search is not
+a global optimum or a complete painting-plan certificate. Confirm actual
+mounting constraints and regenerate ATX–AT5. All station signatures now include
+the entire three-robot installation: moving any base invalidates prior results.
 
-### Three-robot AT4 CSV replay in RViz
+Each independent ATX–AT5 planning scene also contains conservative full-link
+collision boxes of the other two robots in their initial hold. This does not
+prove simultaneous trajectories safe. Combined replay checks the synchronized
+clock separately, including held arms, against the product, walls, self
+collision and each other. Conservative envelopes can reject otherwise feasible
+poses. All checks are planning-only and sampled, not a real-cell safety system.
+
+### Three-robot AT4/AT5 CSV replay in RViz
 
 Select the central **AUBO i5 – RViz Replay** tab or click
 **3-ROBOT RVIZ SIMULATION**. The original **CAD / 3D Viewer** tab remains
@@ -394,8 +404,13 @@ a fake viewer or silently opening an external window.
    using the same verified planning-scene lock and CAD collision checks. Approaches
    are serial, spray-off, continuously retimed using verified joint limits and densely checked; the fastest valid candidate is selected (native MoveGroup timing, continuous spline, or stop-to-stop fallback). The conveyor
    remains at the common start X until all first poses have exact live TF verification.
-   Without CAD the self-collision and fixed workplace checks still apply. Combined inter-robot collisions and
-   subsequent moving holds/transfers are not certified. A failed approach holds position.
+   Play requires the actual CAD. Before approaching, the combined preflight
+   samples the common clock at original knots and at most 10 ms / 0.25°
+   subdivisions. Full link envelopes check all three pairs, including unloaded
+   or held robots, and MoveIt checks each sampled arm against CAD, walls and self.
+   AT5 uses its exported quintic Q/V/A; discontinuous AT4 gaps require AT5.
+   Only after the preflight and initial approach succeed does the painting clock
+   start. Conflicts report the station/link and clock position and block play.
    Colored 1 mm paths show all validated CSV poses in station-to-world coordinates.
    Spaced yellow native 3D arrows show the actual +Z nozzle direction at representative
    CSV positions without hiding or decimating the underlying path. Green actual TCP lines come only from verified, exact live TF
@@ -403,11 +418,11 @@ a fake viewer or silently opening an external window.
    Reset explicitly restores the initial simulation pose; new CSV selection and Clear
    do not teleport the robots. All remove the previous trace; nominal poses
    and waiting/transfer holds are not recorded as painting motion.
-5. The HUD robot rows distinguish painting, waiting, and unvalidated transfer
-   gaps; the RViz scene contains no robot status text overlays, only the world XYZ
-   labels. During gaps the robot holds a known endpoint with spray off and
-   jumps directly to the next painting group; no fictitious transfer is
-   generated. Switching back to CAD preserves the replay session and
+5. The HUD robot rows distinguish painting, waiting and AT5 transfers.
+   The RViz scene contains no robot status text overlays, only the world XYZ
+   labels. During AT4 gaps only an unchanged joint endpoint may be held;
+   the combined preflight rejects an unplanned jump. No fictitious transfer
+   is generated. Switching back to CAD preserves the replay session and
    loaded files. **Close simulation** shuts down the owned RViz and its
    three robot state publishers; **Start simulation** reopens it with
    the current CAD and station settings. Closing the app shuts down both
@@ -428,8 +443,11 @@ ros2 run tf2_ros tf2_echo world robot1_sprayer_tcp
 
 RViz displays actual ROS joint states and URDF transforms, not physics or a
 new collision certificate. No physical driver or trajectory action is started.
-AT4 does not certify approaches, stops, transfers or inter-robot collisions;
-continuous validated transfers still require AT5. This replay accepts AT4 pairs.
+AT4 alone does not certify approaches, stops, transfers or synchronized
+inter-robot collisions. AT5 is required for actual transfer motion. Replay
+accepts AT4 and AT5 pairs and blocks simulated play until the combined sampled
+preflight succeeds; it is not continuous collision detection or a hardware
+execution certificate.
 
 The TCP configuration is shared using
 `~/.config/digitalheroesrobot/auboi5/sprayer_tcp.json` (or the corresponding

@@ -137,7 +137,7 @@ class ActualTrace:
         changed=False
         for s in STATIONS:
             group=tracks[s].group_at(x) if s in tracks else None
-            if group is None:
+            if group is None or not group.paint:
                 self.previous.pop(s,None)
                 continue
             point=tuple(map(float,actual[s][:3,3]))
@@ -157,6 +157,7 @@ def target_pose_lines(track,base):
     lines=[];arrows=[]
     if track is None:return lines,arrows
     for group in track.groups:
+        if not group.paint:continue
         points=group.target_xyz@base[:3,:3].T+base[:3,3]
         for a,b in zip(points[:-1],points[1:]):lines.extend((a,b))
         if group.target_quat is None:continue

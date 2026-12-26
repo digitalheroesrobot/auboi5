@@ -23,7 +23,7 @@ def stationary(root,context):
         def is_set(self):return (root/"stop").exists()
     if request["kwargs"].get("robot_name")!=context["station"]:raise ValueError("Wrong AUBO station")
     from core.aubo_workplace import signature
-    if signature(context["station"],settings["world_robot"])!=context["workplace_sha256"]:
+    if signature(context["station"],settings["world_robot"],context["cell_bases"])!=context["workplace_sha256"]:
         raise ValueError("Station installation changed; rerun the analysis")
     result=search(request["records"],np.asarray(request["product_transform"],float),request["source_unit"],
                   Path(__file__).resolve().parent,search_context=settings,

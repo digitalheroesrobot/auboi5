@@ -82,6 +82,10 @@ class AuboWindow(MainWindow):
         self.aubo_replay_button.setObjectName("PrimaryButton")
         self.aubo_replay_button.clicked.connect(self.open_csv_simulation)
         panel.layout().insertWidget(panel.layout().indexOf(self.aubo_tcp_button)+1,self.aubo_replay_button)
+        self.aubo_installation_button=QPushButton("OPTIMIZE CELL INSTALLATION")
+        self.aubo_installation_button.setObjectName("PrimaryButton")
+        self.aubo_installation_button.clicked.connect(self.optimize_cell_installation)
+        panel.layout().insertWidget(panel.layout().indexOf(self.aubo_replay_button)+1,self.aubo_installation_button)
         return panel
 
     def _build_ui(self):
@@ -105,6 +109,47 @@ class AuboWindow(MainWindow):
         self.replay_panel=AuboReplayPanel(self._replay_snapshot,self.workspace_tabs)
         self.workspace_tabs.addTab(self.replay_panel,"AUBO i5 – RViz Replay")
         self.workspace_tabs.currentChanged.connect(self._workspace_tab_changed)
+
+    def optimize_cell_installation(self):
+        if self._operation_running:return
+        from PySide6.QtWidgets import QProgressDialog
+        from PySide6.QtCore import Qt
+        import copy
+        from core.aubo_preview import load_model
+        from core.aubo_installation import propose_installation
+        from ui.world_robot_settings import save_world_robot_settings
+        progress=QProgressDialog("Preparing CAD-aware installation search…","Cancel",0,0,self)
+        progress.setWindowModality(Qt.WindowModal);progress.setMinimumDuration(0);progress.show()
+        def stop():
+            QApplication.processEvents()
+            if progress.wasCanceled():raise RuntimeError("Installation search cancelled")
+        def update(message):
+            progress.setLabelText(message);stop()
+        try:
+            _,settings,product=self._replay_snapshot()
+            if product is None or not settings.get("product_world_configured"):raise ValueError("Load the actual CAD product and confirm its World pose first.")
+            model,mesh_path=load_model(WORKSPACE)
+            sys.path.insert(0,str(WORKSPACE/"reachability"))
+            proposal=propose_installation(model,mesh_path,settings,product,
+                float(self.sprayer_profile.get("standoff_mm",150))/1000.,progress=update,stop=stop)
+            progress.close()
+            lines=[]
+            for s,pose in proposal["robots"].items():
+                xyz=", ".join(f"{v:.3f}" for v in pose["position"])
+                lines.append(f"{s.upper()}: XYZ ({xyz}) m, yaw {pose['rpy_deg'][2]:.0f}°")
+            message="\n".join(lines)+f"\n\nSampled axial IK witnesses: {proposal['combined_witnesses']}/{proposal['witnesses']}\nRobot 1 parked envelope wall clearance: {1000*proposal['robot1_wall_clearance_m']:.1f} mm\n\nProposal only; confirm physically mountable. Product world pose remains unchanged. All prior ATX–AT5 exports must be regenerated."
+            if QMessageBox.question(self,"Apply candidate installation?",message,QMessageBox.Yes|QMessageBox.No,QMessageBox.No)!=QMessageBox.Yes:return
+            updated=copy.deepcopy(settings);updated["robots"]=proposal["robots"]
+            save_world_robot_settings(self.world_robot_settings_path,updated)
+            self.world_robot_settings=updated
+            self.replay_panel.close_session()
+            self._atx_handoff=None;self._confirmed_x_export_state=None;self._side_optimization_handoff=None
+            self._refresh_selected_robot_pose_display();self._refresh_workflow_ui()
+            self.status_bar.showMessage("Installation proposal applied; regenerate ATX–AT5 and run combined RViz preflight.",15000)
+        except Exception as exc:
+            progress.close()
+            QMessageBox.warning(self,"Cell installation optimization",str(exc))
+        finally:progress.close()
 
     def _open_world_robot_settings(self):
         import copy

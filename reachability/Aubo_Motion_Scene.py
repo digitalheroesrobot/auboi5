@@ -20,7 +20,7 @@ class AuboMotionScene(Scene):
         super().__init__(node,vertices,faces,context["sha256"])
         try:
             station_base=validate_base(context["workplace_base"])
-            self.configure_workplace(context["station"],station_base)
+            self.configure_workplace(context["station"],station_base,bases=context["cell_bases"])
             if self.workplace_id!=context["workplace_sha256"]:raise RuntimeError("Workplace context changed")
             self.frame=self.model["base"]
             for key in ("base","tip","group","joints"):

@@ -29,7 +29,7 @@ from core.aubo_preview import load_model, link_transforms
 from core.aubo_replay import STATIONS, load_track, clock
 from core.aubo_replay_approach import ApproachSchedule
 from core.aubo_rviz import DOMAIN, station_frame, station_urdf, base_matrix, root_matrix, replay_pose, rviz_config, ExactReplayTF, tcp_residual, WORLD_AXES_TOPIC, world_axes_markers, TARGET_TOPIC, TRACE_TOPIC, ActualTrace, trajectory_markers, WORKPLACE_TOPIC, workplace_markers
-from core.aubo_workplace import WorkplaceGuard
+from core.aubo_cell_collision import CellGuard,track_digest
 
 
 def event(kind, **data):
@@ -106,10 +106,9 @@ def run(directory):
         raise ValueError("Robot/TCP changed before ROS replay started.")
     bases = {s:base_matrix(settings["robots"][s]) for s in STATIONS}
     nominal = [model["initial"][j] for j in model["joints"]]
-    guard=WorkplaceGuard(model,mesh_path)
-    for s in STATIONS:
-        conflict=guard.conflict(bases[s],nominal)
-        if conflict:raise RuntimeError(f"{s}: initial pose violates workplace: {conflict}. Verify physical base placement/orientation; no replay started.")
+    guard=CellGuard(model,mesh_path)
+    conflict=guard.conflict(bases,{s:nominal for s in STATIONS})
+    if conflict:raise RuntimeError(f"Initial three-robot cell collision: {conflict}. Verify installation; no replay started.")
     commands = queue.Queue()
     stopping = threading.Event()
     def read_commands():
@@ -254,12 +253,17 @@ def run(directory):
             current_q={s:np.asarray(nominal,float).copy() for s in STATIONS}
             schedule=None;approach_started=None;approach_elapsed=0.
             planner_request=None
+            certified_times=None
+            def certified_at(t):
+                if certified_times is None:raise RuntimeError("Missing combined clock preflight")
+                return float(certified_times[max(0,np.searchsorted(certified_times,t,side="right")-1)])
             def start_planner():
                 nonlocal planner,phase,planner_request
-                for name in ("approach-stop","approach-result.json","approach-error.txt"):
+                for name in ("approach-stop","approach-result.json","approach-error.txt","approach-progress.txt"):
                     (directory/name).unlink(missing_ok=True)
                 planner_request=dict(starts={s:q.tolist() for s,q in current_q.items()},
-                    goals={s:t.groups[0].joints[0].tolist() for s,t in tracks.items()},origin=origin)
+                    goals={s:t.groups[0].joints[0].tolist() for s,t in tracks.items()},origin=origin,
+                    duration=duration,speed=speed,tracks={s:dict(path=str(t.path.resolve()),digest=track_digest(t)) for s,t in tracks.items()})
                 (directory/"approach-request.json").write_text(json.dumps(planner_request,allow_nan=False))
                 env=dict(os.environ,ROS_DOMAIN_ID="85",ROS_LOCALHOST_ONLY="1",AUBO_MANAGED_SIMULATION="1")
                 bootstrap=("import ctypes,os,signal,sys; libc=ctypes.CDLL(None,use_errno=True); "
@@ -269,7 +273,7 @@ def run(directory):
                     str(WORKSPACE/"reachability/Aubo_Replay_Approach.py"),str(directory)],
                     env=env,stdin=subprocess.DEVNULL,stdout=sys.stderr,stderr=sys.stderr)
                 phase="planning"
-                event("approach",message="MoveGroup planning initial approach…")
+                event("approach",message="Checking synchronized three-robot paths and MoveGroup approaches…")
             def check_children():
                 for proc in children:
                     if proc.poll() is not None:
@@ -293,10 +297,10 @@ def run(directory):
                     else:
                         q=current_q[s];spray=False
                         state=("MoveGroup approach" if phase=="approach" else "Planning initial approach" if phase in ("planning","cancelling") else "CSV ready — waiting for Play") if track else "No CSV loaded — holding"
-                    conflict=guard.conflict(bases[s],q)
-                    if conflict:
-                        raise RuntimeError(f"{s}: replay blocked by workplace guard at X={x:.6f}m: {conflict}. Reanalyse trajectory.")
                     proposed[s]=(track,q,state,spray)
+                conflict=guard.conflict(bases,{s:proposed[s][1] for s in STATIONS})
+                if conflict:
+                    raise RuntimeError(f"Replay blocked at X={x:.6f}m: {conflict}. Reanalyse the combined schedule.")
                 for i,s in enumerate(STATIONS):
                     track,q,state,spray=proposed[s]
                     current_q[s]=np.asarray(q,float).copy()
@@ -322,7 +326,7 @@ def run(directory):
                     markers.append(arrow)
                 if product is not None:
                     mat=product.copy()
-                    if tracks:mat[0,3]=x
+                    if tracks and phase in ("approach","painting"):mat[0,3]=x
                     marker=Marker()
                     marker.header.frame_id="world";marker.header.stamp=stamp
                     marker.ns="product";marker.id=0;marker.type=Marker.MESH_RESOURCE;marker.action=Marker.ADD
@@ -446,11 +450,11 @@ def run(directory):
                                 station=cmd["station"]
                                 if station not in STATIONS:raise ValueError("Unknown station.")
                                 if action=="load":
-                                    candidate[station]=load_track(cmd["path"],station,model,settings["workspace_conveyor_speed_mm_s"],bases[station])
+                                    candidate[station]=load_track(cmd["path"],station,model,settings["workspace_conveyor_speed_mm_s"],bases[station],bases)
                                 else:candidate.pop(station,None)
                             origin,duration,speed=clock(candidate.values())
                             tracks=candidate;elapsed=0.;started=None
-                            phase="idle";schedule=None;approach_started=None;approach_elapsed=0.
+                            phase="idle";schedule=None;approach_started=None;approach_elapsed=0.;certified_times=None
                             pending=None;exact_tf.reset();next_sample=0.
                             trace.clear();publish_paths(True);publish_paths();trace_dirty=False
                         elif action=="play" and duration>0:
@@ -460,7 +464,7 @@ def run(directory):
                                 started=time.monotonic()-elapsed
                             else:
                                 elapsed=0.;started=None
-                                phase="idle";schedule=None;approach_started=None;approach_elapsed=0.
+                                phase="idle";schedule=None;approach_started=None;approach_elapsed=0.;certified_times=None
                                 trace.clear();publish_paths();trace_dirty=False
                                 start_planner()
                             pending=None;exact_tf.reset();next_sample=0.
@@ -469,7 +473,7 @@ def run(directory):
                         elif action=="reset":
                             pending=None;exact_tf.reset();next_sample=0.
                             started=None;elapsed=0.;phase="idle"
-                            schedule=None;approach_started=None;approach_elapsed=0.
+                            schedule=None;approach_started=None;approach_elapsed=0.;certified_times=None
                             # Explicit simulation reset, not a planned motion.
                             current_q={s:np.asarray(nominal,float).copy() for s in STATIONS}
                             trace.clear();publish_paths();trace_dirty=False
@@ -479,7 +483,7 @@ def run(directory):
                             if not np.isfinite(fraction):raise ValueError("Invalid seek.")
                             pending=None;exact_tf.reset();next_sample=0.
                             trace.break_segment()
-                            elapsed=duration*min(1.,max(0.,fraction))
+                            elapsed=certified_at(duration*min(1.,max(0.,fraction)))
                             if started is not None:started=time.monotonic()-elapsed
                     except Exception as exc:
                         event("error",message=str(exc))
@@ -494,7 +498,13 @@ def run(directory):
                         error=directory/"approach-error.txt"
                         event("error",message=error.read_text() if error.is_file() else f"MoveGroup approach planner exited ({code})")
                     else:
-                        plans=json.loads((directory/"approach-result.json").read_text())
+                        result=json.loads((directory/"approach-result.json").read_text())
+                        if result.get("combined_sampled_collision_passed") is not True:
+                            raise RuntimeError("Missing synchronized three-robot collision result")
+                        certified_times=np.asarray(result["sample_times"],float)
+                        if (certified_times.ndim!=1 or len(certified_times)<2 or not np.isfinite(certified_times).all() or np.any(np.diff(certified_times)<=0) or certified_times[0]!=0. or certified_times[-1]!=duration):
+                            raise RuntimeError("Invalid combined collision clock")
+                        plans=result["plans"]
                         if set(plans)!=set(planner_request["goals"]):raise RuntimeError("Incomplete MoveGroup approach result")
                         for station,plan in plans.items():
                             if (not np.allclose(plan["joints"][0],planner_request["starts"][station],atol=1e-9,rtol=0) or
@@ -503,7 +513,7 @@ def run(directory):
                         schedule=ApproachSchedule(plans,planner_request["starts"])
                         phase="approach";approach_elapsed=0.;approach_started=now
                         pending=None;exact_tf.reset();next_sample=0.
-                        event("approach",message=f"MoveGroup approach verified · {schedule.duration:.2f}s · conveyor held")
+                        event("approach",message=f"Combined cell preflight passed · {schedule.duration:.2f}s approach · conveyor held")
                 if pending is None and now>=next_sample:
                     recording=started is not None and phase=="painting"
                     approaching=phase=="approach" and approach_started is not None
@@ -513,8 +523,9 @@ def run(directory):
                         current_q=schedule.sample(approach_elapsed)
                         finish_approach=approach_elapsed>=schedule.duration
                     if recording:
-                        elapsed=min(duration,now-started)
-                        if elapsed>=duration:started=None
+                        requested_elapsed=min(duration,now-started)
+                        elapsed=certified_at(requested_elapsed)
+                        if requested_elapsed>=duration:started=None
                     states,x,stamp,sample_joints=publish()
                     wanted={s:bases[s]@link_transforms(model,q)[model["tip"]] for s,q in sample_joints.items()}
                     pending=((stamp.sec,stamp.nanosec),wanted,now,elapsed,x,recording,finish_approach)
@@ -544,6 +555,7 @@ def run(directory):
                     event("state",ready=True,domain=DOMAIN,tf_verified=3,models=3,
                           elapsed=elapsed,duration=duration,x=x,playing=started is not None or approach_started is not None or phase=="planning",
                           phase=phase,approach_elapsed=approach_elapsed,approach_duration=schedule.duration if schedule else 0.,
+                          planning_detail=(directory/"approach-progress.txt").read_text() if phase=="planning" and (directory/"approach-progress.txt").is_file() else "",
                           stations=states,verified_frames=verified_frames)
                     last_state=now
         except Exception as exc:

@@ -12,10 +12,11 @@ import numpy as np
 
 WORKSPACE=Path(__file__).resolve().parents[1]
 sys.path[:0]=[str(WORKSPACE/"aubo-painting-robot"),str(WORKSPACE/"src/auboi5_painting_moveit")]
-from core.aubo_replay import STATIONS
+from core.aubo_replay import STATIONS,load_track,clock
 from core.aubo_replay_approach import approach_path,smooth_approach,collision_samples
 from core.aubo_rviz import base_matrix
-from core.aubo_preview import joint_bounds
+from core.aubo_preview import joint_bounds,load_model
+from core.aubo_cell_collision import CellGuard,synchronized_samples,track_digest
 from Aubo_ATX import Scene
 from ATX_Pose_Feasibility import collision_requests
 
@@ -45,6 +46,7 @@ def run(root):
         scene=None
         try:
             product=settings.get("product_matrix")
+            if product is None:raise RuntimeError("Select the actual CAD product before combined collision preflight")
             v=f=None
             if product is not None:
                 with np.load(directory/"product.npz",allow_pickle=False) as mesh:v,f=mesh["vertices"],mesh["faces"]
@@ -52,20 +54,68 @@ def run(root):
             model=scene.model
             motion=node.create_client(GetMotionPlan,"/plan_kinematic_path")
             plans={}
+            bases={s:base_matrix(settings["robots"][s]) for s in STATIONS}
+            offline,mesh_path=load_model(WORKSPACE)
+            from auboi5_painting_moveit.tcp import model_identity
+            if model_identity(offline)!=settings["model_sha256"]:raise RuntimeError("Collision geometry model mismatch")
+            guard=CellGuard(offline,mesh_path);scene.cell_guard=guard
+            held={s:np.asarray(request["starts"][s],float) for s in STATIONS}
+            tracks={}
+            def progress(message):
+                tmp=directory/"approach-progress.tmp";tmp.write_text(message);tmp.replace(directory/"approach-progress.txt")
+                print("[RVIZ CELL] "+message,flush=True)
+            for s,item in request["tracks"].items():
+                t=load_track(item["path"],s,offline,settings["workspace_conveyor_speed_mm_s"],bases[s],bases)
+                if track_digest(t)!=item["digest"]:raise RuntimeError("CSV/joint JSON changed after loading")
+                tracks[s]=t
+            if not np.allclose(clock(tracks.values()),[request["origin"],request["duration"],request["speed"]],atol=1e-9,rtol=0):raise RuntimeError("Combined conveyor clock mismatch")
+            def place(s,x):
+                transform=np.asarray(product,float).copy();transform[0,3]=float(x)
+                scene.place(np.linalg.inv(bases[s])@transform)
+            # Each parked arm is checked against the product, walls, self
+            # and the other two arms before any initial movement.
+            progress("Checking all initial robot poses against CAD and cell")
+            conflict=guard.conflict(bases,held)
+            if conflict:raise RuntimeError(conflict)
+            for s in STATIONS:
+                stop();scene.configure_workplace(s,bases[s],bases=bases,held=held)
+                place(s,request["origin"])
+                if not scene.valid(held[s]):raise RuntimeError(f"{s}: initial pose intersects CAD, self, wall or another held arm")
+            # Build and check the common sampled clock before starting motion.
+            goals={s:np.asarray(request["goals"].get(s,held[s]),float) for s in STATIONS}
+            samples=[]
+            progress("Screening synchronized robot–robot and wall collision envelopes")
+            for i,(t,qs) in enumerate(synchronized_samples(tracks,goals,request["origin"],request["duration"],request["speed"])):
+                stop()
+                conflict=guard.conflict(bases,qs)
+                if conflict:raise RuntimeError(f"Combined schedule conflict at {t:.3f}s, World X={request['origin']+t*request['speed']:.6f}m: {conflict}")
+                samples.append((t,qs))
+                if i%500==0:progress(f"Combined robot–robot checks: {i+1} samples")
+            # Exact MoveIt CAD/self/wall checks against every common clock
+            # sample. Dynamic peers were checked independently above; parked
+            # boxes must not be reused for the moving phase.
+            for s in STATIONS:
+                scene.configure_workplace(s,bases[s],bases=bases,include_peers=False)
+                for i,(t,qs) in enumerate(samples):
+                    stop();place(s,request["origin"]+t*request["speed"])
+                    if not scene.valid(qs[s]):
+                        raise RuntimeError(f"{s}: CAD/self/wall collision at common t={t:.3f}s, World X={request['origin']+t*request['speed']:.6f}m")
+                    if i%25==0:progress(f"{s}: CAD/self/wall checks {i+1}/{len(samples)}")
+                scene.verify()
+            certified_times=[t for t,_ in samples]
+            progress("Combined painting clock passed; planning serial initial approaches")
             for s in STATIONS:
                 if s not in request["goals"]:continue
                 stop()
                 start=np.asarray(request["starts"][s],float);goal=np.asarray(request["goals"][s],float)
                 if start.shape!=(6,) or goal.shape!=(6,) or not np.isfinite([start,goal]).all():raise ValueError("Invalid approach joints")
-                scene.configure_workplace(s,base_matrix(settings["robots"][s]))
-                if product is not None:
-                    transform=np.asarray(product,float).copy();transform[0,3]=float(request["origin"])
-                    scene.place(np.linalg.inv(base_matrix(settings["robots"][s]))@transform)
+                scene.configure_workplace(s,bases[s],bases=bases,held=held)
+                place(s,request["origin"])
                 scene.verify()
                 if not scene.valid(start) or not scene.valid(goal):
                     raise RuntimeError(f"{s}: initial or first CSV pose is in collision at the stationary conveyor position")
                 if np.max(np.abs(start-goal))<=1e-10:
-                    plans[s]={"times":[0.],"joints":[goal.tolist()]};continue
+                    plans[s]={"times":[0.],"joints":[goal.tolist()]};held[s]=goal;continue
                 query=GetMotionPlan.Request();mpr=query.motion_plan_request
                 mpr.group_name=model["group"]
                 mpr.start_state=scene.request(start).robot_state
@@ -107,12 +157,14 @@ def run(root):
                     try:samples=collision_samples(plan)
                     except ValueError:continue
                     if np.any(samples<bounds[:,0]-1e-9) or np.any(samples>bounds[:,1]+1e-9):continue
+                    if any(guard.conflict(bases,{**held,s:q}) for q in samples):continue
                     if not all(collision_requests(node,scene,scene.valid_client,scene.request,samples,stop)):
                         scene.verify()
                         print(f"[RVIZ APPROACH] {s}: {name} collision rejected",flush=True)
                         continue
                     scene.verify();stop()
                     plans[s]=plan
+                    held[s]=goal
                     print(f"[RVIZ APPROACH] {s}: {name}, {plan['times'][-1]:.3f}s, {len(samples)} collision checks passed",flush=True)
                     break
                 else:raise RuntimeError(f"{s}: no dynamically bounded MoveGroup approach passed all collision checks")
@@ -123,7 +175,7 @@ def run(root):
             finally:
                 node.destroy_node()
                 if rclpy.ok():rclpy.shutdown()
-        (directory/"approach-result.json").write_text(json.dumps(plans,allow_nan=False))
+        (directory/"approach-result.json").write_text(json.dumps(dict(plans=plans,combined_sampled_collision_passed=True,sample_times=certified_times),allow_nan=False))
 
 if __name__=="__main__":
     root=Path(sys.argv[1])

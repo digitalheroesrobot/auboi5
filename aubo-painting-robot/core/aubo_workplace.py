@@ -46,13 +46,16 @@ def migrate_settings(settings):
     result["aubo_workplace_version"]=VERSION
     return result
 
-def saved_base(workspace,station):
-    if station not in STATIONS:raise ValueError("Unknown AUBO station")
+def saved_bases(workspace):
     path=Path(workspace)/"aubo-painting-robot/config/world_robot_settings.json"
     settings=json.loads(path.read_text())
     if settings.get("aubo_workplace_version")!=VERSION:
         raise ValueError("Restart AUBO Control Station to initialize the workplace settings")
-    return station_matrix(settings["robots"][station])
+    return {s:station_matrix(settings["robots"][s]) for s in STATIONS}
+
+def saved_base(workspace,station):
+    if station not in STATIONS:raise ValueError("Unknown AUBO station")
+    return saved_bases(workspace)[station]
 
 def verify_conveyor_context(base,product_local,settings):
     """Do not transform walls with an inconsistent saved station pose."""
@@ -61,15 +64,21 @@ def verify_conveyor_context(base,product_local,settings):
             or not np.isclose((b@p)[0,3],float(settings["current_x"]),atol=1e-8,rtol=0)):
         raise ValueError("Conveyor frame differs from the saved workplace installation; regenerate analysis")
 
-def signature(station,base):
+def signature(station,base,bases=None):
     if station not in STATIONS:raise ValueError("Unknown AUBO station")
     # Round only for stable serialization of the same configured RPY.
     b=np.round(validate_base(base),12);b[b==0]=0.
-    payload=dict(version=VERSION,station=station,base=b.tolist(),side_x=SIDE_X,side_y=SIDE_Y,ceiling_z=CEILING_Z,extent=EXTENT)
+    payload=dict(version=VERSION,station=station,base=b.tolist(),side_x=SIDE_X,side_y=SIDE_Y,ceiling_z=CEILING_Z,extent=EXTENT,cell_schema=2)
+    if bases is not None:
+        if set(bases)!=set(STATIONS) or not np.allclose(validate_base(bases[station]),b,atol=1e-11,rtol=0):raise ValueError("Inconsistent three-robot installation")
+        payload["cell_bases"]={}
+        for s in STATIONS:
+            mat=np.round(validate_base(bases[s]),12);mat[mat==0]=0.
+            payload["cell_bases"][s]=mat.tolist()
     return hashlib.sha256(json.dumps(payload,sort_keys=True,allow_nan=False).encode()).hexdigest()
 
-def require_signature(record,station,base):
-    if record.get("workplace_sha256")!=signature(station,base):
+def require_signature(record,station,base,bases=None):
+    if record.get("workplace_sha256")!=signature(station,base,bases):
         raise ValueError("Workplace/robot installation changed or not validated; regenerate from ATX, then AT2/AT3 and AT4.")
 
 def world_boxes(bases=()):

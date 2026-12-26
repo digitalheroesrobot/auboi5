@@ -200,10 +200,10 @@ def compensated_export_rows(result):
     if digest and any(p.get("robot_model_sha256")!=digest or p.get("joint_names")!=names or not p.get("model_signature") for p in phases):
         raise ValueError("AT4 certificate does not match the AUBO model/TCP")
     if digest:
-        from core.aubo_workplace import saved_base,require_signature
+        from core.aubo_workplace import saved_bases,require_signature
         robot=result.get("robot_name","robot1")
-        base=saved_base(Path(__file__).resolve().parents[2],robot)
-        for p in phases:require_signature(p,robot,base)
+        bases=saved_bases(Path(__file__).resolve().parents[2]);base=bases[robot]
+        for p in phases:require_signature(p,robot,base,bases)
     joint_fields = tuple(f"joint{i}_rad" for i in range(1,len(names)+1))
     required = {"at4_time_s", "product_world_x_m", "surface_group_id", "stroke_id",
                 "phase", "spray_on", "conveyor_mm_s", "target_paint_mm_s",
@@ -312,10 +312,10 @@ def save_at4_exports(path, result):
     if digest and any(p.get("robot_model_sha256")!=digest or p.get("joint_names")!=names for p in result["phases"]):
         raise ValueError("AUBO TCP/model changed after AT4; reanalyse before exporting")
     if digest:
-        from core.aubo_workplace import saved_base,require_signature
+        from core.aubo_workplace import saved_bases,require_signature
         robot=result.get("robot_name","robot1")
-        base=saved_base(Path(__file__).resolve().parents[2],robot)
-        for phase in result["phases"]:require_signature(phase,robot,base)
+        bases=saved_bases(Path(__file__).resolve().parents[2]);base=bases[robot]
+        for phase in result["phases"]:require_signature(phase,robot,base,bases)
     payload = result.get("_export_payload")
     if payload is None:
         payload = build_at4_export_payload(result)

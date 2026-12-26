@@ -90,7 +90,7 @@ class AuboReplayPanel(QWidget):
         top=QHBoxLayout(header)
         top.setContentsMargins(9,4,7,4)
         top.setSpacing(6)
-        self.status=ReplayText("Start simulation to load AT4 CSV files.")
+        self.status=ReplayText("Start simulation to load AT4/AT5 CSV files.")
         self.status.setObjectName("ReplayStatus")
         self.status.setProperty("state","idle")
         top.addWidget(self.status,1)
@@ -199,7 +199,7 @@ class AuboReplayPanel(QWidget):
         legend.setObjectName("ReplayNote")
         legend.setWordWrap(True)
         layout.addWidget(legend)
-        note=QLabel("AT4 replay with Y=+0.750 m wall and Z=2.200 m ceiling checks; individually planned initial approaches. Gaps hold endpoints; transfers, final stop and inter-robot collisions are not certified. Restart after CAD or station changes.")
+        note=QLabel("AT4/AT5 replay · synchronized robot, CAD and wall preflight before Play · AT5 required for unplanned gaps · sampled simulation only, not hardware authorization.")
         note.setObjectName("ReplayNote")
         note.setWordWrap(True)
         layout.addWidget(note)
@@ -316,7 +316,7 @@ class AuboReplayPanel(QWidget):
 
     def load(self,station):
         if self.ready:self.send("pause")
-        path,_=QFileDialog.getOpenFileName(self,f"Load {station.upper()} AT4 CSV","","AT4 CSV (*.csv)")
+        path,_=QFileDialog.getOpenFileName(self,f"Load {station.upper()} AT4/AT5 CSV","","AT4/AT5 CSV (*.csv)")
         if not path:return
         if self.ready:self.send("load",station=station,path=path)
         elif self.process is not None and not self.failure_message:
@@ -451,7 +451,7 @@ class AuboReplayPanel(QWidget):
             self.phase=msg.get("phase","painting")
             if self.ready:
                 if self.phase in ("planning","cancelling"):
-                    self.set_status("MoveGroup planning initial approach…" if self.phase=="planning" else "Cancelling MoveGroup approach…","starting")
+                    self.set_status((msg.get("planning_detail") or "Checking synchronized cell and initial approaches…") if self.phase=="planning" else "Cancelling MoveGroup approach…","starting")
                 elif self.phase=="approach":
                     self.set_status(f"MoveGroup approach · {msg.get('approach_elapsed',0.):.2f} / {msg.get('approach_duration',0.):.2f}s · conveyor held","ready")
                 else:self.set_status(f"RViz ready · 3 TF · TCP {msg['verified_frames']} · domain {DOMAIN}","ready")

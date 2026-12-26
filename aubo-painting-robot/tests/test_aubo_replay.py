@@ -72,6 +72,32 @@ class ReplayTests(unittest.TestCase):
         self.assertIsNotNone(tracks[2].sample(.575)[0])
         self.assertFalse(tracks[0].sample(.53)[2])
 
+    def test_at5_reconstruct_and_check_dynamics(self):
+        path=Path(self.tmp.name)/"at5.csv"
+        station="robot1";base=np.eye(4)
+        times=[0.,1.];xs=[.5,.53];q=np.array([[0.,.1,0,0,0,0],[.1,.2,0,0,0,0]])
+        poses=[]
+        for j in q:
+            p,r,*_=self.ik.fk(j);poses.append([*p,*Rotation.from_matrix(r).as_quat()])
+        g=dict(group_id="0",robot_name=station,robot_family="aubo_i5_proxy",
+               joint_names=self.model["joints"],robot_model_sha256=model_identity(self.model),
+               robot_base_frame=self.model["base"],model_signature=model_signature(self.ik),
+               workplace_sha256=signature(station,base),validation_scope="PAINT_AND_TRANSFER_SIMULATION",
+               phase="PAINT",interpolation="QUINTIC_HERMITE_Q_V_A",spray_state_semantics="FOLLOWING_INTERVAL",
+               live_dynamics_passed=True,executable=False,execution_preflight_required=True,
+               sampled_collision_validation_only=True,conveyor_mm_s=30.,
+               joints=q.tolist(),time_s=times,world_x_m=xs,poses=poses,spray_on=[1,0],
+               joint_velocity_rad_s=[[0.]*6]*2,joint_acceleration_rad_s2=[[0.]*6]*2)
+        with path.open("w",newline="") as f:
+            w=csv.writer(f);w.writerow(AT4_WAYPOINT_COLUMNS+("spray_on",))
+            for i,(t,x,pose) in enumerate(zip(times,xs,poses)):w.writerow([t,x,*pose,"0",1-i])
+        companion=Path(str(path)+".joints.json");companion.write_text(json.dumps([g]))
+        track=load_track(path,station,self.model,30,base)
+        np.testing.assert_allclose(track.sample(.515)[0],q.mean(axis=0),atol=1e-9)
+        self.assertTrue(track.sample(.515)[2])
+        g["joint_velocity_rad_s"][0]=[100.]*6;companion.write_text(json.dumps([g]))
+        with self.assertRaisesRegex(ValueError,"dynamic hull"):load_track(path,station,self.model,30,base)
+
     def test_reject_wrong_station_speed_missing_json(self):
         path=self.pair()
         for station,speed in (("robot2",30),("robot1",40)):
