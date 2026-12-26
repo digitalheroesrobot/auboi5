@@ -195,7 +195,7 @@ class AuboReplayPanel(QWidget):
         timeline.addWidget(self.time_label)
         transport_layout.addLayout(timeline)
         layout.addWidget(transport)
-        legend=QLabel("Colored arrows: CSV target poses  ·  Green lines: verified live TCP")
+        legend=QLabel("Colored lines: CSV targets  ·  Yellow arrows: nozzle spray direction  ·  Green lines: verified live TCP")
         legend.setObjectName("ReplayNote")
         legend.setWordWrap(True)
         layout.addWidget(legend)

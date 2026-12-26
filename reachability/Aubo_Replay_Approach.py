@@ -13,7 +13,7 @@ import numpy as np
 WORKSPACE=Path(__file__).resolve().parents[1]
 sys.path[:0]=[str(WORKSPACE/"aubo-painting-robot"),str(WORKSPACE/"src/auboi5_painting_moveit")]
 from core.aubo_replay import STATIONS
-from core.aubo_replay_approach import approach_path,collision_samples
+from core.aubo_replay_approach import approach_path,smooth_approach,collision_samples
 from core.aubo_rviz import base_matrix
 from core.aubo_preview import joint_bounds
 from Aubo_ATX import Scene
@@ -70,7 +70,7 @@ def run(root):
                 mpr.start_state=scene.request(start).robot_state
                 mpr.start_state.joint_state.velocity=[];mpr.start_state.joint_state.effort=[]
                 mpr.num_planning_attempts=2;mpr.allowed_planning_time=3.
-                mpr.max_velocity_scaling_factor=.5;mpr.max_acceleration_scaling_factor=.5
+                mpr.max_velocity_scaling_factor=.99;mpr.max_acceleration_scaling_factor=.99
                 goal_constraints=Constraints()
                 for name,value in zip(model["joints"],goal):
                     c=JointConstraint();c.joint_name=name;c.position=float(value)
@@ -86,15 +86,35 @@ def run(root):
                 indices=[list(jt.joint_names).index(j) for j in model["joints"]]
                 if any(len(p.positions)!=6 for p in jt.points):raise RuntimeError("MoveGroup joint count mismatch")
                 nodes=np.asarray([[p.positions[i] for i in indices] for p in jt.points],float)
-                plan=approach_path(nodes,start,goal,[model["limits"][j] for j in model["joints"]])
-                samples=collision_samples(plan)
+                limits=[model["limits"][j] for j in model["joints"]]
                 bounds=np.asarray(joint_bounds(model))
-                if np.any(samples<bounds[:,0]-1e-9) or np.any(samples>bounds[:,1]+1e-9):raise RuntimeError("MoveGroup approach exceeds joint position limits")
-                if not all(collision_requests(node,scene,scene.valid_client,scene.request,samples,stop)):
-                    raise RuntimeError(f"{s}: dense MoveGroup approach collision check failed")
-                scene.verify();stop()
-                plans[s]=plan
-                print(f"[RVIZ APPROACH] {s}: {len(samples)} collision checks passed",flush=True)
+                candidates=[]
+                # Native MoveGroup derivatives preserve its continuous motion;
+                # chord-length spline is another candidate, not a bypass.
+                if all(len(p.velocities)==6 for p in jt.points):
+                    times=[p.time_from_start.sec+p.time_from_start.nanosec*1e-9 for p in jt.points]
+                    velocities=[[p.velocities[i] for i in indices] for p in jt.points]
+                    try:candidates.append(("native timing",smooth_approach(nodes,start,goal,limits,bounds,times=times,velocities=velocities)))
+                    except ValueError as exc:print(f"[RVIZ APPROACH] {s}: native timing rejected: {exc}",flush=True)
+                try:candidates.append(("continuous spline",smooth_approach(nodes,start,goal,limits,bounds)))
+                except ValueError as exc:print(f"[RVIZ APPROACH] {s}: smooth timing rejected: {exc}",flush=True)
+                candidates.append(("stop-to-stop fallback",approach_path(nodes,start,goal,limits)))
+                # Shortest dynamically bounded candidate first; every candidate
+                # still requires the original dense MoveIt collision validation.
+                for name,plan in sorted(candidates,key=lambda item:item[1]["times"][-1]):
+                    stop()
+                    try:samples=collision_samples(plan)
+                    except ValueError:continue
+                    if np.any(samples<bounds[:,0]-1e-9) or np.any(samples>bounds[:,1]+1e-9):continue
+                    if not all(collision_requests(node,scene,scene.valid_client,scene.request,samples,stop)):
+                        scene.verify()
+                        print(f"[RVIZ APPROACH] {s}: {name} collision rejected",flush=True)
+                        continue
+                    scene.verify();stop()
+                    plans[s]=plan
+                    print(f"[RVIZ APPROACH] {s}: {name}, {plan['times'][-1]:.3f}s, {len(samples)} collision checks passed",flush=True)
+                    break
+                else:raise RuntimeError(f"{s}: no dynamically bounded MoveGroup approach passed all collision checks")
             stop()
         finally:
             try:

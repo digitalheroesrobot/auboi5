@@ -185,9 +185,32 @@ class RvizTests(unittest.TestCase):
         base=base_matrix(dict(position=[2.,3.,.8],rpy_deg=[0,0,90]))
         lines,arrows=target_pose_lines(track,base)
         self.assertEqual(len(lines),4)
-        self.assertEqual(len(arrows),24)
-        for i in range(0,len(arrows),6):
-            np.testing.assert_allclose(arrows[i+1]-arrows[i],[.025,0,0],atol=1e-12)
+        self.assertEqual(len(arrows),4)
+        for start,end in arrows:
+            np.testing.assert_allclose(end-start,[.04,0,0],atol=1e-12)
+
+    def test_dense_target_keeps_entire_path_but_spaced_native_arrows(self):
+        n=389
+        xyz=np.column_stack((np.linspace(0,.3,n),np.zeros((n,2))))
+        quat=np.tile([0.,0.,0.,1.],(n,1))
+        group=PaintGroup("a",np.linspace(0,10,n),np.linspace(1,1.3,n),np.zeros((n,6)),xyz,quat)
+        track=Track("robot1",Path("r.csv"),(group,),.03)
+        lines,arrows=target_pose_lines(track,np.eye(4))
+        self.assertEqual(len(lines),2*(n-1))
+        self.assertGreaterEqual(len(arrows),5)
+        self.assertLessEqual(len(arrows),7)
+        for start,end in arrows:np.testing.assert_allclose(end-start,[0,0,.04])
+        class Marker:
+            ADD=0;DELETE=2;DELETEALL=3;ARROW=0;LINE_LIST=5
+            def __init__(self):
+                self.header=SimpleNamespace();self.pose=SimpleNamespace(orientation=SimpleNamespace())
+                self.scale=SimpleNamespace();self.color=SimpleNamespace()
+        bases={s:np.eye(4) for s in STATIONS}
+        markers=trajectory_markers(Marker,SimpleNamespace,{"robot1":track},bases,ActualTrace(),targets=True)
+        self.assertEqual(markers[0].action,Marker.DELETEALL)
+        native=[m for m in markers if getattr(m,"type",None)==Marker.ARROW]
+        self.assertEqual(len(native),len(arrows))
+        self.assertTrue(all(m.scale.y>m.scale.x and len(m.points)==2 for m in native))
 
     def test_rviz_displays_exactly_three_description_topics(self):
         self.assertNotEqual(DOMAIN,85)

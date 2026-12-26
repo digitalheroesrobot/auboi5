@@ -352,12 +352,13 @@ a fake viewer or silently opening an external window.
    Loading CSVs leaves the robot at its current simulated pose (initial on fresh startup).
    Play requests a planning-only MoveGroup joint approach in isolated domain 85,
    using the same verified planning-scene lock and CAD collision checks. Approaches
-   are serial, spray-off, conservatively retimed and densely checked; the conveyor
+   are serial, spray-off, continuously retimed using verified joint limits and densely checked; the fastest valid candidate is selected (native MoveGroup timing, continuous spline, or stop-to-stop fallback). The conveyor
    remains at the common start X until all first poses have exact live TF verification.
    Without CAD only self-collision is checked. Combined inter-robot collisions and
    subsequent moving holds/transfers are not certified. A failed approach holds position.
-   Colored thin paths and +Z nozzle-direction arrows show all validated CSV poses
-   in station-to-world coordinates. Green actual TCP lines come only from verified, exact live TF
+   Colored 1 mm paths show all validated CSV poses in station-to-world coordinates.
+   Spaced yellow native 3D arrows show the actual +Z nozzle direction at representative
+   CSV positions without hiding or decimating the underlying path. Green actual TCP lines come only from verified, exact live TF
    samples during playback. Lines do not bridge gaps, seeks or missing samples.
    Reset explicitly restores the initial simulation pose; new CSV selection and Clear
    do not teleport the robots. All remove the previous trace; nominal poses

@@ -138,7 +138,7 @@ class ActualTrace:
 
 
 def target_pose_lines(track,base):
-    """Thin group-separated path and +Z tool-axis arrowheads for every CSV pose."""
+    """Keep the full target line, with spatially spaced true nozzle poses."""
     from scipy.spatial.transform import Rotation
     lines=[];arrows=[]
     if track is None:return lines,arrows
@@ -146,20 +146,26 @@ def target_pose_lines(track,base):
         points=group.target_xyz@base[:3,:3].T+base[:3,3]
         for a,b in zip(points[:-1],points[1:]):lines.extend((a,b))
         if group.target_quat is None:continue
-        # Pose arrows use the CSV quaternion, not the path tangent:
-        # the sprayer's positive Z is its nozzle direction.
         frames=base[:3,:3]@Rotation.from_quat(group.target_quat).as_matrix()
-        for p,r in zip(points,frames):
-            end=p+.025*r[:,2]
-            shoulders=(end-.008*r[:,2]+.004*r[:,0],end-.008*r[:,2]-.004*r[:,0])
-            arrows.extend((p,end,end,shoulders[0],end,shoulders[1]))
+        # Display only a representative subset of actual CSV poses, never
+        # decimate the target trajectory or the data used for validation.
+        distance=np.r_[0.,np.cumsum(np.linalg.norm(np.diff(points,axis=0),axis=1))]
+        last=-.05
+        for i,(p,r) in enumerate(zip(points,frames)):
+            if distance[i]-last<.05 and not (i==len(points)-1 and distance[i]-last>=.035):
+                continue
+            # Also avoid coincident arrows at path folds and group boundaries.
+            if any(np.linalg.norm(p-a)<.035 for a,_ in arrows):continue
+            arrows.append((p,p+.04*r[:,2]))
+            last=distance[i]
     return lines,arrows
 
 
 def trajectory_markers(Marker,Point,tracks,bases,trace,*,targets):
-    """Thin target pose paths and separately measured TCP line pairs."""
+    """Thin full paths and spaced native 3D arrows, independent of sample rate."""
     result=[]
-    def marker(s,i,ns,points,color,width):
+    def point(p):return Point(x=float(p[0]),y=float(p[1]),z=float(p[2]))
+    def marker(i,ns,points,color,width):
         m=Marker()
         m.header.frame_id="world";m.ns=ns;m.id=i
         m.type=Marker.LINE_LIST
@@ -167,15 +173,26 @@ def trajectory_markers(Marker,Point,tracks,bases,trace,*,targets):
         m.color.r,m.color.g,m.color.b=color;m.color.a=1.
         m.action=Marker.ADD if len(points) else Marker.DELETE
         m.scale.x=width
-        m.points=[Point(x=float(p[0]),y=float(p[1]),z=float(p[2])) for p in points]
+        m.points=[point(p) for p in points]
         return m
+    if targets:
+        # This dedicated MarkerArray display owns only target markers;
+        # clear old arrow IDs when a shorter CSV replaces a longer one.
+        clear=Marker();clear.header.frame_id="world";clear.action=Marker.DELETEALL
+        result.append(clear)
     for i,s in enumerate(STATIONS):
         if targets:
             lines,arrows=target_pose_lines(tracks.get(s),bases[s])
-            result.append(marker(s,i,"target_path",lines,STATION_COLORS[i],.0015))
-            result.append(marker(s,i,"target_pose_arrows",arrows,STATION_COLORS[i],.0012))
+            result.append(marker(i,"target_path",lines,STATION_COLORS[i],.001))
+            for j,(start,end) in enumerate(arrows):
+                m=Marker();m.header.frame_id="world";m.ns=s+"_nozzle_direction";m.id=j
+                m.type=Marker.ARROW;m.action=Marker.ADD;m.pose.orientation.w=1.
+                m.points=[point(start),point(end)]
+                m.scale.x=.0025;m.scale.y=.008;m.scale.z=.012
+                m.color.r=1.;m.color.g=.94;m.color.b=.28;m.color.a=1.
+                result.append(m)
         else:
-            result.append(marker(s,i,"actual_tcp",trace.segments[s],(.2,1.,.45),.0015))
+            result.append(marker(i,"actual_tcp",trace.segments[s],(.2,1.,.45),.0015))
     return result
 
 
