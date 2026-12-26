@@ -14,7 +14,9 @@ from core.internal_bore import detect_bore
 
 SPECIAL_METHODS = frozenset(("flange", "hole"))
 HOLE_DEPTH_MM = 25.
-HOLE_PREVIEW_TILT_DEG = 15.
+HOLE_PREVIEW_TILT_FROM_AXIS_DEG = 5.
+# Retain the existing nominal orbit geometry independently of nozzle posture.
+HOLE_PREVIEW_RADIUS_REFERENCE_TILT_DEG = 15.
 HOLE_IN_STEP_MM = 10.
 HOLE_OUT_STEP_MM = 50.
 MAX_KNOTS = 30000
@@ -450,8 +452,8 @@ def hole_preview_guide(v,f,labels,allowed,patch,cross,norms,profile,spacing,even
     # The entrance radius estimates a nominal orbit only. The full circle
     # can be drawn even in a cavity with no wall at the requested depth.
     R=float(bore["radius"]); d=float(profile["standoff_mm"])
-    tilt=math.radians(HOLE_PREVIEW_TILT_DEG)
-    r=R-d*math.cos(tilt)
+    tilt=math.radians(HOLE_PREVIEW_TILT_FROM_AXIS_DEG)
+    r=R-d*math.cos(math.radians(HOLE_PREVIEW_RADIUS_REFERENCE_TILT_DEG))
     if r<=0:r=R*.25
     if not np.isfinite(r) or r<=0:
         raise ValueError(f"Hole {patch}: invalid nominal entrance radius.")
@@ -461,7 +463,9 @@ def hole_preview_guide(v,f,labels,allowed,patch,cross,norms,profile,spacing,even
     if n+20>MAX_KNOTS:raise ValueError("Hole preview exceeds waypoint budget.")
     theta=np.linspace(0,2*math.pi,n+1)
     radial=np.column_stack((np.cos(theta),np.sin(theta)))@bore["basis"].T
-    dirs=math.cos(tilt)*radial+math.sin(tilt)*inward
+    # Almost axial spray; the small radial component points toward the
+    # cylindrical inner wall, not back toward the orbit center.
+    dirs=math.cos(tilt)*inward+math.sin(tilt)*radial
     g=Guide("hole",patch,{patch})
     for z in _steps(HOLE_DEPTH_MM,HOLE_IN_STEP_MM):
         g.add(entry+z*inward,inward,False,"insert",True)
@@ -477,7 +481,8 @@ def hole_preview_guide(v,f,labels,allowed,patch,cross,norms,profile,spacing,even
     for z in HOLE_DEPTH_MM-_steps(HOLE_DEPTH_MM,HOLE_OUT_STEP_MM):
         if z!=HOLE_DEPTH_MM:g.add(entry+z*inward,inward,False,"withdraw",True)
     return g.result(radius_mm=float(r),axis=inward,center_mm=center,
-        entrance_mm=entry,depth_mm=HOLE_DEPTH_MM,tilt_from_orbit_plane_deg=HOLE_PREVIEW_TILT_DEG,geometry_only=True,
+        entrance_mm=entry,depth_mm=HOLE_DEPTH_MM,tilt_from_orbit_plane_deg=90.-HOLE_PREVIEW_TILT_FROM_AXIS_DEG,
+        tilt_from_bore_axis_deg=HOLE_PREVIEW_TILT_FROM_AXIS_DEG,geometry_only=True,
         coverage_evaluated=False,gun_checked=False,radius_verified=False,
         entrance_depth_available_mm=float(bore["hi"]-bore["lo"]))
 

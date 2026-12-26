@@ -62,7 +62,7 @@ class SpecialPatterns(unittest.TestCase):
         self.assertTrue(result["all_samples_covered"])
 
     def test_hole_preview_draws_without_surface_matching_or_fake_coverage(self):
-        v,f,labels=bore_mesh(depth=20.)
+        v,f,labels=bore_mesh(depth=20.,rotation=Rotation.from_euler("xy",[21.,39.],degrees=True))
         with patch("core.fast_paint_coverage.VTKSurface.first_hit",side_effect=AssertionError("wall matching")), \
              patch("core.fast_paint_coverage.VTKSurface.collides",side_effect=AssertionError("collision")):
             result=build_standard_target_preview(v,f,labels,np.ones(len(f),bool),[1],PROFILE,5.,
@@ -87,10 +87,15 @@ class SpecialPatterns(unittest.TestCase):
         np.testing.assert_allclose(depth[phases=="withdraw"],[0],atol=1e-8)
         self.assertGreater(route["radius_mm"],0.)
         self.assertTrue(np.allclose(np.linalg.norm(route["direction"],axis=1),1.))
-        # Uniform small inward tilt around the exact fitted orbit plane.
+        # Uniform small wall-directed tilt from the exact fitted bore axis.
         dirs=route["direction"][phases=="ring"]
-        np.testing.assert_allclose(dirs@axis,np.sin(np.deg2rad(15.)),atol=1e-10)
-        self.assertEqual(route["tilt_from_orbit_plane_deg"],15.)
+        np.testing.assert_allclose(dirs@axis,np.cos(np.deg2rad(5.)),atol=1e-10)
+        radial=(xyz[phases=="ring"]-route["center_mm"])/route["radius_mm"]
+        np.testing.assert_allclose(dirs,np.cos(np.deg2rad(5.))*axis+np.sin(np.deg2rad(5.))*radial,atol=1e-10)
+        np.testing.assert_allclose(Rotation.from_quat(route["quat_xyzw"][phases=="ring"]).apply([0.,0.,1.]),dirs,atol=1e-10)
+        self.assertEqual(route["tilt_from_bore_axis_deg"],5.)
+        self.assertEqual(route["tilt_from_orbit_plane_deg"],85.)
+        self.assertAlmostEqual(route["radius_mm"],160.-50.*np.cos(np.deg2rad(15.)),places=7)
         np.testing.assert_allclose(dirs[0],dirs[-1],atol=1e-10)
         self.assertGreater(np.min(np.sum(dirs[1:]*dirs[:-1],axis=1)),np.cos(np.deg2rad(3.)))
 
