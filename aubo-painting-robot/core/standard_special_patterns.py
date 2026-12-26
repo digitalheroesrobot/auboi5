@@ -1,4 +1,4 @@
-"""Integrated Flange and fixed-depth Hole design. Preview only, never robot authority.
+"""Independent Flange Face, Flange Side and fixed-depth Hole design. Preview only, never robot authority.
 
 All lengths are product-local millimetres. The CAD mesh is never filled or
 modified: a full circular guide may cross a real opening, but only assigned
@@ -12,11 +12,15 @@ from scipy.spatial.transform import Rotation
 from core.standard_spray_patterns import circular_pattern, circular_pass_levels
 from core.internal_bore import detect_bore
 
-SPECIAL_METHODS = frozenset(("flange", "hole"))
+SPECIAL_METHODS = frozenset(("flange", "flange_side", "hole"))
+FLANGE_METHODS = frozenset(("flange", "flange_side"))
 HOLE_DEPTH_MM = 25.
 HOLE_PREVIEW_TILT_FROM_AXIS_DEG = 5.
-# Retain the existing nominal orbit geometry independently of nozzle posture.
-HOLE_PREVIEW_RADIUS_REFERENCE_TILT_DEG = 15.
+# Search the radius with the complete configured gun envelope.
+HOLE_RADIUS_SEARCH_STEP_MM = .5
+HOLE_RADIUS_REFINE_MM = .05
+HOLE_COLLISION_STEP_MM = 1.
+HOLE_COLLISION_ANGLE_DEG = .25
 HOLE_IN_STEP_MM = 10.
 HOLE_OUT_STEP_MM = 50.
 MAX_KNOTS = 30000
@@ -97,6 +101,55 @@ def recognize_flange(v, f, labels, allowed, patch, cross, norms):
                 thickness=thick, patches={patch, *sides}, side_patches=sides)
 
 
+def recognize_flange_face(v,f,labels,allowed,patch,cross,norms):
+    """Fit only the selected circular front, independent of rim ownership."""
+    ids=_whole_patch(labels,allowed,patch)
+    ids=ids[norms[ids]>0]
+    fit=circular_pattern(v,f,ids,cross,norms)
+    if fit is None or fit["kind"]!="planar_circle":
+        raise ValueError(f"Circular Flange {patch}: select a planar circular front face.")
+    return dict(center=fit["plane_origin"],axis=fit["normal"],basis=fit["basis"],
+                radius=float(fit["hi"].max()),inner=float(fit["lo"].min()),
+                thickness=0.,patches={patch},side_patches=set())
+
+
+def recognize_flange_side(v,f,labels,allowed,patch,cross,norms):
+    """Recognize a selected outward cylindrical rim without selecting its front."""
+    from core.painting_geometry import geometry_patch_neighbors
+    ids=_whole_patch(labels,allowed,patch)
+    ids=ids[norms[ids]>0]
+    # Prefer the original shared-rim fit when the front is identifiable.
+    # The front is a geometric reference only and may belong to another robot.
+    neighbors=geometry_patch_neighbors(v,f,labels)
+    for front in sorted(neighbors.get(patch,())):
+        try:
+            fit=recognize_flange(v,f,labels,labels>=0,front,cross,norms)
+        except ValueError:
+            continue
+        if patch not in fit["side_patches"]:continue
+        for q in fit["side_patches"]:_whole_patch(labels,allowed,q)
+        return dict(fit,patches=set(fit["side_patches"]))
+    # A standalone complete outer cylinder also works without a front face.
+    fit=circular_pattern(v,f,ids,cross,norms)
+    if fit is None or fit["kind"]!="cylindrical_circle":
+        raise ValueError(f"Flange Side Surface {patch}: select a complete outward circular rim.")
+    axis,basis,origin=fit["normal"],fit["basis"],fit["plane_origin"]
+    xyz=v[np.unique(f[ids])]-origin
+    radii=np.linalg.norm(xyz@basis,axis=1)
+    radius=float(radii.mean())
+    radial=((v[f[ids]].mean(axis=1)-origin)@basis)@basis.T
+    radial/=np.maximum(np.linalg.norm(radial,axis=1)[:,None],1e-12)
+    if np.min(np.sum(radial*cross[ids]/norms[ids,None],axis=1))<.95:
+        raise ValueError(f"Flange Side Surface {patch}: inward or noncylindrical wall.")
+    if np.max(abs(radii-radius))>max(.05,.006*radius):
+        raise ValueError(f"Flange Side Surface {patch}: inconsistent radius.")
+    z=xyz@axis
+    thickness=float(np.ptp(z))
+    if thickness<=1e-6:raise ValueError("Flange side has no measurable thickness.")
+    return dict(center=origin+float(z.max())*axis,axis=axis,basis=basis,
+                radius=radius,inner=radius,thickness=thickness,patches={patch},side_patches={patch})
+
+
 class Guide:
     def __init__(self, kind, patch, patches):
         self.kind, self.patch, self.patches = kind, patch, set(patches)
@@ -128,19 +181,20 @@ class Guide:
             phases=list(self.phases), **extra)
 
 
-def flange_guide(fit, patch, d, footprint, pitch, spacing, event, *, side_tilt_deg=90., seam_phase=0.):
+def flange_guide(fit, patch, d, footprint, pitch, spacing, event, *, side_tilt_deg=90., seam_phase=0., kind="flange"):
     """Complete concentric rings joined by rotating, smooth offset transitions.
 
-    All face/rim passes share one unbroken guide. Face voids are not path
-    breakpoints. Edge rotation uses a quarter-circle offset about the rim.
+    Face and rim are separate operations. Transitions join passes on the
+    same surface only; no face-to-rim painting connector is generated.
     """
     center, n, basis = fit["center"], fit["axis"], fit["basis"]
     R, low, thick = fit["radius"], fit["inner"], fit["thickness"]
     # Reserve a small fraction of the radius for conservative edge coverage.
     if max(R-low,thick)/pitch>MAX_KNOTS:raise ValueError("Flange pass budget exceeded.")
-    levels = circular_pass_levels(low, R, .9*footprint, pitch)
-    side_levels = circular_pass_levels(0., thick, .9*footprint, pitch)
-    g = Guide("flange", patch, fit["patches"])
+    if kind not in FLANGE_METHODS:raise ValueError("Invalid flange guide kind.")
+    levels = circular_pass_levels(low, R, .9*footprint, pitch) if kind=="flange" else []
+    side_levels = circular_pass_levels(0., thick, .9*footprint, pitch) if kind=="flange_side" else []
+    g = Guide(kind, patch, fit["patches"])
     theta = float(seam_phase)
     previous = None
     side_angle=math.radians(side_tilt_deg)
@@ -182,11 +236,6 @@ def flange_guide(fit, patch, d, footprint, pitch, spacing, event, *, side_tilt_d
 
     for r in levels:
         one_ring((float(r),0.,0.),"face")
-    # A full 45° edge pass covers the transition; change angle continuously
-    # around the common outer rim, never switch to a separate side job.
-    one_ring((R,0.,0.),"edge",False)
-    one_ring((R,0.,math.pi/4),"edge")
-    one_ring((R,0.,side_angle),"edge",False)
     for z in side_levels:
         one_ring((R,float(z),side_angle),"side")
     return g.result(face_passes=len(levels),side_passes=len(side_levels),
@@ -231,7 +280,7 @@ def make_spray_check(v,f,labels,allowed,patches,profile,surface,kind):
     d=float(profile["standoff_mm"])
     patches=set(patches)
     representative=min(patches)
-    # Treat both approved flange surfaces as a single process target, but
+    # Treat only the selected operation’s patches as a process target, but
     # retain every other CAD surface as a physical clearance constraint.
     remapped=np.where(np.isin(labels,list(patches)),representative,labels)
     clearance=AdjacentStandoff(v,f,remapped)
@@ -241,7 +290,7 @@ def make_spray_check(v,f,labels,allowed,patches,profile,surface,kind):
             return False
         hit=surface.first_hit(p,p+(d+.25)*a)
         if hit is None:
-            return kind=="flange"  # real opening or polygonal rim plane
+            return kind in FLANGE_METHODS  # real opening or polygonal rim plane
         gap=np.linalg.norm(hit[0]-p)
         if gap<d-.25:
             return False
@@ -462,34 +511,14 @@ def selected_hole_entrance(bore, view, patch):
     return origin+(bore["hi"] if high else bore["lo"])*axis, -axis if high else axis
 
 
-def hole_preview_guide(v,f,labels,allowed,patch,cross,norms,profile,spacing,event,entry_view=None):
-    """Draw the requested path from entrance geometry alone.
-
-    Unlike hole_guide this is expressly NOT a surface-matched, gun-checked
-    or executable route. Do not search for a CAD impact at the 25 mm plane.
-    """
-    _check(event)
-    ids=_whole_patch(labels,allowed,patch)
-    ids=ids[norms[ids]>0]
-    bore=detect_bore(v,f,ids,cross,norms)
-    if not bore or not bore["complete"] or bore.get("interrupted"):
-        bore=_coaxial_openings(v,f,ids,cross,norms)
-    if not bore:
-        raise ValueError(f"Hole {patch}: select an inner bore with identifiable circular entrance rims to determine its axis.")
-    # The entrance radius estimates a nominal orbit only. The full circle
-    # can be drawn even in a cavity with no wall at the requested depth.
-    R=float(bore["radius"]); d=float(profile["standoff_mm"])
-    tilt=math.radians(HOLE_PREVIEW_TILT_FROM_AXIS_DEG)
-    r=R-d*math.cos(math.radians(HOLE_PREVIEW_RADIUS_REFERENCE_TILT_DEG))
-    if r<=0:r=R*.25
-    if not np.isfinite(r) or r<=0:
-        raise ValueError(f"Hole {patch}: invalid nominal entrance radius.")
-    entry,inward=selected_hole_entrance(bore,entry_view,patch)
+def _hole_orbit(patch, entry, inward, basis, r, spacing, event, available_depth):
+    """Original exact insertion, 5° orbit, recenter and withdrawal."""
     center=entry+HOLE_DEPTH_MM*inward
+    tilt=math.radians(HOLE_PREVIEW_TILT_FROM_AXIS_DEG)
     n=max(144,int(math.ceil(2*math.pi*r/min(2.5,spacing))))
     if n+20>MAX_KNOTS:raise ValueError("Hole preview exceeds waypoint budget.")
     theta=np.linspace(0,2*math.pi,n+1)
-    radial=np.column_stack((np.cos(theta),np.sin(theta)))@bore["basis"].T
+    radial=np.column_stack((np.cos(theta),np.sin(theta)))@basis.T
     # Almost axial spray; the small radial component points toward the
     # cylindrical inner wall, not back toward the orbit center.
     dirs=math.cos(tilt)*inward+math.sin(tilt)*radial
@@ -511,71 +540,161 @@ def hole_preview_guide(v,f,labels,allowed,patch,cross,norms,profile,spacing,even
         entrance_mm=entry,depth_mm=HOLE_DEPTH_MM,tilt_from_orbit_plane_deg=90.-HOLE_PREVIEW_TILT_FROM_AXIS_DEG,
         tilt_from_bore_axis_deg=HOLE_PREVIEW_TILT_FROM_AXIS_DEG,geometry_only=True,
         coverage_evaluated=False,gun_checked=False,radius_verified=False,
-        entrance_selection="selected_view",entrance_depth_available_mm=float(bore["hi"]-bore["lo"]))
+        entrance_selection="selected_view",entrance_depth_available_mm=available_depth)
+
+
+
+def hole_preview_guide(v,f,labels,allowed,patch,cross,norms,profile,spacing,event,entry_view=None):
+    """Maximize the fixed-depth circular route using the whole CAD and gun.
+
+    Radius is the largest verified candidate on a descending 0.5 mm grid,
+    refined locally to 0.05 mm. Expanded gun cylinders include the configured
+    clearance and an interpolation margin, not the spray standoff. No spray
+    ray or coating coverage claim is made for the nearly axial orientation.
+    """
+    from core.fast_paint_coverage import VTKSurface
+    _check(event)
+    ids=_whole_patch(labels,allowed,patch)
+    ids=ids[norms[ids]>0]
+    bore=detect_bore(v,f,ids,cross,norms)
+    if not bore or not bore["complete"] or bore.get("interrupted"):
+        bore=_coaxial_openings(v,f,ids,cross,norms)
+    if not bore:
+        raise ValueError(f"Hole {patch}: select an inner bore with identifiable circular entrance rims to determine its axis.")
+    entry,inward=selected_hole_entrance(bore,entry_view,patch)
+    center=entry+HOLE_DEPTH_MM*inward
+    tilt=math.radians(HOLE_PREVIEW_TILT_FROM_AXIS_DEG)
+    clearance=float(profile.get("gun_collision_clearance_mm",2.))
+    length=float(profile.get("nozzle_length_mm",25.))+float(profile.get("gun_body_length_mm",220.))
+    diameter=float(profile.get("gun_body_diameter_mm",45.))
+    orifice=float(profile.get("nozzle_orifice_mm",1.4))
+    if not np.isfinite([clearance,length,diameter,orifice]).all() or min(clearance,length,diameter,orifice)<0:
+        raise ValueError("Invalid hole spray-gun dimensions or clearance.")
+    # For normalized linear axis interpolation the angular speed over a
+    # segment of at most 5° is bounded by 2*tan(delta/2). Add a small factor
+    # to the half-sample angle and a chord-sag margin for the circular path.
+    arm=length+max(diameter/2,orifice)+clearance
+    margin=HOLE_COLLISION_STEP_MM/2+arm*math.radians(HOLE_COLLISION_ANGLE_DEG)*.51+.05
+    surface=VTKSurface(v,f,profile,1.,solid_gun=True,envelope_padding_mm=clearance+margin)
+    # Any feasible radial extension must keep the gun centerline inside
+    # the entry rim when it crosses that plane. For a short gun wholly
+    # inside the cavity, bound by the selected bore's actual radial extent.
+    R=float(bore["radius"])
+    available_depth=float(bore["hi"]-bore["lo"])
+    if length>=HOLE_DEPTH_MM/math.cos(tilt):
+        upper=R+HOLE_DEPTH_MM*math.tan(tilt)+max(.05,.005*R)
+    else:
+        vertices=v[np.unique(f[ids])]-center
+        upper=max(R,float(np.linalg.norm(vertices@bore["basis"],axis=1).max()))
+    if not math.isfinite(upper) or upper<=0:
+        raise ValueError(f"Hole {patch}: invalid radius bound.")
+    # The centerline phases are invariant. Check those first so an obstructed
+    # entrance cannot be reported as a successful smaller-radius orbit.
+    def check(route):
+        return _interpolate_checks(route,surface,event,spatial=HOLE_COLLISION_STEP_MM,
+                                   angle_deg=HOLE_COLLISION_ANGLE_DEG)
+    center_route=_hole_orbit(patch,entry,inward,bore["basis"],0.,spacing,event,available_depth)
+    keep=np.asarray(center_route["phases"])!="ring"
+    center_route={**center_route,**{k:np.asarray(center_route[k])[keep] for k in ("nozzle_mm","direction","spray_on")}}
+    ok,_=check(center_route)
+    if not ok:
+        raise ValueError(f"Hole {patch}: gun assembly or clearance blocked even on the centered 25 mm insertion path.")
+    evaluated=0
+    def test(r):
+        nonlocal evaluated
+        _check(event)
+        evaluated+=1
+        radial=bore["basis"][:,0]
+        direction=math.cos(tilt)*inward+math.sin(tilt)*radial
+        # Reject an impossible seam before constructing the dense guide.
+        if surface.collides(center+r*radial,direction):return None
+        route=_hole_orbit(patch,entry,inward,bore["basis"],r,spacing,event,available_depth)
+        ok,num=check(route)
+        if not ok:return None
+        route["gun_samples"]=num
+        return route
+    previous=upper
+    best=None
+    # Descend across all candidate radii rather than assuming arbitrary
+    # casting geometry has a globally monotonic feasibility predicate.
+    for r in sorted(set(np.r_[np.arange(upper,0.,-HOLE_RADIUS_SEARCH_STEP_MM),min(upper,HOLE_RADIUS_REFINE_MM)]),reverse=True):
+        if r<=0:continue
+        candidate=test(float(r))
+        if candidate is not None:
+            best=candidate
+            # Inspect the preceding coarse interval at a fine grid, high
+            # to low. No global binary-search assumption.
+            for fine in np.arange(previous-HOLE_RADIUS_REFINE_MM,r+1e-9,-HOLE_RADIUS_REFINE_MM):
+                if fine<=r:break
+                refined=test(float(fine))
+                if refined is not None:
+                    best=refined
+                    break
+            break
+        previous=float(r)
+    if best is None:
+        raise ValueError(f"Hole {patch}: no positive complete collision-checked orbit at the selected 25 mm depth.")
+    best.update(gun_checked=True,radius_verified=True,diameter_mm=2*best["radius_mm"],
+        radius_candidates_checked=evaluated,radius_search_step_mm=HOLE_RADIUS_SEARCH_STEP_MM,
+        radius_refine_mm=HOLE_RADIUS_REFINE_MM,radius_upper_bound_mm=float(upper),
+        gun_clearance_mm=clearance,interpolation_margin_mm=margin)
+    return best
 
 
 def design_special_guides(v,f,labels,allowed,selected,methods,groups,profile,spacing,event,progress,*,hole_entry_views=None):
-    """Expand Flange selection to owned rims; construct exact dedicated guides."""
+    """Generate independent front, rim and hole operations."""
     from core.fast_paint_coverage import VTKSurface
     from core.standard_waypoints import progress_event
     cross,norms=_mesh_geometry(v,f)
-    surface=VTKSurface(v,f,profile,1.,solid_gun=True) if any(methods.get(q)=="flange" for q in selected) else None
+    surface=VTKSurface(v,f,profile,1.,solid_gun=True) if any(methods.get(q) in FLANGE_METHODS for q in selected) else None
     d=float(profile["standoff_mm"])
     footprint=2*d*math.tan(math.radians(float(profile["spray_cone_angle_deg"])/2))
     pitch=footprint*(1-float(profile["overlap_percent"])/100)
     if not np.isfinite([d,footprint,pitch,spacing]).all() or d<50 or pitch<=0 or spacing<=0:
         raise ValueError("Invalid special-pattern spray settings.")
-    routes=[]; consumed=set(); selected=set(selected); groups=dict(groups)
-    # A default Flange selection may include the rim as well as its front.
-    # Resolve front candidates first, then consume linked rim selections.
-    fits={}; unresolved={}
+    routes=[]; consumed=set(); groups=dict(groups)
     for patch in sorted(selected):
-        if methods.get(patch)!="flange":continue
+        if patch in consumed:continue
+        kind=methods.get(patch)
+        if kind not in SPECIAL_METHODS:continue
         _check(event)
-        try:fits[patch]=recognize_flange(v,f,labels,allowed,patch,cross,norms)
-        except ValueError as exc:unresolved[patch]=str(exc)
-    for patch,fit in fits.items():
-        _check(event)
-        if consumed & fit["patches"]:
-            raise ValueError("Overlapping flange selections; select each front face once.")
-        for q in fit["side_patches"]:
-            if methods.get(q)=="hole":
-                raise ValueError("Flange rim has a conflicting explicit painting method.")
-            groups[q]=groups[patch]
-        # Require the complete side at several depths and all sampled angles;
-        # a real hole or excluded patch must not be bridged on the outer rim.
-        for z in np.linspace(.05,.95,5)*fit["thickness"]:
-            c=fit["center"]-z*fit["axis"]
-            for t in np.linspace(0,2*math.pi,145)[:-1]:
-                _check(event)
-                u=fit["basis"]@np.array([math.cos(t),math.sin(t)])
-                hit=surface.first_hit(c+u*(fit["radius"]+1),c+u*(fit["radius"]*.95))
-                if hit is None or labels[int(hit[1])] not in fit["side_patches"]:
-                    raise ValueError(f"Flange {patch}: outer rim is not continuous at sampled depth.")
-        spray_check=make_spray_check(v,f,labels,allowed,fit["patches"],profile,surface,"flange")
-        route=None
-        # Exact 90° incidence first, then progressive edge/rim tilt up to
-        # the existing 45° deviation limit. All variants use nominal d.
-        for tilt in (90.,85.,80.,75.,65.,55.,45.):
-            candidate=flange_guide(fit,patch,d,footprint,pitch,spacing,event,side_tilt_deg=tilt)
-            ok,num=_interpolate_checks(candidate,surface,event,spatial=min(spacing,2.5),spray_check=spray_check)
-            if ok:
-                route=candidate
-                break
-        if route is None:
-            raise ValueError(f"Flange {patch}: no complete integrated guide passes sampled gun collision and spray clearance checks; no partial face/side route accepted.")
-        route["gun_samples"]=num
-        route["_flange_fit"]=fit
-        routes.append(route); consumed.update(fit["patches"])
-        progress_event(progress,"geometry",f"Flange {patch}: combined front/rim guide, {route['face_passes']} face and {route['side_passes']} side passes.")
-    if set(unresolved)-consumed:
-        raise ValueError(unresolved[min(set(unresolved)-consumed)])
-    for patch in sorted(selected-consumed):
-        if methods.get(patch)!="hole":continue
-        progress_event(progress,"geometry",f"Hole {patch}: drawing nominal 25 mm axial entry/ring/withdrawal (no surface matching).")
-        routes.append(hole_preview_guide(v,f,labels,allowed,patch,cross,norms,profile,spacing,event,
-            entry_view=(hole_entry_views or {}).get(patch)))
-        consumed.add(patch)
+        if kind=="hole":
+            progress_event(progress,"geometry",f"Hole {patch}: maximizing complete-gun collision-free 25 mm orbit.")
+            route=hole_preview_guide(v,f,labels,allowed,patch,cross,norms,profile,spacing,event,
+                entry_view=(hole_entry_views or {}).get(patch))
+            progress_event(progress,"geometry",f"Hole {patch}: verified orbit diameter {route['diameter_mm']:.2f} mm; {route['radius_candidates_checked']} radius candidates.")
+        else:
+            fit=(recognize_flange_face if kind=="flange" else recognize_flange_side)(v,f,labels,allowed,patch,cross,norms)
+            if consumed & fit["patches"]:raise ValueError("Overlapping flange-side selections.")
+            for q in fit["patches"]:
+                if q in methods and methods[q]!=kind:
+                    raise ValueError(f"Flange rim {q} has a conflicting explicit painting method.")
+                groups[q]=groups[patch]
+            if kind=="flange_side":
+                # Full angular and axial side occupancy; no fabricated rim.
+                for z in np.linspace(.05,.95,5)*fit["thickness"]:
+                    c=fit["center"]-z*fit["axis"]
+                    for t in np.linspace(0,2*math.pi,145)[:-1]:
+                        _check(event)
+                        u=fit["basis"]@np.array([math.cos(t),math.sin(t)])
+                        hit=surface.first_hit(c+u*(fit["radius"]+1),c+u*(fit["radius"]*.95))
+                        if hit is None or labels[int(hit[1])] not in fit["side_patches"]:
+                            raise ValueError(f"Flange Side Surface {patch}: outer rim is not continuous at sampled depth.")
+            spray_check=make_spray_check(v,f,labels,allowed,fit["patches"],profile,surface,kind)
+            route=None
+            for tilt in ((90.,) if kind=="flange" else (90.,85.,80.,75.,65.,55.,45.)):
+                candidate=flange_guide(fit,patch,d,footprint,pitch,spacing,event,side_tilt_deg=tilt,kind=kind)
+                ok,num=_interpolate_checks(candidate,surface,event,spatial=min(spacing,2.5),spray_check=spray_check)
+                if ok:
+                    route=candidate
+                    break
+            if route is None:
+                raise ValueError(f"{kind} {patch}: no complete guide passes sampled gun collision and spray clearance checks.")
+            route["gun_samples"]=num
+            route["_flange_fit"]=fit
+            progress_event(progress,"geometry",f"{kind} {patch}: independent guide, {route['face_passes']} face and {route['side_passes']} side passes.")
+        routes.append(route)
+        consumed.update(route["surface_ids"])
     return routes,consumed,groups,surface
 
 

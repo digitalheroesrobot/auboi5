@@ -402,7 +402,7 @@ def select_sampled_groups(catalogue, *, availability=None, selected_windows=None
         guide=special_by_group[gid]
         source=[p for p in poses if p["group_id"]==gid]
         lo,hi=selected_windows.get(gid,(0,len(grid)-1))
-        failure["reason"]+=" Complete "+guide["kind"].title()+" guide retained without removing or changing waypoints."
+        failure["reason"]+=" Complete "+guide["kind"].replace("_"," ").title()+" guide retained without removing or changing waypoints."
         failure["preview_route"]=dict(group=gid,poses=source,source_poses=source,preview_only=True,
             start_x_m=grid[lo],end_x_m=grid[hi],total=len(source),covered_pose_ids=[],
             surface_methods={str(p):guide["kind"] for p in guide["surface_ids"]})

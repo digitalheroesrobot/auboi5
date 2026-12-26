@@ -96,7 +96,7 @@ def load_catalogue(path,vertices,faces,labels,allowed,profile,spacing,product,ro
     result.pop("_side_schedule",None)
     result.pop("_manual_side_source",None) # transient opt-in conversion, never trusted from JSON
     poses=result["poses"]; n=len(poses)
-    special=any(m in ("flange","hole") for m in result.get("surface_methods",{}).values())
+    special=any(m in ("flange","flange_side","hole") for m in result.get("surface_methods",{}).values())
     _require(n>0,"ATX contains no sparse poses")
     selected=result["selected_surface_ids"]
     hole=result.get("manual_controls") is True and selected==[-1] and all(p.get("hole_route") is True for p in poses)
@@ -114,7 +114,7 @@ def load_catalogue(path,vertices,faces,labels,allowed,profile,spacing,product,ro
         stop()
         _require(p["pose_id"]==i+1 and p["surface_id"] in selected and type(p["group_id"]) is int
             and p["group_id"]>0 and type(p["face"]) is int and ((hole and p["face"]==p["surface_id"]==-1)
-            or (special and p.get("special_kind") in ("flange","hole") and p["face"]==-1)
+            or (special and p.get("special_kind") in ("flange","flange_side","hole") and p["face"]==-1)
             or (not p.get("hole_route") and 0<=p["face"]<len(faces)
             and allowed[p["face"]] and labels[p["face"]]==p["surface_id"])) ,"ATX pose/face/group mismatch")
         _require(assignments.setdefault(p["surface_id"],p["group_id"])==p["group_id"],"Conflicting group assignments")

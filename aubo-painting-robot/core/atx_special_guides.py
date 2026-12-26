@@ -15,16 +15,16 @@ def recommendations(vertices, faces, labels, methods):
     available=lab>=0
     out=dict(methods)
     for patch,method in methods.items():
-        if method in ("flange","hole"):
+        if method in ("flange_side","hole"):
             continue
-        if method=="circular":
+        if method in ("circular","flange"):
             try:
                 fit=recognize_flange(v,f,lab,available,patch,cross,norms)
             except ValueError:
                 continue
             out[patch]="flange"
             for rim in fit["side_patches"]:
-                if rim in out and out[rim]=="circular":out[rim]="flange"
+                if rim in out and out[rim] in ("circular","flange"):out[rim]="flange_side"
         elif method.startswith("internal_"):
             out[patch]="hole"
         elif method=="auto":
@@ -116,7 +116,7 @@ def materialize(route,rows,vertices,faces,labels,allowed,profile,factor,actor,co
         raise ValueError(f"Calculated special-guide speed {speed:.3f} mm/s exceeds configured range.")
     points=[]
     surface=None
-    if guide["kind"]=="flange":
+    if guide["kind"] in ("flange","flange_side"):
         from core.fast_paint_coverage import VTKSurface
         surface=VTKSurface(vertices,faces,profile,1.,solid_gun=True)
     d=float(profile["standoff_mm"])

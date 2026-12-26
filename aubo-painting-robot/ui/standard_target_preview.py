@@ -34,12 +34,14 @@ class StandardTargetPreview(QDialog):
                 stats.setText(f"{n:,} sparse controls · Hole coverage not evaluated\n"
                               f"{result['standoff_mm']:.3f} mm nominal spray distance · Ø{result['footprint_mm']:.2f} mm footprint")
             for route in special:
-                coverage=("Geometry only — clearance and coverage unverified" if route.get("geometry_only") else
+                coverage=("Full gun CAD clearance checked — coating coverage not evaluated" if route.get("geometry_only") else
                           f"{route['coverage_percent']:.2f}% sampled CAD coverage ({route['uncovered_samples']:,} uncovered)")
                 if route["kind"]=="flange":
-                    desc=f"Flange {route['surface_id']}: {route['face_passes']} face / {route['side_passes']} side rings, one connected guide"
+                    desc=f"Circular Flange {route['surface_id']}: {route['face_passes']} front-face rings"
+                elif route["kind"]=="flange_side":
+                    desc=f"Flange Side Surface {route['surface_id']}: {route['side_passes']} rim rings"
                 else:
-                    desc=f"Hole {route['surface_id']}: selected viewing-side entrance · {route['depth_mm']:g} mm depth, nominal radius {route['radius_mm']:.2f} mm, {route['tilt_from_bore_axis_deg']:g}° from bore axis, toward inner wall, 10 mm in / up to 50 mm out"
+                    desc=f"Hole {route['surface_id']}: selected viewing-side entrance · {route['depth_mm']:g} mm depth, verified orbit Ø{route['diameter_mm']:.2f} mm (radius {route['radius_mm']:.2f} mm), {route['tilt_from_bore_axis_deg']:g}° from bore axis, toward inner wall, 10 mm in / up to 50 mm out"
                 if route.get("geometry_only") and route["entrance_depth_available_mm"]<route["depth_mm"]:
                     desc+=" · requested depth exceeds fitted bore length"
                 stats.setText(stats.text()+"\n"+desc+" · "+coverage)
@@ -56,7 +58,7 @@ class StandardTargetPreview(QDialog):
                          "Coverage is sampled geometry, not a film-thickness or robot safety certificate. "
                          "Cyan = painting; amber = spray-off. ATX uses these same exact guides. AT2/AT4 motion validation is separate.")
         if nominal_holes:
-            note.setText("Hole guides are nominal drawings only: the entrance axis is fitted from CAD, but no wall matching, radius clearance, collision or coating coverage validation is performed. "
+            note.setText("Hole guides use full-gun CAD clearance checks along insertion, orbit and withdrawal; coating coverage and robot-arm motion are not certified. "
                          "Other special guides retain their sampled CAD checks. Cyan = painting; amber = spray-off. Not executable.")
         elif not special and aubo:
             note.setText(note.text()+" Close this preview and run Analyse Trajectory X for six-axis AUBO validation.")

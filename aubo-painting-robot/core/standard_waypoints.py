@@ -240,7 +240,7 @@ def generate(vertices, faces, labels, allowed, selected, profile, spacing_mm,
     methods=dict(methods or {})
     # These exact multi-phase guides are not yet executable by the legacy
     # independent-stroke ATX materializer. Never silently substitute contour.
-    if any(method in ("flange","hole") for method in methods.values()):
+    if any(method in ("flange","flange_side","hole") for method in methods.values()):
         raise ValueError("Flange / Hole dedicated guide: use Generate Standard Waypoints for preview. Checked ATX materialization of these exact multi-phase routes is not available yet.")
     if any(method not in METHOD_LABELS for method in methods.values()):
         raise ValueError("Unknown standard spray method")

@@ -135,7 +135,7 @@ def face_type_colors(labels,catalogue):
 
 
 # This is selection metadata, never a path/collision validation.
-METHOD_TYPES={'flange':'circle','hole':'hole','internal_circular':'hole','internal_helical':'hole','circular':'circle',
+METHOD_TYPES={'flange':'circle','flange_side':'circle','hole':'hole','internal_circular':'hole','internal_helical':'hole','circular':'circle',
               'side_surface':'side_surface','contour':'surface','auto':'surface'}
 
 

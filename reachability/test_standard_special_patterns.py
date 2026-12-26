@@ -6,7 +6,8 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 from core.standard_target_preview import build_standard_target_preview
 from core.standard_special_patterns import (hole_guide, _mesh_geometry, recognize_flange,
-    HOLE_DEPTH_MM, _interpolate_checks, selected_hole_entrance)
+    HOLE_DEPTH_MM, _interpolate_checks, selected_hole_entrance, _hole_orbit,
+    hole_preview_guide, HOLE_COLLISION_STEP_MM, HOLE_COLLISION_ANGLE_DEG)
 from core.standard_waypoints import product_local_entry_view
 from core.fast_paint_coverage import VTKSurface
 
@@ -33,13 +34,13 @@ PROFILE=dict(standoff_mm=50.,spray_cone_angle_deg=65.,overlap_percent=40.,
              gun_body_diameter_mm=20.,gun_body_length_mm=100.,nozzle_length_mm=20.)
 
 class SpecialPatterns(unittest.TestCase):
-    def test_flange_automatically_includes_rim_and_continuous_paint(self):
+    def test_flange_front_only_continuous_paint(self):
         v,f,labels=flange_mesh()
-        result=build_standard_target_preview(v,f,labels,np.ones(len(f),bool),[1],PROFILE,5.,
+        result=build_standard_target_preview(v,f,labels,labels==1,[1],PROFILE,5.,
             threading.Event(),surface_groups={1:4},methods={1:"flange"})
         self.assertFalse(result["executable"])
-        self.assertEqual(result["selected_surface_ids"],[1,2])
-        self.assertEqual(result["surface_groups"],{1:4,2:4})
+        self.assertEqual(result["selected_surface_ids"],[1])
+        self.assertEqual(result["surface_groups"],{1:4})
         self.assertEqual(len(result["special_paths"]),1)
         route=result["special_paths"][0]
         self.assertEqual(route["kind"],"flange")
@@ -50,16 +51,22 @@ class SpecialPatterns(unittest.TestCase):
         self.assertGreater(route["gun_samples"],len(route["control_indices"]))
         dots=np.sum(route["direction"][1:]*route["direction"][:-1],axis=1)
         self.assertGreater(dots.min(),np.cos(np.deg2rad(5.)))
-        self.assertIn("transition",route["phases"])
-        self.assertIn("side",route["phases"])
+        self.assertEqual(set(route["phases"]),{"face"})
+        self.assertNotIn("side",route["phases"])
         self.assertNotIn("hole",route["phases"])
 
-    def test_flange_front_and_rim_selected_with_same_default(self):
+    def test_flange_front_and_rim_are_independent(self):
         v,f,labels=flange_mesh()
         result=build_standard_target_preview(v,f,labels,np.ones(len(f),bool),[1,2],PROFILE,5.,
-            threading.Event(),surface_groups={1:4,2:5},methods={1:"flange",2:"flange"})
-        self.assertEqual(len(result["special_paths"]),1)
-        self.assertEqual(result["surface_groups"],{1:4,2:4})
+            threading.Event(),surface_groups={1:4,2:5},methods={1:"flange",2:"flange_side"})
+        self.assertEqual(len(result["special_paths"]),2)
+        self.assertEqual(result["surface_groups"],{1:4,2:5})
+        front,side=result["special_paths"]
+        self.assertEqual(front["surface_ids"],[1])
+        self.assertEqual(side["surface_ids"],[2])
+        self.assertEqual(front["side_passes"],0)
+        self.assertEqual(side["face_passes"],0)
+        self.assertNotIn("face",side["phases"])
         self.assertTrue(result["all_samples_covered"])
 
     def test_hole_preview_draws_without_surface_matching_or_fake_coverage(self):
@@ -67,14 +74,13 @@ class SpecialPatterns(unittest.TestCase):
         v,f,labels=bore_mesh(depth=20.,rotation=rotation)
         axis=rotation.apply([0.,0.,1.])
         entry_view=dict(position_mm=np.array([20.,-30.,12.])-500.*axis,direction=axis,parallel=False)
-        with patch("core.fast_paint_coverage.VTKSurface.first_hit",side_effect=AssertionError("wall matching")), \
-             patch("core.fast_paint_coverage.VTKSurface.collides",side_effect=AssertionError("collision")):
+        with patch("core.fast_paint_coverage.VTKSurface.first_hit",side_effect=AssertionError("wall matching")):
             result=build_standard_target_preview(v,f,labels,np.ones(len(f),bool),[1],PROFILE,5.,
                 threading.Event(),surface_groups={1:4},methods={1:"hole"},hole_entry_views={1:entry_view})
         route=result["special_paths"][0]
         self.assertTrue(route["geometry_only"])
-        self.assertFalse(route["gun_checked"])
-        self.assertFalse(route["radius_verified"])
+        self.assertTrue(route["gun_checked"])
+        self.assertTrue(route["radius_verified"])
         self.assertIsNone(route["coverage_percent"])
         self.assertFalse(result["coverage_complete_evaluation"])
         self.assertFalse(result["executable"])
@@ -99,7 +105,9 @@ class SpecialPatterns(unittest.TestCase):
         np.testing.assert_allclose(Rotation.from_quat(route["quat_xyzw"][phases=="ring"]).apply([0.,0.,1.]),dirs,atol=1e-10)
         self.assertEqual(route["tilt_from_bore_axis_deg"],5.)
         self.assertEqual(route["tilt_from_orbit_plane_deg"],85.)
-        self.assertAlmostEqual(route["radius_mm"],160.-50.*np.cos(np.deg2rad(15.)),places=7)
+        self.assertGreater(route["radius_mm"],160.-50.*np.cos(np.deg2rad(15.)))
+        self.assertEqual(route["diameter_mm"],2*route["radius_mm"])
+        self.assertTrue(_interpolate_checks(route,VTKSurface(v,f,PROFILE,1.,solid_gun=True),threading.Event())[0])
         np.testing.assert_allclose(dirs[0],dirs[-1],atol=1e-10)
         self.assertGreater(np.min(np.sum(dirs[1:]*dirs[:-1],axis=1)),np.cos(np.deg2rad(3.)))
 
@@ -137,6 +145,35 @@ class SpecialPatterns(unittest.TestCase):
                 self.assertFalse(result["executable"])
                 routes.append(route)
         self.assertAlmostEqual(routes[0]["radius_mm"],routes[1]["radius_mm"])
+
+    def test_hole_radius_rejects_larger_full_gun_candidate(self):
+        v,f,l=bore_mesh(radius=53.)
+        profile={**PROFILE,"gun_body_diameter_mm":45.,"gun_body_length_mm":220.,"nozzle_length_mm":25.}
+        route=hole_preview_guide(v,f,l,l==1,1,*_mesh_geometry(v,f),profile,5.,threading.Event(),
+            entry_view=dict(position_mm=[0.,0.,-500.],direction=[0.,0.,1.],parallel=False))
+        self.assertGreater(route["diameter_mm"],45.)
+        padded=VTKSurface(v,f,profile,1.,solid_gun=True,
+            envelope_padding_mm=route["gun_clearance_mm"]+route["interpolation_margin_mm"])
+        self.assertTrue(_interpolate_checks(route,padded,threading.Event(),spatial=HOLE_COLLISION_STEP_MM,
+            angle_deg=HOLE_COLLISION_ANGLE_DEG)[0])
+        # Scale the complete radial path, including approach and return,
+        # rather than merely testing whether the nozzle tip fits.
+        larger={**route,"nozzle_mm":route["nozzle_mm"].copy()}
+        delta=larger["nozzle_mm"]-route["center_mm"]
+        radial=delta-np.outer(delta@route["axis"],route["axis"])
+        larger["nozzle_mm"]+=radial/route["radius_mm"]*.5
+        self.assertFalse(_interpolate_checks(larger,padded,threading.Event(),spatial=HOLE_COLLISION_STEP_MM,
+            angle_deg=HOLE_COLLISION_ANGLE_DEG)[0])
+
+    def test_new_hole_search_rejects_blocked_insertion(self):
+        v,f,l=bore_mesh(radius=53.)
+        n=len(v)
+        v=np.r_[v,[[-8.,-8.,10.],[8.,-8.,10.],[8.,8.,10.],[-8.,8.,10.]]]
+        f=np.r_[f,[[n,n+1,n+2],[n,n+2,n+3]]]
+        l=np.r_[l,[2,2]]
+        with self.assertRaisesRegex(ValueError,"blocked even on the centered"):
+            hole_preview_guide(v,f,l,l==1,1,*_mesh_geometry(v,f),PROFILE,5.,threading.Event(),
+                entry_view=dict(position_mm=[0.,0.,-500.],direction=[0.,0.,1.],parallel=False))
 
     def test_side_on_or_missing_entry_is_not_silently_guessed(self):
         bore=dict(origin=np.zeros(3),axis=np.array([0.,0.,1.]),lo=0.,hi=180.)

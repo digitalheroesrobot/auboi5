@@ -16,16 +16,17 @@ from core.atx_catalogue import context_signature,load_catalogue,JOINT_NAMES
 
 class ATXSpecialGuides(unittest.TestCase):
     def exercise(self,kind,sign=1):
-        v,f,l=flange_mesh() if kind=="flange" else bore_mesh()
+        v,f,l=flange_mesh() if kind in ("flange","flange_side") else bore_mesh()
+        patch_id=2 if kind=="flange_side" else 1
         allowed=np.ones(len(f),bool)
         views={1:dict(position_mm=[0.,0.,500.*sign],direction=[0.,0.,-sign],parallel=False)}
         event=threading.Event()
-        exact=build_standard_target_preview(v,f,l,allowed,[1],PROFILE,5.,event,
-            surface_groups={1:4},methods={1:kind},hole_entry_views=views)["special_paths"][0]
+        exact=build_standard_target_preview(v,f,l,allowed,[patch_id],PROFILE,5.,event,
+            surface_groups={patch_id:4},methods={patch_id:kind},hole_entry_views=views)["special_paths"][0]
         geometry=[]
-        args=dict(surface_groups={1:4},methods={1:kind},tilt_deg=45.,
+        args=dict(surface_groups={patch_id:4},methods={patch_id:kind},tilt_deg=45.,
                   stop=lambda:None,progress_callback=lambda _:None,geometry_callback=geometry.append,hole_entry_views=views)
-        poses,_=generate_sparse_controls(v,f,l,allowed,[1],PROFILE,5.,**args)
+        poses,_=generate_sparse_controls(v,f,l,allowed,[patch_id],PROFILE,5.,**args)
         g=geometry[0]
         guide=g["special_guides"][0]
         for k in ("nozzle_mm","direction","quat_xyzw","spray_on","control_indices","phases"):
@@ -78,11 +79,24 @@ class ATXSpecialGuides(unittest.TestCase):
         np.testing.assert_array_equal(failed["_special_guide"]["nozzle_mm"],exact["nozzle_mm"])
 
     def test_flange(self):self.exercise("flange")
+    def test_flange_side(self):self.exercise("flange_side")
     def test_hole_from_both_entrances(self):
         for sign in (1,-1):self.exercise("hole",sign)
+    def test_front_and_rim_same_input_group_are_separate_ATX_jobs(self):
+        v,f,l=flange_mesh()
+        geometry=[]
+        poses,_=generate_sparse_controls(v,f,l,l>=0,[1,2],PROFILE,5.,
+            surface_groups={1:4,2:4},methods={1:"flange",2:"flange_side"},tilt_deg=45.,
+            stop=lambda:None,progress_callback=lambda _:None,geometry_callback=geometry.append)
+        guides=geometry[0]["special_guides"]
+        self.assertEqual(len(guides),2)
+        self.assertNotEqual(guides[0]["group_id"],guides[1]["group_id"])
+        self.assertEqual({p["special_kind"] for p in poses},{"flange","flange_side"})
+        self.assertEqual({tuple(g["surface_ids"]) for g in guides},{(1,),(2,)})
+
     def test_automatic_geometry_recommendations(self):
         v,f,l=flange_mesh()
-        self.assertEqual(recommendations(v,f,l,{1:"circular",2:"circular"}),{1:"flange",2:"flange"})
+        self.assertEqual(recommendations(v,f,l,{1:"circular",2:"circular"}),{1:"flange",2:"flange_side"})
         v,f,l=bore_mesh()
         self.assertEqual(recommendations(v,f,l,{1:"internal_circular"}),{1:"hole"})
 

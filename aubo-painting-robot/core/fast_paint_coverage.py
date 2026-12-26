@@ -218,7 +218,7 @@ def cone_hit_indices(origin,axis,points,ids,normals,tree,covered,tangent,max_axi
 
 class VTKSurface:
     """One private full-resolution locator and reusable collision filter per job."""
-    def __init__(self, vertices, faces, profile, source_mm_factor, *, solid_gun=False):
+    def __init__(self, vertices, faces, profile, source_mm_factor, *, solid_gun=False, envelope_padding_mm=0.):
         from vtkmodules.vtkCommonCore import vtkPoints, reference
         from vtkmodules.vtkCommonDataModel import vtkPolyData, vtkCellArray, vtkStaticCellLocator
         from vtkmodules.vtkCommonMath import vtkMatrix4x4
@@ -258,6 +258,9 @@ class VTKSurface:
         diameter = value("gun_body_diameter_mm",45.)
         nozzle = value("nozzle_length_mm",25.)
         orifice = value("nozzle_orifice_mm",1.4)
+        padding=float(envelope_padding_mm)/source_mm_factor
+        if not math.isfinite(padding) or padding<0:
+            raise ValueError("Invalid sprayer envelope padding.")
         append = vtkAppendPolyData()
         self.gun_sections = []
         for height, radius, center, sides in (
@@ -265,6 +268,10 @@ class VTKSurface:
             (length, max(diameter/2,.5*source_mm_factor), -nozzle-length/2,24)):
             if height <= 0 or radius <= 0:
                 continue
+            # Inflate both axial ends and radius, conservatively enclosing
+            # the original cylinder plus a Euclidean clearance ball.
+            height+=2*padding
+            radius+=padding
             cylinder = vtkCylinderSource()
             cylinder.SetCenter(0,center,0)
             cylinder.SetHeight(height)

@@ -201,7 +201,7 @@ def build_standard_target_preview(vertices, faces, labels, allowed, selected, pr
             and 0<cone<150 and 0<=overlap<100 and spacing>0):
         raise ValueError("Invalid nominal spray distance, angle, overlap or spacing.")
     methods={int(k):value for k,value in (methods or {}).items()}
-    from core.standard_special_patterns import SPECIAL_METHODS,design_special_guides,sample_special_coverage,flange_guide,_interpolate_checks,make_spray_check
+    from core.standard_special_patterns import SPECIAL_METHODS,FLANGE_METHODS,design_special_guides,sample_special_coverage,flange_guide,_interpolate_checks,make_spray_check
     special_paths=[]; special_patches=set(); special_surface=None
     if any(methods.get(patch) in SPECIAL_METHODS for patch in selected):
         special_paths,special_patches,groups,special_surface=design_special_guides(
@@ -249,12 +249,12 @@ def build_standard_target_preview(vertices, faces, labels, allowed, selected, pr
             eligible=np.flatnonzero(np.isin(labels[ids],route["surface_ids"]))
             # Increase circular pass density only. Never insert scattered
             # points or separate side strokes into the integrated operation.
-            if route["kind"]=="flange" and len(hit)<len(eligible):
+            if route["kind"] in FLANGE_METHODS and len(hit)<len(eligible):
                 best=route
-                spray_check=make_spray_check(v,f,labels,allowed,route["surface_ids"],profile,special_surface,"flange")
+                spray_check=make_spray_check(v,f,labels,allowed,route["surface_ids"],profile,special_surface,route["kind"])
                 for scale in (.75,.5,.35):
                     candidate=flange_guide(route["_flange_fit"],route["surface_id"],d,2*radius,
-                        pitch*scale,spacing,cancel_event,side_tilt_deg=route["side_tilt_deg"])
+                        pitch*scale,spacing,cancel_event,side_tilt_deg=route["side_tilt_deg"],kind=route["kind"])
                     ok,num=_interpolate_checks(candidate,special_surface,cancel_event,spatial=min(spacing,2.5),spray_check=spray_check)
                     if not ok:continue
                     proposed=sample_special_coverage(candidate,special_surface,p,ids,cross,norms,labels,profile,cancel_event,backend)
@@ -289,7 +289,7 @@ def build_standard_target_preview(vertices, faces, labels, allowed, selected, pr
                 owner[hit]=base+active_indices[near]
                 stroke_owner[hit]=len(circle_paths)+route_index
             if geometry_only:
-                progress_event(progress_callback,"geometry",f"Hole {route['surface_id']}: nominal guide drawn; surface matching, coverage and collision not evaluated.")
+                progress_event(progress_callback,"geometry",f"Hole {route['surface_id']}: gun-checked guide drawn; coating coverage not evaluated.")
             else:
                 progress_event(progress_callback,"geometry",
                     f"{route['kind'].title()} {route['surface_id']}: {route['coverage_percent']:.2f}% sampled CAD coverage; {route['uncovered_samples']:,} uncovered samples.")
