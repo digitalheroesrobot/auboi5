@@ -28,11 +28,26 @@ The setup tool first checks an existing GPU installation using the exact
 ROS system interpreter. If it is missing or incompatible, it creates a
 new user-owned ROS-compatible virtualenv, installs the CuPy binary wheel
 and, for supported CUDA 12.3+ driver versions, matching NVIDIA runtime
-libraries. The isolated NumPy 1.x and SciPy dependencies do not replace the
+libraries. The isolated NumPy 1.26.4 and SciPy 1.14.1 dependencies do not replace the
 system ROS or existing GUI packages. Older CUDA drivers require matching
 installed toolkit libraries. If Ubuntu lacks the venv module, install
 `python3-venv` and retry. Internet access and an NVIDIA CUDA-capable GPU
 with a working driver are required for installation; no driver is changed.
+
+If the log shows `TypeError: 'numpy._DTypeMeta' object is not subscriptable`,
+close the app and run a clean repair (not a system-wide pip upgrade):
+
+```bash
+cd ~/aubo_ros_ws
+/usr/bin/python3 reachability/Setup_CUDA.py --repair
+# equivalent: bash aubo-painting-robot/run.sh --repair-gpu
+```
+
+This creates a fresh generation and preserves the previous installation until
+the replacement passes. ROS setup scripts cannot shadow its NumPy, SciPy or
+CuPy with older system packages: both the setup and all analysis worker
+launchers prioritize and verify the managed package directory. Logs show the
+actual NumPy version and path, including on CPU fallback.
 
 The setup only publishes the environment after real CUDA arithmetic,
 ROS message imports, six-axis FK/Jacobian/IK model parity and an actual

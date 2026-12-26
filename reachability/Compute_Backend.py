@@ -45,7 +45,16 @@ def _import_cuda(name):
     for directory in directories:
         if directory.is_dir() and str(directory) not in sys.path:
             sys.path.append(str(directory))
-    return importlib.import_module(name)
+    try:
+        return importlib.import_module(name)
+    except TypeError as exc:
+        # CuPy 13 uses runtime dtype annotations absent in NumPy 1.21.
+        # Preserve any older, actually compatible CuPy installation;
+        # never monkeypatch or replace the loaded NumPy binary in-process.
+        if "_DTypeMeta" in str(exc) and "not subscriptable" in str(exc):
+            raise RuntimeError(f"NumPy {np.__version__} at {np.__file__} is incompatible with the installed CuPy "
+                               "runtime dtype annotations; repair the isolated CUDA environment (Setup_CUDA.py --repair)") from exc
+        raise
 
 
 def configured_mode():
@@ -95,7 +104,7 @@ class ComputeBackend:
             if self.cp is not None:
                 self.log(f"[COMPUTE] Python={sys.executable}; CuPy={getattr(self.cp,'__file__','unknown')}")
             else:
-                self.log(f"[COMPUTE] Python={sys.executable}; CUDA setup: /usr/bin/python3 reachability/Setup_CUDA.py (from workspace root); CPU fallback preserved")
+                self.log(f"[COMPUTE] Python={sys.executable}; NumPy={np.__version__} ({np.__file__}); CUDA setup: /usr/bin/python3 reachability/Setup_CUDA.py --repair (from workspace root); CPU fallback preserved")
 
     @property
     def name(self):

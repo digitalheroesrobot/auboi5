@@ -13,7 +13,7 @@ import tempfile
 import venv
 
 from GPU_Environment import (SYSTEM_PYTHON, clean_environment,
-    cuda_library_environment, gpu_root, managed_candidate)
+    cuda_library_environment, gpu_root, managed_candidate, ROS_GPU_OVERLAY, verify_managed_imports)
 
 WORKSPACE=Path(__file__).resolve().parents[1]
 # These published NVIDIA toolkit releases support bundled matching components.
@@ -42,7 +42,7 @@ def wheel_requirements(version):
         raise RuntimeError("CUDA 11.2 or newer NVIDIA driver required")
     # v13 supports Python 3.10 (ROS Humble); CuPy 14 requires Python 3.11+.
     family="12x" if version>=12000 else "11x"
-    packages=[f"cupy-cuda{family}==13.6.0","numpy>=1.24,<2","scipy>=1.10,<1.15"]
+    packages=[f"cupy-cuda{family}==13.6.0","numpy==1.26.4","scipy==1.14.1"]
     for minimum,release in TOOLKITS:
         if version>=minimum:
             packages.append("cuda-toolkit[cudart,nvrtc,cublas,cusolver,cusparse,nvjitlink,curand,cufft]=="+release)
@@ -55,7 +55,7 @@ def wheel_requirements(version):
 def sourced(python,*args):
     setup=shlex.quote(str(WORKSPACE/"install/setup.bash"))
     return ["/bin/bash","-c","source /opt/ros/humble/setup.bash && source "+setup+
-            ' && exec "$@"',"aubo-cuda",str(python),"-u",*map(str,args)]
+            ' && { '+ROS_GPU_OVERLAY+'exec "$@"; }',"aubo-cuda",str(python),"-u",*map(str,args)]
 
 
 def probe(python,env):
@@ -80,8 +80,11 @@ def probe_worker():
     import core.trajectory_x_search
     GetStateValidity.Request()
     JointState()
+    print(f"[GPU SETUP] Python={sys.executable}; NumPy {np.__version__} at {np.__file__}; SciPy {scipy.__version__} at {scipy.__file__}",flush=True)
+    verify_managed_imports()
     backend=ComputeBackend("gpu")
     if backend.cp is None:raise RuntimeError(backend.reason)
+    verify_managed_imports(backend.cp)
     model,_=load_model(WORKSPACE)
     ik=AxialIK(model["urdf"],model["base"],model["tip"],model["joints"])
     if not qualify_six_axis_backend(ik,backend):raise RuntimeError(backend.reason)
@@ -97,11 +100,11 @@ def probe_worker():
           f"GPU batches={backend.gpu_calls}; ROS messages and model parity verified",flush=True)
 
 
-def setup(check_only=False):
+def setup(check_only=False, *, repair=False):
     env=clean_environment(os.environ)
     root=gpu_root()
     candidate=managed_candidate(env,root=root)
-    if candidate is not None:
+    if candidate is not None and not repair:
         try:
             probe(*candidate)
             return
@@ -109,11 +112,12 @@ def setup(check_only=False):
             print(f"[GPU SETUP] Existing managed GPU environment failed: {exc}",flush=True)
     # If an ordinary system/dedicated CuPy installation is already working,
     # don't install a duplicate. A real qualification must pass.
-    try:
-        probe(SYSTEM_PYTHON,env)
-        return
-    except (OSError,subprocess.SubprocessError):
-        if check_only:raise RuntimeError("No qualified CUDA environment; run Setup_CUDA.py without --check")
+    if not repair:
+        try:
+            probe(SYSTEM_PYTHON,env)
+            return
+        except (OSError,subprocess.SubprocessError):
+            if check_only:raise RuntimeError("No qualified CUDA environment; run Setup_CUDA.py --repair")
     if not (WORKSPACE/"install/setup.bash").is_file():
         raise RuntimeError("Build the ROS workspace before GPU setup (install/setup.bash missing)")
     version=driver_version()
@@ -152,7 +156,9 @@ def setup(check_only=False):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--check",action="store_true",help="verify installed CUDA only, never install")
+    mode=parser.add_mutually_exclusive_group()
+    mode.add_argument("--check",action="store_true",help="verify installed CUDA only, never install")
+    mode.add_argument("--repair",action="store_true",help="create a fresh isolated NumPy/SciPy/CuPy environment; do not change system packages")
     parser.add_argument("--probe-worker",action="store_true",help=argparse.SUPPRESS)
     args=parser.parse_args()
     try:
@@ -160,7 +166,7 @@ def main():
         else:
             if Path(sys.executable).resolve()!=Path(SYSTEM_PYTHON).resolve() or sys.prefix!=sys.base_prefix:
                 raise RuntimeError("Run with /usr/bin/python3, not the GUI or a virtualenv")
-            setup(args.check)
+            setup(args.check,repair=args.repair)
     except Exception as exc:
         print(f"[GPU SETUP] FAILED: {exc}. CPU mode remains available.",file=sys.stderr,flush=True)
         return 1

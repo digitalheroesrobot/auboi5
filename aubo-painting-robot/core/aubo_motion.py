@@ -34,9 +34,11 @@ def environment(directory,robot):
 
 
 def command(directory,python,*args):
+    from core.compute_backend import configured_mode  # ensure shared reachability module is importable
+    from GPU_Environment import ROS_GPU_OVERLAY
     setup=shlex.quote(str(Path(directory).parent/"install/setup.bash"))
     return ["/bin/bash","-c","source /opt/ros/humble/setup.bash && source "+setup+
-            ' && export ROS_DOMAIN_ID=85 ROS_LOCALHOST_ONLY=1 && exec "$@"',
+            ' && export ROS_DOMAIN_ID=85 ROS_LOCALHOST_ONLY=1 && { '+ROS_GPU_OVERLAY+'exec "$@"; }',
             "aubo-ros",python,"-u",*map(str,args)]
 
 

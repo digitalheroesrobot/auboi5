@@ -4,6 +4,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 case "${1:-}" in
     --setup-gpu) exec /usr/bin/python3 "$SCRIPT_DIR/../reachability/Setup_CUDA.py" ;;
+    --repair-gpu) exec /usr/bin/python3 "$SCRIPT_DIR/../reachability/Setup_CUDA.py" --repair ;;
     --check-gpu) exec /usr/bin/python3 "$SCRIPT_DIR/../reachability/Setup_CUDA.py" --check ;;
 esac
 

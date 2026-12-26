@@ -36,6 +36,7 @@ class GPUEnvironmentTests(unittest.TestCase):
             self.assertEqual(python,str(self.python))
             self.assertEqual(values["LD_LIBRARY_PATH"],str(self.lib)+":/ros")
             self.assertNotIn("PYTHONPATH",values)
+            self.assertEqual(values["AUBO_ROS_GPU_SITE"],str(self.lib.parents[2]))
             self.assertEqual(values["PYTHONNOUSERSITE"],"1")
             runner.assert_called_once()
 
@@ -69,6 +70,8 @@ class GPUEnvironmentTests(unittest.TestCase):
         for driver,version in ((12060,"12.6.3"),(12080,"12.8.1"),(13000,"12.9.1")):
             packages=setup.wheel_requirements(driver)
             self.assertIn("cupy-cuda12x==13.6.0",packages)
+            self.assertIn("numpy==1.26.4",packages)
+            self.assertIn("scipy==1.14.1",packages)
             self.assertTrue(packages[-1].endswith("=="+version))
         self.assertIn("cupy-cuda11x==13.6.0",setup.wheel_requirements(11080))
         with self.assertRaises(RuntimeError):setup.wheel_requirements(10000)
@@ -96,6 +99,52 @@ class GPUEnvironmentTests(unittest.TestCase):
                 importer.assert_called_once_with("cupy")
         finally:
             sys.path[:]=original
+
+    def test_old_numpy_import_failure_has_actionable_error(self):
+        import Compute_Backend as compute
+        from types import SimpleNamespace
+        old=SimpleNamespace(dtype=object(),float64=float,__version__="1.21.5",__file__="/usr/lib/old/numpy")
+        with patch.object(compute,"np",old),patch.object(compute.importlib,"import_module",side_effect=TypeError("'numpy._DTypeMeta' object is not subscriptable")) as importer:
+            backend=compute.ComputeBackend("auto",log=lambda _:None)
+            self.assertEqual(backend.name,"CPU")
+            self.assertIn("1.21.5",backend.reason)
+            self.assertIn("--repair",backend.reason)
+            importer.assert_called_once_with("cupy")
+
+    def test_managed_overlay_has_priority_after_ros_sourcing(self):
+        values=env.cuda_library_environment(self.path,{"PYTHONPATH":"/opt/ros/python"})
+        result=subprocess.run(["/bin/bash","-c",env.ROS_GPU_OVERLAY+'printf "%s" "$PYTHONPATH"'],
+                              env=values,text=True,capture_output=True,check=True)
+        self.assertEqual(result.stdout,str(self.lib.parents[2])+":/opt/ros/python")
+        # A system fallback must never retain a stale overlay.
+        recovered=env.clean_environment(values)
+        self.assertNotIn("AUBO_ROS_GPU_SITE",recovered)
+
+    def test_managed_package_origin_is_verified(self):
+        import numpy,scipy
+        from types import SimpleNamespace
+        packages=self.lib.parents[2]
+        with patch.dict(os.environ,{"AUBO_ROS_GPU_SITE":str(packages)}):
+            with self.assertRaisesRegex(RuntimeError,"shadowed"):
+                env.verify_managed_imports()
+            with patch.object(numpy,"__file__",str(packages/"numpy/__init__.py")),patch.object(scipy,"__file__",str(packages/"scipy/__init__.py")):
+                env.verify_managed_imports(SimpleNamespace(__name__="cupy",__file__=str(packages/"cupy/__init__.py")))
+                with self.assertRaisesRegex(RuntimeError,"cupy"):
+                    env.verify_managed_imports(SimpleNamespace(__name__="cupy",__file__="/usr/lib/cupy/__init__.py"))
+
+    def test_repair_does_not_reuse_old_environment_or_modify_marker_on_failure(self):
+        prior=self.marker.read_bytes()
+        with patch.object(setup,"gpu_root",return_value=self.root),patch.object(setup,"probe") as probe,patch.object(setup,"driver_version",side_effect=RuntimeError("test driver")) as driver:
+            # Workspace is not installed in the offline test container, so
+            # permit only this one workspace prerequisite via temporary root.
+            workspace=self.root/"ws"
+            (workspace/"install").mkdir(parents=True)
+            (workspace/"install/setup.bash").touch()
+            with patch.object(setup,"WORKSPACE",workspace):
+                with self.assertRaisesRegex(RuntimeError,"test driver"):
+                    setup.setup(repair=True)
+            probe.assert_not_called();driver.assert_called_once()
+            self.assertEqual(self.marker.read_bytes(),prior)
 
     def test_no_install_when_check_fails(self):
         with patch.object(setup,"gpu_root",return_value=self.root),patch.object(setup,"probe",side_effect=subprocess.CalledProcessError(1,[])),patch.object(setup,"driver_version") as driver:
