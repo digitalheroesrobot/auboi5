@@ -22,12 +22,32 @@ class StandardTargetPreview(QDialog):
                      f"{area:.2f}% nominal target area represented · 90° incidence\n"
                      f"{result['standoff_mm']:.3f} mm spray distance · Ø{result['footprint_mm']:.2f} mm footprint · "
                      f"{result.get('overlap_percent',0):g}% overlap · {result['pitch_mm']:.2f} mm nominal pitch")
+        special=result.get("special_paths",[])
+        if special:
+            stats.setText(f"{samples:,} CAD coverage samples · {n:,} sparse controls · "
+                          f"{result['sampled_coverage_percent']:.2f}% combined sampled/design coverage\n"
+                          f"{result['standoff_mm']:.3f} mm spray distance · Ø{result['footprint_mm']:.2f} mm footprint · "
+                          f"{result['overlap_percent']:g}% overlap")
+            for route in special:
+                coverage=f"{route['coverage_percent']:.2f}% sampled CAD coverage ({route['uncovered_samples']:,} uncovered)"
+                if route["kind"]=="flange":
+                    desc=f"Flange {route['surface_id']}: {route['face_passes']} face / {route['side_passes']} side rings, one connected guide"
+                else:
+                    desc=f"Hole {route['surface_id']}: 75 mm depth, radius {route['radius_mm']:.2f} mm, 10 mm in / 50 mm out"
+                stats.setText(stats.text()+"\n"+desc+" · "+coverage)
+        if result.get("circle_paths"):
+            stats.setText(stats.text()+f"\n{len(result['circle_paths'])} circular guide(s) · "
+                f"{result['circle_control_count']} sparse circle controls · {result['footprint_control_count']} residual footprint controls")
         stats.setWordWrap(True);layout.addWidget(stats)
-        note=QLabel("Only redundant nozzle poses are consolidated; every selected surface coverage witness is retained. "
-                    "The planned overlap is preserved as a conservative geometric spacing margin. "
-                    "No IK, wall, collision or occlusion screening has occurred; actual coating coverage is not certified.")
+        note=QLabel("Every selected surface coverage witness is retained. "
+                    "Circular surfaces use ATX-style guides and sparse controls; their coverage is the swept spray footprint along the guide. "
+                    "Uncovered regions use individual footprint controls. No IK, wall, collision or occlusion checks have occurred; this is not an executable route.")
         aubo=bool(getattr(parent,"aubo_simulation",False))
-        if aubo:
+        if special:
+            note.setText("Special guides use sampled full-gun CAD collision checks, including non-painting hole motions. "
+                         "Coverage is sampled geometry, not a film-thickness or robot safety certificate. "
+                         "Cyan = painting; amber = spray-off. Exact special guides are preview-only until ATX/AT2/AT4 route materialization supports them.")
+        elif aubo:
             note.setText(note.text()+" Close this preview and run Analyse Trajectory X for six-axis AUBO validation.")
         if result["degenerate_face_count"]:
             note.setText(note.text()+f" {result['degenerate_face_count']} zero-area triangles have no defined spray normal.")
@@ -38,7 +58,9 @@ class StandardTargetPreview(QDialog):
         self.rays=QCheckBox("Spray directions");self.rays.setChecked(False)
         self.footprints=QCheckBox("Nominal footprint rings");self.footprints.setChecked(False)
         self.witnesses=QCheckBox("All coverage samples");self.witnesses.setChecked(False)
-        for checkbox in (self.tcp,self.targets,self.rays,self.footprints,self.witnesses):controls.addWidget(checkbox)
+        self.circles=QCheckBox("Circular guides");self.circles.setChecked(True)
+        self.circles.setVisible(bool(result.get("circle_paths") or special))
+        for checkbox in (self.tcp,self.targets,self.rays,self.footprints,self.witnesses,self.circles):controls.addWidget(checkbox)
         controls.addStretch();layout.addLayout(controls)
         self.plot=QtInteractor(self,auto_update=False)
         layout.addWidget(self.plot.interactor,1)
@@ -52,15 +74,35 @@ class StandardTargetPreview(QDialog):
                            color="#2ba9ae",opacity=.38,render=False)
         self.nozzle=preview_world_points(result["nozzle_mm"],product)
         self.impact=preview_world_points(result["surface_mm"],product)
+        self.target_valid=np.asarray(result.get("target_valid",np.ones(n,bool)),bool)
         self.actors={
             "tcp":self.plot.add_points(self.nozzle,color="#ffda64",point_size=5,render_points_as_spheres=True,render=False),
-            "targets":self.plot.add_points(self.impact,color="#32dce2",point_size=4,render_points_as_spheres=True,render=False)}
+            "targets":self.plot.add_points(self.impact[self.target_valid],color="#32dce2",point_size=4,render_points_as_spheres=True,render=False) if self.target_valid.any() else None}
+        self.circle_actors=[]
+        for route in result.get("circle_paths",[]):
+            xyz=preview_world_points(route["nozzle_mm"],product)
+            if len(xyz)>=2:
+                lines=np.r_[len(xyz),np.arange(len(xyz))]
+                self.circle_actors.append(self.plot.add_mesh(pv.PolyData(xyz,lines=lines),
+                    color="#24d5ee",line_width=2,render=False))
+        for route in special:
+            xyz=preview_world_points(route["nozzle_mm"],product)
+            # Segment paint state belongs to the current phase: never color
+            # the radial return or axial insertion as painting.
+            active=np.asarray(route["spray_on"],bool)
+            for painting,color in ((True,"#24d5ee"),(False,"#ffb85c")):
+                edges=np.flatnonzero((active[1:]&active[:-1])==painting)
+                if len(edges):
+                    lines=np.column_stack((np.full(len(edges),2),edges,edges+1)).ravel()
+                    self.circle_actors.append(self.plot.add_mesh(pv.PolyData(xyz,lines=lines),
+                        color=color,line_width=2,render=False))
+        self.circles.toggled.connect(self._circles)
         self.ray_actor=None
         self.footprint_actor=None
         self.witness_actor=None
         self.witness_points=preview_world_points(result.get("coverage_surface_mm",result["surface_mm"]),product)
         self.footprint_radius=result["footprint_mm"]/2
-        self.footprint_normals=np.asarray(result["normal"])@np.asarray(product)[:3,:3].T
+        self.footprint_normals=np.asarray(result["normal"])[self.target_valid]@np.asarray(product)[:3,:3].T
         self.footprints.toggled.connect(self._footprints)
         self.witnesses.toggled.connect(self._witnesses)
         self.tcp.toggled.connect(lambda checked:self._visible("tcp",checked))
@@ -71,20 +113,25 @@ class StandardTargetPreview(QDialog):
         buttons=QHBoxLayout()
         buttons.addStretch()
         close=QPushButton("Close preview");close.clicked.connect(self.reject);buttons.addWidget(close)
-        if allow_continue and not aubo:
+        if allow_continue and not aubo and not special:
             proceed=QPushButton("Generate checked route candidates")
             proceed.setToolTip("Separate geometry and robot checks may withhold unsafe candidates. The complete nominal preview remains unchanged.")
             proceed.clicked.connect(self.accept);buttons.addWidget(proceed)
         layout.addLayout(buttons)
 
+    def _circles(self,checked):
+        for actor in self.circle_actors:actor.SetVisibility(checked)
+        self.plot.render()
+
     def _visible(self,key,checked):
-        self.actors[key].SetVisibility(checked)
+        if self.actors[key] is not None:self.actors[key].SetVisibility(checked)
         self.plot.render()
 
     def _rays(self,checked):
         if checked and self.ray_actor is None:
-            n=len(self.nozzle)
-            pts=np.stack((self.nozzle,self.impact),axis=1).reshape(-1,3)
+            n=int(self.target_valid.sum())
+            if not n:return
+            pts=np.stack((self.nozzle[self.target_valid],self.impact[self.target_valid]),axis=1).reshape(-1,3)
             lines=np.c_[np.full(n,2),np.arange(2*n).reshape(n,2)].ravel()
             self.ray_actor=self.plot.add_mesh(pv.PolyData(pts,lines=lines),color="#27c6e7",line_width=1,opacity=.65,render=False)
         if self.ray_actor is not None:self.ray_actor.SetVisibility(checked)
@@ -99,12 +146,13 @@ class StandardTargetPreview(QDialog):
     def _footprints(self,checked):
         if checked and self.footprint_actor is None:
             n=self.footprint_normals
+            if not len(n):return
             x=np.cross(n,np.eye(3)[np.argmin(abs(n),axis=1)])
             x/=np.linalg.norm(x,axis=1)[:,None]
             y=np.cross(n,x)
             count=24
             theta=np.arange(count)*2*np.pi/count
-            ring=self.impact[:,None,:]+self.footprint_radius*(x[:,None,:]*np.cos(theta)[None,:,None]
+            ring=self.impact[self.target_valid,None,:]+self.footprint_radius*(x[:,None,:]*np.cos(theta)[None,:,None]
                     +y[:,None,:]*np.sin(theta)[None,:,None])
             rows=np.arange(len(n)*count).reshape(-1,count)
             lines=np.column_stack((np.full(len(n),count+1),rows,rows[:,0])).ravel()

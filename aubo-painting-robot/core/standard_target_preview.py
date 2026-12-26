@@ -80,9 +80,102 @@ def footprint_cover(points, normals, patch_ids, weights, cell_bounds, distance, 
     return np.asarray(chosen,dtype=int),owner,core_radius
 
 
+def planar_circle_targets(vertices, faces, labels, target, cross, areas, points, ids,
+                          cell_bounds, distance, radius, pitch, spacing, groups, methods,
+                          cancel_event, progress_callback):
+    """Use ATX's planar ring recognition, clipping and sparse controls.
+
+    Credit only selected CAD witness cells within the swept nominal footprint
+    of an actual clipped guide. No solver, clearance or visibility screening.
+    """
+    from scipy.spatial import cKDTree
+    from core.standard_spray_patterns import circular_pattern,circular_pass_levels,circular_segments,orient_circle_chain
+    from core.standard_waypoints import _chains,_axis,progress_event
+    from core.standard_drafts import control_indices
+    from core.trajectory_x_pose import standard_controls
+    owner=np.full(len(points),-1,int)
+    stroke_owner=np.full(len(points),-1,int)
+    controls=[]; paths=[]
+    norms=2*areas
+    tol=max(float(np.linalg.norm(np.ptp(vertices,axis=0)))*1e-9,1e-7)
+    tri=vertices[faces]
+    def cancel():
+        if cancel_event.is_set():raise RuntimeError("Standard waypoint preview cancelled.")
+    for patch in sorted(groups):
+        cancel()
+        if methods.get(patch,"auto") not in ("auto","circular"):continue
+        face_ids=np.flatnonzero(target&(labels==patch)&(norms>0))
+        if len(face_ids)<3:continue
+        parent=np.flatnonzero((labels==patch)&(norms>tol**2))
+        if not len(parent):continue
+        pattern=circular_pattern(vertices,faces,face_ids,cross,norms,parent)
+        if pattern is None or pattern["kind"]!="planar_circle":continue
+        normal=pattern["normal"]
+        # The exact 90° nominal preview permits a shared normal only for a
+        # genuinely coplanar face. Curved/slightly warped shapes use the
+        # per-face footprint fallback instead of claiming perpendicularity.
+        if (np.max(np.linalg.norm(cross[face_ids]/norms[face_ids,None]-normal,axis=1))>1e-8
+                or np.max(abs((vertices[np.unique(faces[face_ids])]-pattern["plane_origin"])@normal))>tol):
+            continue
+        witnesses=np.flatnonzero(labels[ids]==patch)
+        if not len(witnesses):continue
+        lo,hi=float(pattern["lo"].min()),float(pattern["hi"].max())
+        # Same ATX radial pass policy, with a small extra reserve for the
+        # complete subtriangle cells rather than just their centroids.
+        reserve=float(cell_bounds[witnesses].max())+.1
+        effective=max(radius*.5,radius-reserve)
+        levels=circular_pass_levels(lo,hi,2*effective,pitch)
+        if len(levels)>30000:raise ValueError("Circular preview pass budget exceeded.")
+        reference=None
+        quat=Rotation.from_matrix(_axis(normal)).as_quat()
+        before=len(paths)
+        for level in levels:
+            cancel()
+            if level<=tol:continue
+            segments=circular_segments(pattern,tri,face_ids,float(level),spacing,tol,cancel)
+            for chain in _chains(segments,tol*8):
+                cancel()
+                if not chain or all(k<0 for _,_,k in chain):continue
+                chain=orient_circle_chain(chain,pattern,reference,tol*8)
+                xyz=np.asarray([a for a,_,_ in chain]+[chain[-1][1]])
+                if len(xyz)<2:continue
+                # Keep true CAD anchors at void boundaries, but no pose is
+                # emitted for an unbacked hole-plane sample.
+                real_faces=[]
+                for j in range(len(xyz)):
+                    incident=[chain[k][2] for k in (j-1,j) if 0<=k<len(chain)]
+                    real_faces.append(next((k for k in incident if k>=0),-1))
+                dense=[dict(surface=p,nozzle=p+distance*normal,normal=normal,quat=quat,face=face)
+                       for p,face in zip(xyz,real_faces)]
+                stroke=dict(patch_id=patch,points=dense,control_indices=control_indices(dense,spacing,2*radius))
+                anchor=standard_controls(dict(strokes=[stroke]),groups)
+                if len(anchor)<2:continue
+                pending=witnesses[owner[witnesses]<0]
+                if not len(pending):break
+                # Nearest actual dense guide vertex is a conservative upper
+                # bound on distance to the swept path. Include the whole
+                # witness subtriangle ball in the configured physical cone.
+                dist,_=cKDTree(xyz).query(points[pending])
+                hit=pending[dist+cell_bounds[pending]<=radius+1e-8]
+                if not len(hit):continue
+                start=len(controls)
+                controls.extend(anchor)
+                _,nearest=cKDTree([a["surface_mm"] for a in anchor]).query(points[hit])
+                owner[hit]=start+nearest
+                stroke_owner[hit]=len(paths)
+                paths.append(dict(surface_id=int(patch),group_id=groups[patch],radius_mm=float(level),
+                    surface_mm=xyz,nozzle_mm=xyz+distance*normal,
+                    control_indices=list(range(start,len(controls))),closed=bool(np.linalg.norm(xyz[0]-xyz[-1])<=tol*8)))
+                reference=xyz[-1]
+        if len(paths)>before:
+            remaining=int(np.count_nonzero(owner[witnesses]<0))
+            progress_event(progress_callback,"geometry",f"Surface {patch}: {len(paths)-before} ATX circular guide(s); {remaining:,} residual coverage samples for footprint repair.")
+    return controls,paths,owner,stroke_owner
+
+
 def build_standard_target_preview(vertices, faces, labels, allowed, selected, profile,
                                   spacing, cancel_event, *, surface_groups,
-                                  progress_callback=lambda _:None, sample_budget=1_000_000):
+                                  progress_callback=lambda _:None, sample_budget=1_000_000,methods=None):
     from core.fast_paint_coverage import _triangle_samples
     from core.standard_waypoints import validate_surface_groups,progress_event
     from core.compute_backend import get_backend
@@ -107,6 +200,14 @@ def build_standard_target_preview(vertices, faces, labels, allowed, selected, pr
     if not (all(map(math.isfinite,(d,cone,overlap,spacing))) and d>=50.
             and 0<cone<150 and 0<=overlap<100 and spacing>0):
         raise ValueError("Invalid nominal spray distance, angle, overlap or spacing.")
+    methods={int(k):value for k,value in (methods or {}).items()}
+    from core.standard_special_patterns import SPECIAL_METHODS,design_special_guides,sample_special_coverage,flange_guide,_interpolate_checks,make_spray_check
+    special_paths=[]; special_patches=set(); special_surface=None
+    if any(methods.get(patch) in SPECIAL_METHODS for patch in selected):
+        special_paths,special_patches,groups,special_surface=design_special_guides(
+            v,f,labels,allowed,selected,methods,groups,profile,spacing,cancel_event,progress_callback)
+        selected=sorted(set(selected)|special_patches)
+        target=allowed & np.isin(labels,selected)
     radius=d*math.tan(math.radians(cone/2))
     pitch=2*radius*(1-overlap/100)
     # Retain fine coverage witnesses independently of nozzle count. A smaller
@@ -125,9 +226,67 @@ def build_standard_target_preview(vertices, faces, labels, allowed, selected, pr
                             for a,b in ((0,1),(1,2),(2,0))]),axis=0)
     # Centroid-to-vertex distance <= 2/3 of longest subtriangle edge.
     cell_bounds=(2./3.)*longest[ids]/np.maximum(1.,np.ceil(longest[ids]/resolution))
-    chosen,owner,core_radius=footprint_cover(p,witness_normal,labels[ids],weights,
-        cell_bounds,d,radius,pitch,cancel_event,progress_callback)
-    if not len(chosen):raise RuntimeError("No nominal target waypoint selected.")
+    normal_groups={key:value for key,value in groups.items() if key not in special_patches}
+    circle_controls,circle_paths,owner,stroke_owner=planar_circle_targets(
+        v,f,labels,target,cross,areas,p,ids,cell_bounds,d,radius,pitch,spacing,normal_groups,
+        methods,cancel_event,progress_callback)
+    special_controls=[]
+    if special_paths:
+        from scipy.spatial import cKDTree
+        norms=2*areas
+        for route_index,route in enumerate(special_paths):
+            hit=sample_special_coverage(route,special_surface,p,ids,cross,norms,labels,profile,cancel_event,backend)
+            eligible=np.flatnonzero(np.isin(labels[ids],route["surface_ids"]))
+            # Increase circular pass density only. Never insert scattered
+            # points or separate side strokes into the integrated operation.
+            if route["kind"]=="flange" and len(hit)<len(eligible):
+                best=route
+                spray_check=make_spray_check(v,f,labels,allowed,route["surface_ids"],profile,special_surface,"flange")
+                for scale in (.75,.5,.35):
+                    candidate=flange_guide(route["_flange_fit"],route["surface_id"],d,2*radius,
+                        pitch*scale,spacing,cancel_event,side_tilt_deg=route["side_tilt_deg"])
+                    ok,num=_interpolate_checks(candidate,special_surface,cancel_event,spatial=min(spacing,2.5),spray_check=spray_check)
+                    if not ok:continue
+                    proposed=sample_special_coverage(candidate,special_surface,p,ids,cross,norms,labels,profile,cancel_event,backend)
+                    if weights[proposed].sum()>weights[hit].sum()+1e-10:
+                        best=candidate;best["gun_samples"]=num;hit=proposed
+                    if len(hit)==len(eligible):break
+                route=best;special_paths[route_index]=route
+            route.pop("_flange_fit",None)
+            route["coverage_percent"]=100*float(weights[hit].sum())/float(weights[eligible].sum())
+            route["all_samples_covered"]=len(hit)==len(eligible)
+            route["coverage_samples"]=len(eligible)
+            route["uncovered_samples"]=len(eligible)-len(hit)
+            indices=route["control_indices"]
+            base=len(circle_controls)+len(special_controls)
+            # Real hits only: spray-off and true void controls have face -1.
+            for i in indices:
+                nozzle=route["nozzle_mm"][i]; direction=route["direction"][i]
+                active=route["spray_on"][i]
+                actual=special_surface.first_hit(nozzle,nozzle+(d+.5)*direction) if active else None
+                face=-1
+                target_point=nozzle+d*direction
+                if actual is not None and int(actual[1])>=0 and allowed[int(actual[1])] and labels[int(actual[1])] in route["surface_ids"]:
+                    target_point,face=np.asarray(actual[0]),int(actual[1])
+                special_controls.append(dict(nozzle_mm=nozzle,surface_mm=target_point,face=face,
+                    normal=-direction,quat_xyzw=route["quat_xyzw"][i],
+                    surface_id=int(labels[face]) if face>=0 else route["surface_id"],spray_on=active))
+            # Ownership is bookkeeping by nearest active control; the actual
+            # evidence is the sampled, visible swept cone above.
+            active_indices=np.flatnonzero(route["spray_on"][indices])
+            _,near=cKDTree(route["nozzle_mm"][indices[active_indices]]).query(p[hit])
+            owner[hit]=base+active_indices[near]
+            stroke_owner[hit]=len(circle_paths)+route_index
+            progress_event(progress_callback,"geometry",
+                f"{route['kind'].title()} {route['surface_id']}: {route['coverage_percent']:.2f}% sampled CAD coverage; {route['uncovered_samples']:,} uncovered samples.")
+    remaining=np.flatnonzero((owner<0)&~np.isin(labels[ids],list(special_patches)))
+    chosen=np.empty(0,dtype=int)
+    if len(remaining):
+        chosen_local,local_owner,core_radius=footprint_cover(p[remaining],witness_normal[remaining],
+            labels[ids[remaining]],weights[remaining],cell_bounds[remaining],d,radius,pitch,cancel_event,progress_callback)
+        chosen=remaining[chosen_local]
+        owner[remaining]=len(circle_controls)+len(special_controls)+local_owner
+    if not len(chosen) and not circle_controls and not special_controls:raise RuntimeError("No nominal target waypoint selected.")
     normal=witness_normal[chosen]
     surface=p[chosen]
     nozzle=surface+d*normal
@@ -137,24 +296,51 @@ def build_standard_target_preview(vertices, faces, labels, allowed, selected, pr
     x=ref-z*np.einsum("ij,ij->i",ref,z)[:,None]
     x/=np.linalg.norm(x,axis=1)[:,None]
     y=np.cross(z,x)
-    quat=Rotation.from_matrix(np.stack((x,y,z),axis=2)).as_quat()
-    distinct=np.unique(ids)
+    quat=Rotation.from_matrix(np.stack((x,y,z),axis=2)).as_quat() if len(chosen) else np.empty((0,4))
+    face_ids=ids[chosen]
+    control_surfaces=labels[face_ids]
+    spray_on=np.ones(len(chosen),bool)
+    if special_controls:
+        special_faces=np.asarray([a["face"] for a in special_controls],int)
+        surface=np.vstack(([a["surface_mm"] for a in special_controls],surface))
+        nozzle=np.vstack(([a["nozzle_mm"] for a in special_controls],nozzle))
+        normal=np.vstack(([a["normal"] for a in special_controls],normal))
+        quat=np.vstack(([a["quat_xyzw"] for a in special_controls],quat))
+        face_ids=np.r_[special_faces,face_ids]
+        control_surfaces=np.r_[[a["surface_id"] for a in special_controls],control_surfaces]
+        spray_on=np.r_[[a["spray_on"] for a in special_controls],spray_on]
+    if circle_controls:
+        circle_faces=np.asarray([a["face"] for a in circle_controls],int)
+        surface=np.vstack(([a["surface_mm"] for a in circle_controls],surface))
+        nozzle=np.vstack(([a["nozzle_mm"] for a in circle_controls],nozzle))
+        normal=np.vstack((cross[circle_faces]/(2*areas[circle_faces,None]),normal))
+        quat=np.vstack(([a["quat_xyzw"] for a in circle_controls],quat))
+        face_ids=np.r_[circle_faces,face_ids]
+        control_surfaces=np.r_[labels[circle_faces],control_surfaces]
+        spray_on=np.r_[np.ones(len(circle_faces),bool),spray_on]
     expected=np.flatnonzero(target&(areas>0))
-    if not np.array_equal(distinct,expected):
+    distinct=np.setdiff1d(expected,np.unique(ids[owner<0]))
+    if not np.array_equal(np.unique(ids),expected):
         raise RuntimeError("Incomplete surface-target design; no preview accepted.")
     if cancel_event.is_set():raise RuntimeError("Standard waypoint preview cancelled.")
     area=float(areas[target].sum())
-    progress_event(progress_callback,"geometry",f"{len(p):,} coverage witnesses → {len(chosen):,} nominal waypoints · {len(distinct):,}/{int(target.sum()):,} selected CAD faces represented (no IK checks).",done=1,total=1)
+    progress_event(progress_callback,"geometry",f"{len(p):,} coverage witnesses → {len(nozzle):,} nominal waypoints · {len(distinct):,}/{int(target.sum()):,} selected CAD faces represented (no IK checks).",done=1,total=1)
     progress_callback(f"[STANDARD PREVIEW COMPUTE] active={backend.name}; GPU batches={backend.gpu_calls-before}; {backend.device}")
     return dict(status="NOMINAL_TARGET_PREVIEW_NOT_EXECUTABLE",executable=False,
-        surface_mm=surface,nozzle_mm=nozzle,normal=normal,quat_xyzw=quat,face_ids=ids[chosen],
-        surface_ids=labels[ids[chosen]],group_ids=np.array([groups[int(g)] for g in labels[ids[chosen]]],int),
-        weights_mm2=np.bincount(owner,weights=weights,minlength=len(chosen)),
+        surface_mm=surface,nozzle_mm=nozzle,normal=normal,quat_xyzw=quat,face_ids=face_ids,
+        surface_ids=control_surfaces,group_ids=np.array([groups[int(g)] for g in control_surfaces],int),
+        spray_on=spray_on,target_valid=face_ids>=0,
+        weights_mm2=np.bincount(owner[owner>=0],weights=weights[owner>=0],minlength=len(nozzle)),
+        special_paths=special_paths,special_control_count=len(special_controls),
+        sampled_coverage_percent=100*float(weights[owner>=0].sum())/area,
+        all_samples_covered=bool((owner>=0).all()),
+        circle_paths=circle_paths,circle_control_count=len(circle_controls),
+        footprint_control_count=len(chosen),coverage_stroke_index=stroke_owner,
         coverage_surface_mm=p,coverage_face_ids=ids,coverage_owner_index=owner,
         coverage_weights_mm2=weights,coverage_cell_radius_mm=cell_bounds,
         coverage_sample_count=len(p),selected_mask=target,selected_face_count=int(target.sum()),
         represented_face_count=len(distinct),degenerate_face_count=int(np.sum(target&(areas<=0))),
-        selected_area_mm2=area,represented_area_mm2=float(areas[distinct].sum()),
+        selected_area_mm2=area,represented_area_mm2=float(weights[owner>=0].sum()),
         standoff_mm=d,cone_deg=cone,incidence_deg=90.,footprint_mm=2*radius,
         pitch_mm=pitch,overlap_percent=overlap,coverage_core_radius_mm=core_radius,
         resolution_mm=resolution,selected_surface_ids=selected,

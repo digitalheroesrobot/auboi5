@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (QDialog,QVBoxLayout,QHBoxLayout,QLabel,QPushButto
     QListWidgetItem,QDialogButtonBox,QProgressBar,QPlainTextEdit)
 from core.standard_waypoints import (patch_neighbors,connected_patches,preview_world_points,
     visible_patch_ids,surface_list_state,PROGRESS_PREFIX)
-from core.standard_spray_patterns import METHOD_LABELS
+from core.standard_spray_patterns import METHOD_LABELS, PREVIEW_METHOD_LABELS
 from ui.standard_selection_layout import build_surface_selection_layout,focus_surface_row,apply_surface_click
 from ui.standard_surface_picker import SurfaceClickObserver,framebuffer_position
 
@@ -149,7 +149,7 @@ class _SurfaceItem(QListWidgetItem):
 
 
 class StandardWaypointDialog(QDialog):
-    def __init__(self, vertices, faces, labels, allowed, parent=None, *, world_product, camera, robot_bases, robot, allow_side_surface=False, recommended_methods=None, group_assignments=None, unresolved_patches=None):
+    def __init__(self, vertices, faces, labels, allowed, parent=None, *, world_product, camera, robot_bases, robot, allow_side_surface=False, recommended_methods=None, group_assignments=None, unresolved_patches=None, allow_special_patterns=False):
         super().__init__(parent)
         self.setWindowTitle("Generate standard waypoints — select surfaces")
         self.labels=np.asarray(labels); self.allowed=np.asarray(allowed,bool)
@@ -164,8 +164,9 @@ class StandardWaypointDialog(QDialog):
         self._group_edit_patch=None
         self.neighbors=patch_neighbors(faces,labels,allowed)
         self.items={}
+        self.method_labels=PREVIEW_METHOD_LABELS if allow_special_patterns else METHOD_LABELS
         self.method_overrides={int(p):method for p,method in (recommended_methods or {}).items()
-                               if method in METHOD_LABELS and (allow_side_surface or method!="side_surface")}
+                               if method in self.method_labels and (allow_side_surface or method!="side_surface")}
         self._initial_geometry_methods=dict(self.method_overrides)
         self.visible_patches=None
         self._visibility_key=None
@@ -174,7 +175,7 @@ class StandardWaypointDialog(QDialog):
         self._checking_visibility=False
         self._closing=False
         self.plot=QtInteractor(self)
-        layout=build_surface_selection_layout(self,self.plot,{k:v for k,v in METHOD_LABELS.items() if allow_side_surface or k!="side_surface"})
+        layout=build_surface_selection_layout(self,self.plot,{k:v for k,v in self.method_labels.items() if allow_side_surface or k!="side_surface"})
         self.group_id=layout.group_id
         self.group_hint=layout.group_hint
         self.group_id.valueChanged.connect(self.change_group_id)
@@ -203,6 +204,8 @@ class StandardWaypointDialog(QDialog):
         self.show_all.toggled.connect(self.refresh)
         self.default_method=layout.default_method
         self.default_method.setToolTip("Contour: existing parallel section passes; Circular: rings or cylindrical cross-sections; Internal circular/helical: verified inward cylindrical surfaces with sampled gun insertion checks; Automatic: chooses internal circular for recognized bores, circular for round exterior faces, otherwise contour. Geometry Analysis suggestions appear as editable per-surface overrides; the default applies to surfaces without an override.")
+        if allow_special_patterns:
+            self.default_method.setToolTip(self.default_method.toolTip()+" Flange: select the front face; the complete approved outer rim is included. Hole: exact 75 mm insertion, 10 mm entry and 50 mm withdrawal. Dedicated guides are geometry previews only.")
         self.patch_method=layout.patch_method
         self.highlighted_label=layout.highlighted_label
         self.patch_method.setToolTip("Override the spray method for the highlighted surface only.")
@@ -320,7 +323,7 @@ class StandardWaypointDialog(QDialog):
                 suffix={"visible":" · In view","hidden":" · Out of view","unknown":""}[state]
                 method=self.method_overrides.get(patch,self.default_method.currentData())
                 group_suffix=f" · Group {self.group_assignments[patch]}" if patch in selected else ""
-                method_text=METHOD_LABELS[method]
+                method_text=self.method_labels[method]
                 if self.geometry_group_mode:
                     group_suffix=f"Group {self.group_assignments[patch]} · "
                     if patch in self.unresolved_patches and patch not in self.method_overrides:
@@ -626,4 +629,5 @@ class StandardWaypointReport(QDialog):
     def done(self,result):
         self.plot.close()
         super().done(result)
+
 

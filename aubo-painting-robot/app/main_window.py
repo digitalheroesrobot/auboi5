@@ -7103,6 +7103,8 @@ class MainWindow(QMainWindow):
                     return
                 surface_groups=dialog.selected_painting_groups()
                 methods=dialog.selected_methods()
+                if any(method in ("flange","hole") for method in methods.values()):
+                    raise ValueError("Flange / Hole exact integrated guides are currently available in Generate Standard Waypoints only. ATX cannot yet materialize their full ordered paths; no replacement trajectory was generated.")
                 self._persist_geometry_group_edits(dialog.geometry_group_edits())
             else:
                 selected=[];surface_groups={};methods={}
@@ -7710,7 +7712,7 @@ class MainWindow(QMainWindow):
                 parallel=main_camera.GetParallelProjection(),parallel_scale=main_camera.GetParallelScale(),
                 angle=main_camera.GetViewAngle()),actor,factor,product)
             dialog=StandardWaypointDialog(vertices*factor,faces,labels,allowed,self,
-                world_product=product,camera=camera,robot_bases=robots,robot=self.selected_robot)
+                world_product=product,camera=camera,robot_bases=robots,robot=self.selected_robot,allow_special_patterns=True)
             if dialog.exec()!=QDialog.Accepted:
                 return
             selected=dialog.selected()
@@ -7741,7 +7743,8 @@ class MainWindow(QMainWindow):
             self._standard_progress_dialog.show()
             worker=OperationWorker(build_standard_target_preview,context["vertices"],faces,labels,allowed,
                 selected,profile,context["spacing"],self._standard_cancel_event,
-                surface_groups=surface_groups,progress_callback=lambda line:self._worker.progress.emit(line))
+                surface_groups=surface_groups,methods=methods,
+                progress_callback=lambda line:self._worker.progress.emit(line))
             worker.progress.connect(self._standard_progress_dialog.update_progress)
             worker.succeeded.connect(self._standard_target_preview_completed)
             worker.failed.connect(self._standard_waypoints_failed)

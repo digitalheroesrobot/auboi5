@@ -77,6 +77,40 @@ class TargetPreviewTests(unittest.TestCase):
         self.assertEqual(len(chosen),3)
         self.assertEqual(len(set(owner)),3)
 
+    def test_annular_preview_uses_atx_circle_controls_and_swept_coverage(self):
+        from scipy.spatial import cKDTree
+        n=72;t=np.arange(n)*2*np.pi/n
+        v=np.r_[np.c_[35*np.cos(t),35*np.sin(t),np.zeros(n)],
+                np.c_[60*np.cos(t),60*np.sin(t),np.zeros(n)]]
+        f=np.array([face for i in range(n) for face in ((i,i+n,(i+1)%n+n),(i,(i+1)%n+n,(i+1)%n))])
+        def build(method,allowed=None):
+            mask=np.ones(len(f),bool) if allowed is None else allowed
+            return build_standard_target_preview(v,f,np.ones(len(f),int),mask,[1],
+                dict(standoff_mm=50.,spray_cone_angle_deg=50.,overlap_percent=40.),
+                5.,threading.Event(),surface_groups={1:1},methods={1:method})
+        ring=build("circular")
+        scattered=build("contour")
+        self.assertEqual(len(ring["circle_paths"]),1)
+        self.assertTrue(ring["circle_paths"][0]["closed"])
+        self.assertEqual(ring["footprint_control_count"],0)
+        self.assertLess(ring["circle_control_count"],len(scattered["nozzle_mm"]))
+        self.assertEqual(ring["represented_face_count"],len(f))
+        self.assertAlmostEqual(ring["weights_mm2"].sum(),ring["selected_area_mm2"])
+        path=ring["circle_paths"][0]
+        np.testing.assert_allclose(path["nozzle_mm"][0],path["nozzle_mm"][-1],atol=1e-6)
+        self.assertTrue(np.all(ring["coverage_stroke_index"]==0))
+        distance,_=cKDTree(path["surface_mm"]).query(ring["coverage_surface_mm"])
+        self.assertTrue(np.all(distance+ring["coverage_cell_radius_mm"]<=ring["footprint_mm"]/2+1e-8))
+        delta=ring["nozzle_mm"]-ring["surface_mm"]
+        np.testing.assert_allclose(np.linalg.norm(delta,axis=1),50.)
+        np.testing.assert_allclose(delta/50.,ring["normal"],atol=1e-12)
+        mask=np.ones(len(f),bool);mask[:24]=False
+        partial=build("circular",mask)
+        self.assertEqual(partial["represented_face_count"],int(mask.sum()))
+        self.assertTrue(all(not route["closed"] for route in partial["circle_paths"]))
+        self.assertTrue(np.all(mask[partial["face_ids"]]))
+        self.assertTrue(np.all(mask[partial["coverage_face_ids"]]))
+
     def test_budget_never_silently_drops_targets(self):
         with self.assertRaisesRegex(ValueError,"sampling budget exceeded"):
             self.build(sample_budget=2)

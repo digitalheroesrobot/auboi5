@@ -1,0 +1,120 @@
+"""Real VTK gun collision checks on synthetic complete flanges and bores."""
+import threading
+import unittest
+import numpy as np
+from scipy.spatial.transform import Rotation
+from core.standard_target_preview import build_standard_target_preview
+from core.standard_special_patterns import (hole_guide, _mesh_geometry, recognize_flange,
+    HOLE_DEPTH_MM, _interpolate_checks)
+from core.fast_paint_coverage import VTKSurface
+
+def flange_mesh(n=96, inner=40., radius=80., thickness=25.):
+    t=np.arange(n)*2*np.pi/n
+    def ring(r,z):return np.c_[r*np.cos(t),r*np.sin(t),np.full(n,z)]
+    v=np.r_[ring(inner,0.),ring(radius,0.),ring(radius,-thickness)]
+    faces=[];labels=[]
+    for i in range(n):
+        j=(i+1)%n
+        faces.extend([(i,i+n,j+n),(i,j+n,j),(i+n,i+2*n,j+2*n),(i+n,j+2*n,j+n)])
+        labels.extend([1,1,2,2])
+    return v,np.asarray(faces),np.asarray(labels)
+
+def bore_mesh(n=96,radius=160.,depth=180.,rotation=None):
+    t=np.arange(n)*2*np.pi/n
+    v=np.r_[np.c_[radius*np.cos(t),radius*np.sin(t),np.zeros(n)],
+            np.c_[radius*np.cos(t),radius*np.sin(t),np.full(n,depth)]]
+    f=np.asarray([face for i in range(n) for face in ((i,i+n,(i+1)%n+n),(i,(i+1)%n+n,(i+1)%n))])
+    if rotation is not None:v=rotation.apply(v)+[20.,-30.,12.]
+    return v,f,np.ones(len(f),int)
+
+PROFILE=dict(standoff_mm=50.,spray_cone_angle_deg=65.,overlap_percent=40.,
+             gun_body_diameter_mm=20.,gun_body_length_mm=100.,nozzle_length_mm=20.)
+
+class SpecialPatterns(unittest.TestCase):
+    def test_flange_automatically_includes_rim_and_continuous_paint(self):
+        v,f,labels=flange_mesh()
+        result=build_standard_target_preview(v,f,labels,np.ones(len(f),bool),[1],PROFILE,5.,
+            threading.Event(),surface_groups={1:4},methods={1:"flange"})
+        self.assertFalse(result["executable"])
+        self.assertEqual(result["selected_surface_ids"],[1,2])
+        self.assertEqual(result["surface_groups"],{1:4,2:4})
+        self.assertEqual(len(result["special_paths"]),1)
+        route=result["special_paths"][0]
+        self.assertEqual(route["kind"],"flange")
+        self.assertTrue(route["spray_on"].all())
+        self.assertEqual(result["footprint_control_count"],0)
+        self.assertTrue(route["all_samples_covered"])
+        self.assertLess(len(route["control_indices"]),len(route["nozzle_mm"])//3)
+        self.assertGreater(route["gun_samples"],len(route["control_indices"]))
+        dots=np.sum(route["direction"][1:]*route["direction"][:-1],axis=1)
+        self.assertGreater(dots.min(),np.cos(np.deg2rad(5.)))
+        self.assertIn("transition",route["phases"])
+        self.assertIn("side",route["phases"])
+        self.assertNotIn("hole",route["phases"])
+
+    def test_flange_front_and_rim_selected_with_same_default(self):
+        v,f,labels=flange_mesh()
+        result=build_standard_target_preview(v,f,labels,np.ones(len(f),bool),[1,2],PROFILE,5.,
+            threading.Event(),surface_groups={1:4,2:5},methods={1:"flange",2:"flange"})
+        self.assertEqual(len(result["special_paths"]),1)
+        self.assertEqual(result["surface_groups"],{1:4,2:4})
+        self.assertTrue(result["all_samples_covered"])
+
+    def test_hole_preview_reports_uncovered_without_fake_coverage(self):
+        v,f,labels=bore_mesh()
+        result=build_standard_target_preview(v,f,labels,np.ones(len(f),bool),[1],PROFILE,5.,
+            threading.Event(),surface_groups={1:4},methods={1:"hole"})
+        self.assertFalse(result["executable"])
+        self.assertFalse(result["all_samples_covered"])
+        self.assertGreater(result["sampled_coverage_percent"],0.)
+        self.assertLess(result["sampled_coverage_percent"],100.)
+        self.assertEqual(result["footprint_control_count"],0)
+        self.assertTrue(np.all(result["face_ids"][~result["spray_on"]]==-1))
+        self.assertTrue(np.any(result["coverage_owner_index"]==-1))
+
+    def test_flange_never_reassigns_excluded_rim(self):
+        v,f,l=flange_mesh()
+        with self.assertRaisesRegex(ValueError,"robot-owned"):
+            recognize_flange(v,f,l,l==1,1,*_mesh_geometry(v,f))
+
+    def test_hole_exact_depth_plane_and_spacing_with_real_mesh(self):
+        v,f,l=bore_mesh(rotation=Rotation.from_euler("xy",[21.,39.],degrees=True))
+        surf=VTKSurface(v,f,PROFILE,1.,solid_gun=True)
+        route=hole_guide(v,f,l,np.ones(len(f),bool),1,*_mesh_geometry(v,f),PROFILE,5.,surf,threading.Event())
+        xyz=route["nozzle_mm"];axis=route["axis"];center=route["center_mm"];entrance=route["entrance_mm"]
+        phases=np.array(route["phases"])
+        depth=(xyz-entrance)@axis
+        np.testing.assert_allclose(depth[phases=="insert"],[0,10,20,30,40,50,60,70,75],atol=1e-8)
+        np.testing.assert_allclose(depth[phases=="withdraw"],[25,0],atol=1e-8)
+        ring=xyz[phases=="ring"]
+        np.testing.assert_allclose((ring-center)@axis,0.,atol=1e-8)
+        np.testing.assert_allclose(np.linalg.norm(ring-center,axis=1),route["radius_mm"],atol=1e-8)
+        np.testing.assert_allclose(ring[0],ring[-1],atol=1e-8)
+        np.testing.assert_allclose(xyz[phases=="recenter"][0],center,atol=1e-8)
+        np.testing.assert_array_equal(route["spray_on"],phases=="ring")
+        self.assertGreater(route["radius_mm"],110.)
+        self.assertTrue(_interpolate_checks(route,surf,threading.Event())[0])
+
+    def test_hole_short_depth_rejected_instead_of_reduced(self):
+        v,f,l=bore_mesh(depth=60.)
+        surf=VTKSurface(v,f,PROFILE,1.,solid_gun=True)
+        with self.assertRaisesRegex(ValueError,"shallower than 75"):
+            hole_guide(v,f,l,np.ones(len(f),bool),1,*_mesh_geometry(v,f),PROFILE,5.,surf,threading.Event())
+
+    def test_collision_in_spray_off_motion_rejects_whole_route(self):
+        v,f,l=bore_mesh()
+        # Real mesh includes block across bore center at 35 mm: entry
+        # cannot reach the exact depth from either end of a 180 mm bore
+        # if another block is put near the opposite end.
+        blocks=[]
+        for z in (35.,145.):
+            n=len(v)+len(blocks)*4
+            blocks.append(np.array([[-8.,-8.,z],[8.,-8.,z],[8.,8.,z],[-8.,8.,z]]))
+            f=np.r_[f,[[n,n+1,n+2],[n,n+2,n+3]]]
+            l=np.r_[l,[2,2]]
+        v=np.r_[v,*blocks]
+        surf=VTKSurface(v,f,PROFILE,1.,solid_gun=True)
+        with self.assertRaisesRegex(ValueError,"no complete collision-checked|no unobstructed"):
+            hole_guide(v,f,l,l==1,1,*_mesh_geometry(v,f),PROFILE,5.,surf,threading.Event())
+
+if __name__=="__main__":unittest.main()
