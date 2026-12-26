@@ -171,6 +171,10 @@ class AuboReplayPanel(QWidget):
         self.play=QPushButton("Play")
         self.play.setObjectName("ReplayPrimary")
         self.play.clicked.connect(lambda:self.send("pause" if self.playing else "play"))
+        self.play.setToolTip("Instant RViz visualization of loaded CSVs; no new motion or collision preflight")
+        self.check_play=QPushButton("Validate & Play")
+        self.check_play.setToolTip("Optional combined collision preflight and planned initial MoveGroup approaches")
+        self.check_play.clicked.connect(lambda:self.send("check_play"))
         self.stop=QPushButton("Stop")
         self.stop.setToolTip("Stop playback at the current frame")
         self.stop.clicked.connect(lambda:self.send("pause"))
@@ -179,7 +183,7 @@ class AuboReplayPanel(QWidget):
         self.reset.clicked.connect(lambda:self.send("reset"))
         self.clear_all=QPushButton("Clear all")
         self.clear_all.clicked.connect(self.clear_tracks)
-        for button in (self.play,self.stop,self.reset):controls.addWidget(button)
+        for button in (self.play,self.stop,self.reset,self.check_play):controls.addWidget(button)
         controls.addStretch(1)
         controls.addWidget(self.clear_all)
         transport_layout.addLayout(controls)
@@ -199,7 +203,7 @@ class AuboReplayPanel(QWidget):
         legend.setObjectName("ReplayNote")
         legend.setWordWrap(True)
         layout.addWidget(legend)
-        note=QLabel("AT4/AT5 replay · synchronized robot, CAD and wall preflight before Play · AT5 required for unplanned gaps · sampled simulation only, not hardware authorization.")
+        note=QLabel("Play: instant visualization only, no combined collision check or planned approach. AT4 gaps hold then jump; use AT5 for transfers. Validate & Play: optional checked replay.")
         note.setObjectName("ReplayNote")
         note.setWordWrap(True)
         layout.addWidget(note)
@@ -225,6 +229,7 @@ class AuboReplayPanel(QWidget):
         for button in self.file_buttons+[self.clear_all]:button.setEnabled(can_select)
         playable=self.ready and self.duration>0 and not self.closing
         self.play.setEnabled(playable and not planning)
+        self.check_play.setEnabled(playable and not planning and not self.playing)
         self.stop.setEnabled(playable and self.phase!="cancelling")
         self.reset.setEnabled(playable and not planning)
         self.slider.setEnabled(playable and self.phase=="painting")
@@ -454,6 +459,9 @@ class AuboReplayPanel(QWidget):
                     self.set_status((msg.get("planning_detail") or "Checking synchronized cell and initial approaches…") if self.phase=="planning" else "Cancelling MoveGroup approach…","starting")
                 elif self.phase=="approach":
                     self.set_status(f"MoveGroup approach · {msg.get('approach_elapsed',0.):.2f} / {msg.get('approach_duration',0.):.2f}s · conveyor held","ready")
+                elif self.phase=="painting":
+                    mode="Checked replay" if msg.get("checked_mode") else "Direct preview · not collision checked"
+                    self.set_status(f"{mode} · 3 TF · TCP {msg['verified_frames']}","ready")
                 else:self.set_status(f"RViz ready · 3 TF · TCP {msg['verified_frames']} · domain {DOMAIN}","ready")
             self.play.setText("Pause" if self.playing else "Play")
             if not self.slider.isSliderDown():

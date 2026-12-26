@@ -26,7 +26,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 import yaml
 from core.aubo_preview import load_model, link_transforms
-from core.aubo_replay import STATIONS, load_track, clock
+from core.aubo_replay import STATIONS, load_track, clock, preview_clock, preview_boundaries, preview_time
 from core.aubo_replay_approach import ApproachSchedule
 from core.aubo_rviz import DOMAIN, station_frame, station_urdf, base_matrix, root_matrix, replay_pose, rviz_config, ExactReplayTF, tcp_residual, WORLD_AXES_TOPIC, world_axes_markers, TARGET_TOPIC, TRACE_TOPIC, ActualTrace, trajectory_markers, WORKPLACE_TOPIC, workplace_markers
 from core.aubo_cell_collision import CellGuard,track_digest
@@ -247,7 +247,12 @@ def run(directory):
                 publisher=target_pub if targets else trace_pub
                 publisher.publish(MarkerArray(markers=trajectory_markers(Marker,Point,tracks,bases,trace,targets=targets)))
             publish_paths(True);publish_paths()
-            origin=duration=speed=elapsed=0.
+            product_x=float(product[0,3]) if product is not None else None
+            origin,duration,speed=preview_clock(tracks.values(),product_x)
+            elapsed=0.
+            checked_mode=False
+            boundaries=preview_boundaries(tracks.values(),origin,duration,speed)
+            first_preview_frame=False
             started=None
             phase="idle"
             current_q={s:np.asarray(nominal,float).copy() for s in STATIONS}
@@ -298,9 +303,12 @@ def run(directory):
                         q=current_q[s];spray=False
                         state=("MoveGroup approach" if phase=="approach" else "Planning initial approach" if phase in ("planning","cancelling") else "CSV ready — waiting for Play") if track else "No CSV loaded — holding"
                     proposed[s]=(track,q,state,spray)
-                conflict=guard.conflict(bases,{s:proposed[s][1] for s in STATIONS})
-                if conflict:
-                    raise RuntimeError(f"Replay blocked at X={x:.6f}m: {conflict}. Reanalyse the combined schedule.")
+                # Direct Play is display-only: no MoveIt or collision gate.
+                # The optional checked mode retains the original runtime guard.
+                if checked_mode and phase in ("approach","painting"):
+                    conflict=guard.conflict(bases,{s:proposed[s][1] for s in STATIONS})
+                    if conflict:
+                        raise RuntimeError(f"Checked replay blocked at X={x:.6f}m: {conflict}. Reanalyse the combined schedule.")
                 for i,s in enumerate(STATIONS):
                     track,q,state,spray=proposed[s]
                     current_q[s]=np.asarray(q,float).copy()
@@ -326,7 +334,7 @@ def run(directory):
                     markers.append(arrow)
                 if product is not None:
                     mat=product.copy()
-                    if tracks and phase in ("approach","painting"):mat[0,3]=x
+                    if tracks:mat[0,3]=x
                     marker=Marker()
                     marker.header.frame_id="world";marker.header.stamp=stamp
                     marker.ns="product";marker.id=0;marker.type=Marker.MESH_RESOURCE;marker.action=Marker.ADD
@@ -452,8 +460,10 @@ def run(directory):
                                 if action=="load":
                                     candidate[station]=load_track(cmd["path"],station,model,settings["workspace_conveyor_speed_mm_s"],bases[station],bases)
                                 else:candidate.pop(station,None)
-                            origin,duration,speed=clock(candidate.values())
+                            origin,duration,speed=preview_clock(candidate.values(),product_x)
                             tracks=candidate;elapsed=0.;started=None
+                            boundaries=preview_boundaries(tracks.values(),origin,duration,speed)
+                            checked_mode=False;first_preview_frame=False
                             phase="idle";schedule=None;approach_started=None;approach_elapsed=0.;certified_times=None
                             pending=None;exact_tf.reset();next_sample=0.
                             trace.clear();publish_paths(True);publish_paths();trace_dirty=False
@@ -463,27 +473,44 @@ def run(directory):
                             elif phase=="painting" and elapsed<duration:
                                 started=time.monotonic()-elapsed
                             else:
-                                elapsed=0.;started=None
-                                phase="idle";schedule=None;approach_started=None;approach_elapsed=0.;certified_times=None
+                                origin,duration,speed=preview_clock(tracks.values(),product_x)
+                                boundaries=preview_boundaries(tracks.values(),origin,duration,speed)
+                                elapsed=0.;started=time.monotonic()
+                                phase="painting";schedule=None;approach_started=None;approach_elapsed=0.;certified_times=None
+                                checked_mode=False;first_preview_frame=True
                                 trace.clear();publish_paths();trace_dirty=False
-                                start_planner()
+                                event("approach",message="Direct RViz preview · no collision preflight or planned approach")
                             pending=None;exact_tf.reset();next_sample=0.
+                        elif action=="check_play" and duration>0:
+                            # Opt-in only. The original combined MoveIt
+                            # preflight and initial approach remain available.
+                            origin,duration,speed=clock(tracks.values())
+                            elapsed=0.;started=None;checked_mode=True;first_preview_frame=False
+                            phase="idle";schedule=None;approach_started=None;approach_elapsed=0.;certified_times=None
+                            trace.clear();publish_paths();trace_dirty=False
+                            pending=None;exact_tf.reset();next_sample=0.
+                            start_planner()
                         elif action=="pause":
                             started=None;approach_started=None
                         elif action=="reset":
                             pending=None;exact_tf.reset();next_sample=0.
                             started=None;elapsed=0.;phase="idle"
+                            origin,duration,speed=preview_clock(tracks.values(),product_x)
+                            boundaries=preview_boundaries(tracks.values(),origin,duration,speed)
+                            checked_mode=False;first_preview_frame=False
                             schedule=None;approach_started=None;approach_elapsed=0.;certified_times=None
                             # Explicit simulation reset, not a planned motion.
                             current_q={s:np.asarray(nominal,float).copy() for s in STATIONS}
                             trace.clear();publish_paths();trace_dirty=False
                         elif action=="seek":
-                            if phase!="painting":raise RuntimeError("Complete the initial MoveGroup approach before seeking.")
+                            if phase!="painting":raise RuntimeError("Press Play before seeking.")
                             fraction=float(cmd["fraction"])
                             if not np.isfinite(fraction):raise ValueError("Invalid seek.")
                             pending=None;exact_tf.reset();next_sample=0.
                             trace.break_segment()
-                            elapsed=certified_at(duration*min(1.,max(0.,fraction)))
+                            target=duration*min(1.,max(0.,fraction))
+                            elapsed=certified_at(target) if checked_mode else target
+                            first_preview_frame=False
                             if started is not None:started=time.monotonic()-elapsed
                     except Exception as exc:
                         event("error",message=str(exc))
@@ -523,9 +550,16 @@ def run(directory):
                         current_q=schedule.sample(approach_elapsed)
                         finish_approach=approach_elapsed>=schedule.duration
                     if recording:
-                        requested_elapsed=min(duration,now-started)
-                        elapsed=certified_at(requested_elapsed)
-                        if requested_elapsed>=duration:started=None
+                        requested_elapsed=min(duration,max(elapsed,now-started))
+                        if checked_mode:
+                            elapsed=certified_at(requested_elapsed)
+                        elif first_preview_frame:
+                            # Publish the configured conveyor start before the
+                            # clock advances, even for a very short CSV.
+                            elapsed=0.;started=now;first_preview_frame=False
+                        else:
+                            elapsed=preview_time(elapsed,requested_elapsed,boundaries)
+                        if elapsed>=duration:started=None
                     states,x,stamp,sample_joints=publish()
                     wanted={s:bases[s]@link_transforms(model,q)[model["tip"]] for s,q in sample_joints.items()}
                     pending=((stamp.sec,stamp.nanosec),wanted,now,elapsed,x,recording,finish_approach)
@@ -554,7 +588,7 @@ def run(directory):
                 if now-last_state>=.1:
                     event("state",ready=True,domain=DOMAIN,tf_verified=3,models=3,
                           elapsed=elapsed,duration=duration,x=x,playing=started is not None or approach_started is not None or phase=="planning",
-                          phase=phase,approach_elapsed=approach_elapsed,approach_duration=schedule.duration if schedule else 0.,
+                          phase=phase,checked_mode=checked_mode,approach_elapsed=approach_elapsed,approach_duration=schedule.duration if schedule else 0.,
                           planning_detail=(directory/"approach-progress.txt").read_text() if phase=="planning" and (directory/"approach-progress.txt").is_file() else "",
                           stations=states,verified_frames=verified_frames)
                     last_state=now

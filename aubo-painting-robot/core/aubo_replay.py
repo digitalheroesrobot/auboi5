@@ -275,3 +275,37 @@ def clock(tracks):
         raise ValueError("Tracks must use distinct stations and a common conveyor speed.")
     start, end = min(t.start for t in tracks), max(t.end for t in tracks)
     return start, (end-start)/tracks[0].speed, tracks[0].speed
+
+
+def preview_clock(tracks, product_x=None):
+    """Start the display conveyor at its configured X without skipping paint.
+
+    If the CAD is already beyond the earliest painting position, rewind the
+    display to that first position rather than omit earlier CSV samples.
+    No collision or approach certification is inferred from this clock.
+    """
+    tracks=tuple(tracks)
+    start,duration,speed=clock(tracks)
+    if not tracks:return (float(product_x) if product_x is not None else 0.,0.,0.)
+    if product_x is None:return start,duration,speed
+    x=float(product_x)
+    if not np.isfinite(x):raise ValueError("Invalid preview product X")
+    origin=min(start,x)
+    return origin,(max(t.end for t in tracks)-origin)/speed,speed
+
+
+def preview_boundaries(tracks,origin,duration,speed):
+    """Display exact spray starts/ends even if a rendering frame is late."""
+    if speed<=0.:return np.array([0.])
+    return np.unique(np.clip([0.,duration,*[(float(x)-origin)/speed
+        for track in tracks for group in track.groups
+        for x in (group.world_x[0],group.world_x[-1])]],0.,duration))
+
+
+def preview_time(previous,requested,boundaries):
+    """Do not jump over the next spray boundary during ordinary playback.
+
+    Scrubbing is intentionally separate and may jump to arbitrary time.
+    """
+    i=int(np.searchsorted(boundaries,previous,side="right"))
+    return float(min(requested,boundaries[i])) if i<len(boundaries) else float(requested)

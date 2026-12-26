@@ -408,22 +408,19 @@ a fake viewer or silently opening an external window.
    Absolute conveyor World X aligns
    different CSV start times; the CAD product moves on this shared clock.
    Loading CSVs leaves the robot at its current simulated pose (initial on fresh startup).
-   Play requests a planning-only MoveGroup joint approach in isolated domain 85,
-   using the same verified planning-scene lock and CAD collision checks. Approaches
-   are serial, spray-off, continuously retimed using verified joint limits and densely checked; the fastest valid candidate is selected (native MoveGroup timing, continuous spline, or stop-to-stop fallback). The conveyor
-   remains at the common start X until all first poses have exact live TF verification.
-   Play requires the actual CAD. Before approaching, the combined preflight
-   samples the common clock at original knots and at most 10 ms / 0.25°
-   subdivisions. Full link envelopes check all three pairs, including unloaded
-   or held robots. Exact previously checked AT4 states may be reused from a
-   local scene-bound witness cache; a conservative full-link geometry screen
-   rejects shortcuts for ambiguous states and live MoveIt checks those states.
-   Legacy CSVs without matching cached witnesses use this same geometry/live
-   fallback, not an assumed collision certificate. Initial and approach
-   checks are unchanged.
-   AT5 uses its exported quintic Q/V/A; discontinuous AT4 gaps require AT5.
-   Only after the preflight and initial approach succeed does the painting clock
-   start. Conflicts report the station/link and clock position and block play.
+   **Play** is direct visualization: no new MoveIt collision preflight or
+   planned approach is requested. The product starts from the configured CAD
+   World X (or the earliest CSV X if starting later would skip paint), and
+   advances at the original conveyor speed. Each loaded arm displays its
+   first waypoint with spray off until its own recorded start X; the initial
+   pose change is a display jump, not a planned approach. Exact spray-window
+   boundaries are displayed even if the renderer falls behind.
+   **Validate & Play** is an optional separate action retaining the original
+   combined sampled collision preflight and serial MoveGroup approaches in
+   isolated domain 85, including scene-bound AT4 witness reuse. The conveyor
+   is held at the common earliest CSV X until the approaches finish.
+   The checked mode still blocks on collisions or unplanned AT4 transfer gaps.
+   AT5 uses its exported quintic Q/V/A in both modes.
    Colored 1 mm paths show all validated CSV poses in station-to-world coordinates.
    Spaced yellow native 3D arrows show the actual +Z nozzle direction at representative
    CSV positions without hiding or decimating the underlying path. Green actual TCP lines come only from verified, exact live TF
@@ -433,9 +430,10 @@ a fake viewer or silently opening an external window.
    and waiting/transfer holds are not recorded as painting motion.
 5. The HUD robot rows distinguish painting, waiting and AT5 transfers.
    The RViz scene contains no robot status text overlays, only the world XYZ
-   labels. During AT4 gaps only an unchanged joint endpoint may be held;
-   the combined preflight rejects an unplanned jump. No fictitious transfer
-   is generated. Switching back to CAD preserves the replay session and
+   labels. During AT4 gaps the direct preview holds the previous endpoint
+   with spray off, then displays the next group; this is an unplanned display
+   jump, not a transfer motion. The optional combined preflight rejects
+   such a discontinuity. No fictitious transfer is generated. Switching back to CAD preserves the replay session and
    loaded files. **Close simulation** shuts down the owned RViz and its
    three robot state publishers; **Start simulation** reopens it with
    the current CAD and station settings. Closing the app shuts down both
@@ -458,9 +456,9 @@ RViz displays actual ROS joint states and URDF transforms, not physics or a
 new collision certificate. No physical driver or trajectory action is started.
 AT4 alone does not certify approaches, stops, transfers or synchronized
 inter-robot collisions. AT5 is required for actual transfer motion. Replay
-accepts AT4 and AT5 pairs and blocks simulated play until the combined sampled
-preflight succeeds; it is not continuous collision detection or a hardware
-execution certificate.
+accepts AT4 and AT5 pairs. Direct Play is not collision checked; the
+optional Validate & Play retains the sampled preflight. Neither playback
+mode is continuous collision detection or a hardware execution certificate.
 
 The TCP configuration is shared using
 `~/.config/digitalheroesrobot/auboi5/sprayer_tcp.json` (or the corresponding
