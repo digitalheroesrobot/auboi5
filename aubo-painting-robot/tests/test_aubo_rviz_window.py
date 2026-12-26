@@ -114,6 +114,15 @@ class QtReplayTests(unittest.TestCase):
             self.assertTrue(panel.play.isEnabled())
             self.assertTrue(panel.stop.isEnabled())
             self.assertTrue(panel.reset.isEnabled())
+            self.assertFalse(panel.slider.isEnabled())
+            panel.phase="planning"
+            panel.update_controls()
+            self.assertFalse(panel.play.isEnabled())
+            self.assertFalse(panel.file_buttons[0].isEnabled())
+            self.assertTrue(panel.stop.isEnabled())
+            panel.phase="painting"
+            panel.update_controls()
+            self.assertTrue(panel.slider.isEnabled())
             panel.close_session()
             self.assertFalse(panel.file_buttons[0].isEnabled())
             self.assertEqual(panel.duration,0)

@@ -70,6 +70,7 @@ class AuboReplayPanel(QWidget):
         self.process=None;self.temp=None
         self.ready=False;self.worker_ready=False;self.embedded=False
         self.playing=False;self.closing=False
+        self.phase="idle"
         self.duration=0.;self.output="";self.tail=""
         self.rviz_pid=None;self.rviz_xid=None;self.embed_deadline=0.
         self.attempted=False
@@ -194,11 +195,11 @@ class AuboReplayPanel(QWidget):
         timeline.addWidget(self.time_label)
         transport_layout.addLayout(timeline)
         layout.addWidget(transport)
-        legend=QLabel("Colored dots: CSV targets  ·  Green lines: verified live TCP")
+        legend=QLabel("Colored arrows: CSV target poses  ·  Green lines: verified live TCP")
         legend.setObjectName("ReplayNote")
         legend.setWordWrap(True)
         layout.addWidget(legend)
-        note=QLabel("AT4 paint-only replay. Gaps hold endpoints; approaches, transfers, final stop and inter-robot collisions are not certified. Restart after CAD or station changes.")
+        note=QLabel("AT4 replay with individually planned initial approaches. Gaps hold endpoints; transfers, final stop and inter-robot collisions are not certified. Restart after CAD or station changes.")
         note.setObjectName("ReplayNote")
         note.setWordWrap(True)
         layout.addWidget(note)
@@ -219,10 +220,14 @@ class AuboReplayPanel(QWidget):
         active=self.process is not None and self.process.state()!=QProcess.ProcessState.NotRunning
         self.start_button.setEnabled(not active and not self.closing)
         self.close_button.setEnabled(active and not self.closing)
-        can_select=(self.ready or (active and not self.failure_message)) and not self.closing
+        planning=self.phase in ("planning","cancelling")
+        can_select=(self.ready or (active and not self.failure_message)) and not self.closing and not planning
         for button in self.file_buttons+[self.clear_all]:button.setEnabled(can_select)
-        for widget in (self.play,self.stop,self.reset,self.slider):
-            widget.setEnabled(self.ready and self.duration>0 and not self.closing)
+        playable=self.ready and self.duration>0 and not self.closing
+        self.play.setEnabled(playable and not planning)
+        self.stop.setEnabled(playable and self.phase!="cancelling")
+        self.reset.setEnabled(playable and not planning)
+        self.slider.setEnabled(playable and self.phase=="painting")
 
     def start(self):
         if self.closing or self.process is not None:return
@@ -249,6 +254,7 @@ class AuboReplayPanel(QWidget):
                 vertices,faces,matrix=product
                 mesh=trimesh.Trimesh(vertices=np.asarray(vertices,float),faces=np.asarray(faces,int),process=False)
                 mesh.export(str(directory/"product.stl"))
+                np.savez(directory/"product.npz",vertices=np.asarray(vertices,float),faces=np.asarray(faces,int))
                 config["product_matrix"]=np.asarray(matrix,float).tolist()
             (directory/"settings.json").write_text(json.dumps(config,allow_nan=False))
             self.output=self.tail=""
@@ -430,6 +436,8 @@ class AuboReplayPanel(QWidget):
             if msg.get("domain")==DOMAIN and not self.failure_message:
                 self.worker_ready=True
                 self.maybe_ready()
+        elif kind=="approach":
+            if self.ready:self.set_status(msg["message"],"starting")
         elif kind=="state":
             # Explicit repeated readiness makes startup recover if the one-shot
             # ready frame was lost. The GUI's native-window gate remains separate.
@@ -440,8 +448,13 @@ class AuboReplayPanel(QWidget):
                 self.worker_ready=True
                 self.maybe_ready()
             self.duration=msg["duration"];self.playing=msg["playing"]
+            self.phase=msg.get("phase","painting")
             if self.ready:
-                self.set_status(f"RViz ready · 3 TF · TCP {msg['verified_frames']} · domain {DOMAIN}","ready")
+                if self.phase in ("planning","cancelling"):
+                    self.set_status("MoveGroup planning initial approach…" if self.phase=="planning" else "Cancelling MoveGroup approach…","starting")
+                elif self.phase=="approach":
+                    self.set_status(f"MoveGroup approach · {msg.get('approach_elapsed',0.):.2f} / {msg.get('approach_duration',0.):.2f}s · conveyor held","ready")
+                else:self.set_status(f"RViz ready · 3 TF · TCP {msg['verified_frames']} · domain {DOMAIN}","ready")
             self.play.setText("Pause" if self.playing else "Play")
             if not self.slider.isSliderDown():
                 self.slider.setValue(round(self.slider.maximum()*msg["elapsed"]/self.duration) if self.duration else 0)
@@ -509,6 +522,7 @@ class AuboReplayPanel(QWidget):
         self.pending_tracks.clear()
         if not self.failure_message:self.progress.hide()
         self.ready=self.worker_ready=self.embedded=self.playing=False
+        self.phase="idle"
         self.rviz_pid=self.rviz_xid=None
         self.duration=0.
         self.play.setText("Play")
@@ -524,7 +538,8 @@ class AuboReplayPanel(QWidget):
         if self.process is not None and self.process.state()!=QProcess.ProcessState.NotRunning:
             self.process.write(b'{"action":"close"}\n')
             self.process.closeWriteChannel()
-            if not self.process.waitForFinished(12000):
+            wait=45000 if self.phase in ("planning","cancelling") else 12000
+            if not self.process.waitForFinished(wait):
                 self.process.terminate()
                 if not self.process.waitForFinished(12000):
                     self.process.kill()

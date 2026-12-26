@@ -13,7 +13,7 @@ from auboi5_painting_moveit.model import prepare_model
 from auboi5_painting_moveit.tcp import attach_tcp, DEFAULT_TCP
 from core.aubo_preview import link_transforms
 from core.aubo_replay import PaintGroup, Track
-from core.aubo_rviz import STATIONS, station_urdf, station_frame, base_matrix, root_matrix, replay_pose, rviz_config, DOMAIN, ExactReplayTF, tcp_residual, WORLD_AXES_TOPIC, world_axes_markers, TARGET_TOPIC, TRACE_TOPIC, ActualTrace, target_world_points, trajectory_markers
+from core.aubo_rviz import STATIONS, station_urdf, station_frame, base_matrix, root_matrix, replay_pose, rviz_config, DOMAIN, ExactReplayTF, tcp_residual, WORLD_AXES_TOPIC, world_axes_markers, TARGET_TOPIC, TRACE_TOPIC, ActualTrace, target_world_points, trajectory_markers, target_pose_lines
 
 
 class RvizTests(unittest.TestCase):
@@ -175,6 +175,19 @@ class RvizTests(unittest.TestCase):
         displays=rviz_config()["Visualization Manager"]["Displays"]
         for topic in (TARGET_TOPIC,TRACE_TOPIC):
             self.assertEqual(sum(d.get("Topic",{}).get("Value")==topic for d in displays),1)
+
+    def test_pose_arrows_follow_csv_quaternion_not_path_tangent(self):
+        xyz=np.array([[.1,.2,.3],[.1,.2,.4]])
+        quat=np.tile(Rotation.from_euler("x",90,degrees=True).as_quat(),(2,1))
+        a=PaintGroup("a",np.array([0.,1.]),np.array([1.,1.1]),np.zeros((2,6)),xyz,quat)
+        b=PaintGroup("b",np.array([3.,4.]),np.array([1.3,1.4]),np.zeros((2,6)),xyz+1,quat)
+        track=Track("robot2",Path("r.csv"),(a,b),.1)
+        base=base_matrix(dict(position=[2.,3.,.8],rpy_deg=[0,0,90]))
+        lines,arrows=target_pose_lines(track,base)
+        self.assertEqual(len(lines),4)
+        self.assertEqual(len(arrows),24)
+        for i in range(0,len(arrows),6):
+            np.testing.assert_allclose(arrows[i+1]-arrows[i],[.025,0,0],atol=1e-12)
 
     def test_rviz_displays_exactly_three_description_topics(self):
         self.assertNotEqual(DOMAIN,85)

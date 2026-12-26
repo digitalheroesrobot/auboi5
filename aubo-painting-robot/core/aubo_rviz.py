@@ -137,25 +137,45 @@ class ActualTrace:
         return changed
 
 
+def target_pose_lines(track,base):
+    """Thin group-separated path and +Z tool-axis arrowheads for every CSV pose."""
+    from scipy.spatial.transform import Rotation
+    lines=[];arrows=[]
+    if track is None:return lines,arrows
+    for group in track.groups:
+        points=group.target_xyz@base[:3,:3].T+base[:3,3]
+        for a,b in zip(points[:-1],points[1:]):lines.extend((a,b))
+        if group.target_quat is None:continue
+        # Pose arrows use the CSV quaternion, not the path tangent:
+        # the sprayer's positive Z is its nozzle direction.
+        frames=base[:3,:3]@Rotation.from_quat(group.target_quat).as_matrix()
+        for p,r in zip(points,frames):
+            end=p+.025*r[:,2]
+            shoulders=(end-.008*r[:,2]+.004*r[:,0],end-.008*r[:,2]-.004*r[:,0])
+            arrows.extend((p,end,end,shoulders[0],end,shoulders[1]))
+    return lines,arrows
+
+
 def trajectory_markers(Marker,Point,tracks,bases,trace,*,targets):
-    """Separate persistent displays: source dots and measured TCP line pairs."""
+    """Thin target pose paths and separately measured TCP line pairs."""
     result=[]
-    for i,s in enumerate(STATIONS):
+    def marker(s,i,ns,points,color,width):
         m=Marker()
-        m.header.frame_id="world"
-        m.ns="target_waypoints" if targets else "actual_tcp"
-        m.id=i
-        m.type=Marker.SPHERE_LIST if targets else Marker.LINE_LIST
+        m.header.frame_id="world";m.ns=ns;m.id=i
+        m.type=Marker.LINE_LIST
         m.pose.orientation.w=1.
-        # Targets use station colors; real traces use a higher-contrast green.
-        m.color.r,m.color.g,m.color.b=STATION_COLORS[i] if targets else (.2,1.,.45)
-        m.color.a=1.
-        points=target_world_points(tracks.get(s),bases[s]) if targets else trace.segments[s]
+        m.color.r,m.color.g,m.color.b=color;m.color.a=1.
         m.action=Marker.ADD if len(points) else Marker.DELETE
-        m.scale.x=.012 if targets else .005
-        m.scale.y=m.scale.z=.012
+        m.scale.x=width
         m.points=[Point(x=float(p[0]),y=float(p[1]),z=float(p[2])) for p in points]
-        result.append(m)
+        return m
+    for i,s in enumerate(STATIONS):
+        if targets:
+            lines,arrows=target_pose_lines(tracks.get(s),bases[s])
+            result.append(marker(s,i,"target_path",lines,STATION_COLORS[i],.0015))
+            result.append(marker(s,i,"target_pose_arrows",arrows,STATION_COLORS[i],.0012))
+        else:
+            result.append(marker(s,i,"actual_tcp",trace.segments[s],(.2,1.,.45),.0015))
     return result
 
 

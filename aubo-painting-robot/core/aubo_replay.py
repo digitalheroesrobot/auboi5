@@ -22,6 +22,7 @@ class PaintGroup:
     world_x: np.ndarray
     joints: np.ndarray
     target_xyz: np.ndarray | None = None
+    target_quat: np.ndarray | None = None
 
 
 @dataclass(frozen=True)
@@ -177,9 +178,10 @@ def load_track(path, station, model, conveyor_mm_s):
             if len(bad):
                 raise ValueError(f"Group {name}, sample {start+bad[0]+1}: CSV TCP disagrees with joint FK.")
         target=poses[:,:3].copy()
-        for a in (ts, xs, q,target):
+        quat=poses[:,3:].copy()
+        for a in (ts, xs, q,target,quat):
             a.setflags(write=False)
-        result.append(PaintGroup(name, ts, xs, q,target))
+        result.append(PaintGroup(name, ts, xs, q,target,quat))
         prev_t, prev_x = ts[-1], xs[-1]
     return Track(station, path, tuple(result), speed)
 

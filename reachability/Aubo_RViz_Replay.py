@@ -27,6 +27,7 @@ from scipy.spatial.transform import Rotation
 import yaml
 from core.aubo_preview import load_model, link_transforms
 from core.aubo_replay import STATIONS, load_track, clock
+from core.aubo_replay_approach import ApproachSchedule
 from core.aubo_rviz import DOMAIN, station_frame, station_urdf, base_matrix, root_matrix, replay_pose, rviz_config, ExactReplayTF, tcp_residual, WORLD_AXES_TOPIC, world_axes_markers, TARGET_TOPIC, TRACE_TOPIC, ActualTrace, trajectory_markers
 
 
@@ -127,6 +128,7 @@ def run(directory):
             signal.signal(sig,lambda *_: stopping.set())
         node = None
         children = []
+        planner=None
         try:
             event("progress",percent=15,message="Checking isolated ROS domain 86")
             node = rclpy.create_node("aubo_replay")
@@ -240,6 +242,26 @@ def run(directory):
             publish_paths(True);publish_paths()
             origin=duration=speed=elapsed=0.
             started=None
+            phase="idle"
+            current_q={s:np.asarray(nominal,float).copy() for s in STATIONS}
+            schedule=None;approach_started=None;approach_elapsed=0.
+            planner_request=None
+            def start_planner():
+                nonlocal planner,phase,planner_request
+                for name in ("approach-stop","approach-result.json","approach-error.txt"):
+                    (directory/name).unlink(missing_ok=True)
+                planner_request=dict(starts={s:q.tolist() for s,q in current_q.items()},
+                    goals={s:t.groups[0].joints[0].tolist() for s,t in tracks.items()},origin=origin)
+                (directory/"approach-request.json").write_text(json.dumps(planner_request,allow_nan=False))
+                env=dict(os.environ,ROS_DOMAIN_ID="85",ROS_LOCALHOST_ONLY="1",AUBO_MANAGED_SIMULATION="1")
+                bootstrap=("import ctypes,os,signal,sys; libc=ctypes.CDLL(None,use_errno=True); "
+                           "assert libc.prctl(1,signal.SIGTERM,0,0,0)==0; "
+                           "assert os.getppid()==int(sys.argv[1]); os.execv(sys.argv[2],sys.argv[2:])")
+                planner=subprocess.Popen([sys.executable,"-c",bootstrap,str(os.getpid()),sys.executable,"-u",
+                    str(WORKSPACE/"reachability/Aubo_Replay_Approach.py"),str(directory)],
+                    env=env,stdin=subprocess.DEVNULL,stdout=sys.stderr,stderr=sys.stderr)
+                phase="planning"
+                event("approach",message="MoveGroup planning initial approach…")
             def check_children():
                 for proc in children:
                     if proc.poll() is not None:
@@ -256,7 +278,13 @@ def run(directory):
                 sample_joints={}
                 for i,s in enumerate(STATIONS):
                     track=tracks.get(s)
-                    q,state,spray=replay_pose(track,x,nominal)
+                    if phase=="painting":
+                        q,state,spray=replay_pose(track,x,nominal)
+                        if track is None:q=current_q[s]
+                    else:
+                        q=current_q[s];spray=False
+                        state=("MoveGroup approach" if phase=="approach" else "Planning initial approach" if phase in ("planning","cancelling") else "CSV ready — waiting for Play") if track else "No CSV loaded — holding"
+                    current_q[s]=np.asarray(q,float).copy()
                     msg=JointState()
                     msg.header.stamp=stamp
                     msg.name=list(model["joints"])
@@ -285,7 +313,7 @@ def run(directory):
                     marker.ns="product";marker.id=0;marker.type=Marker.MESH_RESOURCE;marker.action=Marker.ADD
                     marker.mesh_resource=(directory/"product.stl").resolve().as_uri()
                     marker.scale.x=marker.scale.y=marker.scale.z=1.
-                    marker.color.r=.65;marker.color.g=.75;marker.color.b=.85;marker.color.a=.9
+                    marker.color.r=.65;marker.color.g=.75;marker.color.b=.85;marker.color.a=1.
                     set_pose(marker.pose,mat)
                     markers.append(marker)
                 marker_pub.publish(MarkerArray(markers=markers))
@@ -390,6 +418,11 @@ def run(directory):
                         action=cmd["action"]
                         if action=="close":
                             stopping.set();break
+                        if planner is not None:
+                            if action=="pause":
+                                (directory/"approach-stop").touch();phase="cancelling"
+                            else:raise RuntimeError("Wait for MoveGroup approach planning or press Stop.")
+                            continue
                         if action in ("load","clear","clear_all"):
                             candidate=dict(tracks)
                             if action=="clear_all":
@@ -402,20 +435,31 @@ def run(directory):
                                 else:candidate.pop(station,None)
                             origin,duration,speed=clock(candidate.values())
                             tracks=candidate;elapsed=0.;started=None
+                            phase="idle";schedule=None;approach_started=None;approach_elapsed=0.
                             pending=None;exact_tf.reset();next_sample=0.
                             trace.clear();publish_paths(True);publish_paths();trace_dirty=False
                         elif action=="play" and duration>0:
-                            if elapsed>=duration:
-                                elapsed=0.;trace.clear();publish_paths();trace_dirty=False
+                            if phase=="approach":
+                                approach_started=time.monotonic()-approach_elapsed
+                            elif phase=="painting" and elapsed<duration:
+                                started=time.monotonic()-elapsed
+                            else:
+                                elapsed=0.;started=None
+                                phase="idle";schedule=None;approach_started=None;approach_elapsed=0.
+                                trace.clear();publish_paths();trace_dirty=False
+                                start_planner()
                             pending=None;exact_tf.reset();next_sample=0.
-                            started=time.monotonic()-elapsed
                         elif action=="pause":
-                            started=None
+                            started=None;approach_started=None
                         elif action=="reset":
                             pending=None;exact_tf.reset();next_sample=0.
-                            started=None;elapsed=0.
+                            started=None;elapsed=0.;phase="idle"
+                            schedule=None;approach_started=None;approach_elapsed=0.
+                            # Explicit simulation reset, not a planned motion.
+                            current_q={s:np.asarray(nominal,float).copy() for s in STATIONS}
                             trace.clear();publish_paths();trace_dirty=False
                         elif action=="seek":
+                            if phase!="painting":raise RuntimeError("Complete the initial MoveGroup approach before seeking.")
                             fraction=float(cmd["fraction"])
                             if not np.isfinite(fraction):raise ValueError("Invalid seek.")
                             pending=None;exact_tf.reset();next_sample=0.
@@ -426,24 +470,53 @@ def run(directory):
                         event("error",message=str(exc))
                 if stopping.is_set():break
                 now=time.monotonic()
+                if planner is not None and planner.poll() is not None:
+                    code=planner.returncode;planner=None
+                    if phase=="cancelling":
+                        phase="idle";event("approach",message="Approach planning cancelled")
+                    elif code:
+                        phase="idle"
+                        error=directory/"approach-error.txt"
+                        event("error",message=error.read_text() if error.is_file() else f"MoveGroup approach planner exited ({code})")
+                    else:
+                        plans=json.loads((directory/"approach-result.json").read_text())
+                        if set(plans)!=set(planner_request["goals"]):raise RuntimeError("Incomplete MoveGroup approach result")
+                        for station,plan in plans.items():
+                            if (not np.allclose(plan["joints"][0],planner_request["starts"][station],atol=1e-9,rtol=0) or
+                                    not np.allclose(plan["joints"][-1],planner_request["goals"][station],atol=1e-9,rtol=0)):
+                                raise RuntimeError("MoveGroup approach result endpoint mismatch")
+                        schedule=ApproachSchedule(plans,planner_request["starts"])
+                        phase="approach";approach_elapsed=0.;approach_started=now
+                        pending=None;exact_tf.reset();next_sample=0.
+                        event("approach",message=f"MoveGroup approach verified · {schedule.duration:.2f}s · conveyor held")
                 if pending is None and now>=next_sample:
-                    recording=started is not None
+                    recording=started is not None and phase=="painting"
+                    approaching=phase=="approach" and approach_started is not None
+                    finish_approach=False
+                    if approaching:
+                        approach_elapsed=min(schedule.duration,now-approach_started)
+                        current_q=schedule.sample(approach_elapsed)
+                        finish_approach=approach_elapsed>=schedule.duration
                     if recording:
                         elapsed=min(duration,now-started)
                         if elapsed>=duration:started=None
                     states,x,stamp,sample_joints=publish()
                     wanted={s:bases[s]@link_transforms(model,q)[model["tip"]] for s,q in sample_joints.items()}
-                    pending=((stamp.sec,stamp.nanosec),wanted,now,elapsed,x,recording)
-                    next_sample=now+(.04 if recording else .5)
+                    pending=((stamp.sec,stamp.nanosec),wanted,now,elapsed,x,recording,finish_approach)
+                    next_sample=now+(.04 if recording or approaching else .5)
                 spin_callbacks()
                 now=time.monotonic()
                 if pending is not None:
-                    stamp_key,wanted,begin,probe_elapsed,probe_x,recording=pending
+                    stamp_key,wanted,begin,probe_elapsed,probe_x,recording,finish_approach=pending
                     result,received=result_for(wanted,probe_elapsed,probe_x,stamp_key)
                     if result is not None:
                         if recording:trace_dirty|=trace.record(tracks,probe_x,probe_elapsed,result)
                         verified_frames+=1;missing_probes=0
                         pending=None;exact_tf.reset()
+                        if finish_approach and phase=="approach":
+                            phase="painting";started=now if approach_started is not None else None
+                            approach_started=None;elapsed=0.;next_sample=0.
+                            event("approach",message="First CSV poses reached · starting original painting clock")
                     elif now-begin>2.:
                         pending=None;exact_tf.reset();next_sample=now
                         trace.break_segment();missing_probes+=1
@@ -454,12 +527,21 @@ def run(directory):
                     publish_paths();trace_dirty=False;last_trace_publish=now
                 if now-last_state>=.1:
                     event("state",ready=True,domain=DOMAIN,tf_verified=3,models=3,
-                          elapsed=elapsed,duration=duration,x=x,playing=started is not None,stations=states,verified_frames=verified_frames)
+                          elapsed=elapsed,duration=duration,x=x,playing=started is not None or approach_started is not None or phase=="planning",
+                          phase=phase,approach_elapsed=approach_elapsed,approach_duration=schedule.duration if schedule else 0.,
+                          stations=states,verified_frames=verified_frames)
                     last_state=now
         except Exception as exc:
             event("fatal",message=str(exc))
             raise
         finally:
+            if planner is not None and planner.poll() is None:
+                (directory/"approach-stop").touch()
+                try:planner.wait(timeout=20.)
+                except subprocess.TimeoutExpired:
+                    planner.terminate()
+                    try:planner.wait(timeout=15.)
+                    except subprocess.TimeoutExpired:planner.kill();planner.wait()
             for proc in reversed(children):
                 if proc.poll() is None:proc.terminate()
             for proc in children:

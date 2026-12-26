@@ -72,11 +72,11 @@ class DiscoveryPending(RuntimeError):
 
 class Scene:
     """Own one unique CAD object in an otherwise empty isolated planning scene."""
-    def __init__(self,node,vertices,faces,expected,*,stop=lambda: None):
+    def __init__(self,node,vertices,faces,expected,*,stop=lambda: None,allow_empty_product=False):
         from moveit_msgs.srv import GetPlanningScene,ApplyPlanningScene,GetStateValidity
         from rcl_interfaces.srv import GetParameters
         self.node=node
-        self.vertices,self.faces=validate_geometry(vertices,faces)
+        self.vertices,self.faces=(None,None) if allow_empty_product and vertices is None and faces is None else validate_geometry(vertices,faces)
         self.expected=expected
         self.tcp_settings=load_tcp()
         self.id="auboi5_atx_"+uuid.uuid4().hex
@@ -254,6 +254,7 @@ class Scene:
         from moveit_msgs.msg import CollisionObject
         from shape_msgs.msg import Mesh,MeshTriangle
         from geometry_msgs.msg import Point,Pose
+        if self.vertices is None:raise RuntimeError("No CAD geometry supplied to this planning scene")
         target=rigid(target)
         self.verify()
         # Bake the selected rigid transform into the CAD vertices. This is
