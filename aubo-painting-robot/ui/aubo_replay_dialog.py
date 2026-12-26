@@ -8,15 +8,53 @@ import time
 
 import numpy as np
 from PySide6.QtCore import Qt, QProcess, QProcessEnvironment, QTimer, QEvent
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtGui import QGuiApplication, QPalette, QColor
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel,
                                 QPushButton, QFileDialog, QSlider, QMessageBox,
-                                QSizePolicy)
+                                QSizePolicy, QFrame, QMenu)
 from auboi5_painting_moveit.tcp import model_identity
 from core.aubo_preview import load_model
 from core.aubo_replay import STATIONS
 from core.aubo_rviz import DOMAIN, base_matrix
+from ui.aubo_replay_hud import replay_style
 from core.aubo_rviz_window import (requirements, direct_parent, reparent_child, fit_child, child_visible, owned_window_id)
+
+
+class ReplayText(QLabel):
+    """Single-line HUD text with full diagnostics available on hover/copy."""
+    def __init__(self,text="",parent=None):
+        super().__init__(parent)
+        self._full_text=""
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Preferred)
+        self.setMinimumWidth(0)
+        self.setText(text)
+
+    def setText(self,text):
+        self._full_text=str(text)
+        self.setToolTip(self._full_text)
+        self._refresh()
+
+    def _refresh(self):
+        line=" ".join(self._full_text.split())
+        super().setText(self.fontMetrics().elidedText(line,Qt.TextElideMode.ElideRight,max(0,self.contentsRect().width())))
+
+    def resizeEvent(self,event):
+        super().resizeEvent(event)
+        self._refresh()
+
+    def contextMenuEvent(self,event):
+        menu=QMenu(self)
+        copy=menu.addAction("Copy full text")
+        if menu.exec(event.globalPos())==copy:
+            QGuiApplication.clipboard().setText(self._full_text)
+
+
+def hud_frame(name):
+    frame=QFrame()
+    frame.setObjectName(name)
+    frame.setFrameShape(QFrame.Shape.NoFrame)
+    return frame
 
 
 class AuboReplayPanel(QWidget):
@@ -35,39 +73,88 @@ class AuboReplayPanel(QWidget):
         self.duration=0.;self.output="";self.tail=""
         self.rviz_pid=None;self.rviz_xid=None;self.embed_deadline=0.
         self.attempted=False
+        self.setObjectName("AuboReplayPanel")
+        self.setStyleSheet(replay_style())
         layout=QVBoxLayout(self)
-        layout.setContentsMargins(6,6,6,6)
+        layout.setContentsMargins(0,4,0,0)
         layout.setSpacing(5)
-        top=QHBoxLayout()
-        self.status=QLabel("Start the three-robot RViz simulation to load AT4 CSV files.")
-        self.status.setWordWrap(True)
-        self.status.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Preferred)
+
+        header=hud_frame("ReplayHeader")
+        top=QHBoxLayout(header)
+        top.setContentsMargins(9,4,7,4)
+        top.setSpacing(6)
+        self.status=ReplayText("Start simulation to load AT4 CSV files.")
+        self.status.setObjectName("ReplayStatus")
+        self.status.setProperty("state","idle")
         top.addWidget(self.status,1)
         self.start_button=QPushButton("Start simulation")
+        self.start_button.setObjectName("ReplayPrimary")
         self.start_button.clicked.connect(self.start)
         self.close_button=QPushButton("Close simulation")
+        self.close_button.setObjectName("ReplayClose")
         self.close_button.clicked.connect(self.close_session)
         top.addWidget(self.start_button);top.addWidget(self.close_button)
-        layout.addLayout(top)
+        layout.addWidget(header)
+
+        tracks=hud_frame("ReplayTracks")
+        tracks_layout=QVBoxLayout(tracks)
+        tracks_layout.setContentsMargins(9,5,7,5)
+        tracks_layout.setSpacing(3)
         self.labels={};self.file_buttons=[]
         for station in STATIONS:
             row=QHBoxLayout()
-            label=QLabel(station.upper())
-            row.addWidget(label)
+            row.setSpacing(6)
+            name=QLabel(station.upper().replace("ROBOT","ROBOT "))
+            name.setObjectName("ReplayStation")
+            row.addWidget(name)
+            label=ReplayText("No CSV loaded")
+            label.setObjectName("ReplayTrackFile")
+            self.labels[station]=label
+            row.addWidget(label,1)
             load=QPushButton("Load CSV")
             load.clicked.connect(lambda checked=False,s=station:self.load(s))
             clear=QPushButton("Clear")
             clear.clicked.connect(lambda checked=False,s=station:self.send("clear",station=s))
             self.file_buttons.extend((load,clear))
             row.addWidget(load);row.addWidget(clear)
-            label=QLabel("No CSV loaded")
-            label.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Preferred)
-            label.setMinimumWidth(0)
-            self.labels[station]=label
-            row.addWidget(label,1)
-            layout.addLayout(row)
+            tracks_layout.addLayout(row)
+        layout.addWidget(tracks)
+
+        # A one-pixel dark HUD frame outside the native child. The child itself
+        # has no border, margin, or layout padding, so its XID fills the scene.
+        viewport=hud_frame("ReplayViewportFrame")
+        viewport_layout=QVBoxLayout(viewport)
+        viewport_layout.setContentsMargins(1,1,1,1)
+        viewport_layout.setSpacing(0)
+        self.host=QWidget()
+        self.host.setObjectName("ReplayViewport")
+        self.host.setAttribute(Qt.WidgetAttribute.WA_NativeWindow,True)
+        self.host.setAttribute(Qt.WidgetAttribute.WA_StyledBackground,True)
+        palette=self.host.palette()
+        palette.setColor(QPalette.ColorRole.Window,QColor("#07111D"))
+        self.host.setPalette(palette)
+        self.host.setAutoFillBackground(True)
+        self.host.installEventFilter(self)
+        self.host.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Expanding)
+        self.host.setMinimumHeight(150)
+        self.host_layout=QVBoxLayout(self.host)
+        self.host_layout.setContentsMargins(0,0,0,0)
+        self.host_layout.setSpacing(0)
+        self.placeholder=QLabel("RViz will appear here")
+        self.placeholder.setObjectName("ReplayPlaceholder")
+        self.placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.host_layout.addWidget(self.placeholder,1)
+        viewport_layout.addWidget(self.host,1)
+        layout.addWidget(viewport,1)
+
+        transport=hud_frame("ReplayTransport")
+        transport_layout=QVBoxLayout(transport)
+        transport_layout.setContentsMargins(7,4,7,4)
+        transport_layout.setSpacing(3)
         controls=QHBoxLayout()
+        controls.setSpacing(5)
         self.play=QPushButton("Play")
+        self.play.setObjectName("ReplayPrimary")
         self.play.clicked.connect(lambda:self.send("pause" if self.playing else "play"))
         self.stop=QPushButton("Stop")
         self.stop.setToolTip("Stop playback at the current frame")
@@ -77,37 +164,38 @@ class AuboReplayPanel(QWidget):
         self.reset.clicked.connect(lambda:self.send("reset"))
         self.clear_all=QPushButton("Clear all")
         self.clear_all.clicked.connect(lambda:self.send("clear_all"))
-        for button in (self.play,self.stop,self.reset,self.clear_all):controls.addWidget(button)
+        for button in (self.play,self.stop,self.reset):controls.addWidget(button)
         controls.addStretch(1)
-        layout.addLayout(controls)
+        controls.addWidget(self.clear_all)
+        transport_layout.addLayout(controls)
         timeline=QHBoxLayout()
+        timeline.setSpacing(8)
         self.slider=QSlider(Qt.Orientation.Horizontal)
+        self.slider.setObjectName("ReplayTimeline")
         self.slider.setRange(0,100000)
         self.slider.sliderReleased.connect(lambda:self.send("seek",fraction=self.slider.value()/self.slider.maximum()))
         timeline.addWidget(self.slider,1)
         self.time_label=QLabel("0.00 s")
+        self.time_label.setObjectName("ReplayTime")
         timeline.addWidget(self.time_label)
-        layout.addLayout(timeline)
-        self.host=QWidget()
-        self.host.setAttribute(Qt.WidgetAttribute.WA_NativeWindow,True)
-        self.host.setStyleSheet("background: #182331;")
-        self.host.installEventFilter(self)
-        self.host.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Expanding)
-        self.host.setMinimumHeight(230)
-        self.host_layout=QVBoxLayout(self.host)
-        self.host_layout.setContentsMargins(0,0,0,0)
-        self.placeholder=QLabel("RViz will appear here")
-        self.placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.placeholder.setStyleSheet("background-color: #182331; color: #A0B4C2;")
-        self.host_layout.addWidget(self.placeholder,1)
-        layout.addWidget(self.host,1)
-        note=QLabel("AT4 paint-only replay: gaps hold a known endpoint. Approach, transfer, final stop and inter-robot collisions are not certified. Restart after CAD or station settings change.")
+        transport_layout.addLayout(timeline)
+        layout.addWidget(transport)
+        note=QLabel("AT4 paint-only replay. Gaps hold endpoints; approaches, transfers, final stop and inter-robot collisions are not certified. Restart after CAD or station changes.")
+        note.setObjectName("ReplayNote")
         note.setWordWrap(True)
         layout.addWidget(note)
         self.embed_timer=QTimer(self)
         self.embed_timer.setInterval(200)
         self.embed_timer.timeout.connect(self.verify_embedding)
         self.update_controls()
+
+    def set_status(self,text,state="idle"):
+        self.status.setText(text)
+        if self.status.property("state")!=state:
+            self.status.setProperty("state",state)
+            self.status.style().unpolish(self.status)
+            self.status.style().polish(self.status)
+            self.status.update()
 
     def update_controls(self):
         active=self.process is not None and self.process.state()!=QProcess.ProcessState.NotRunning
@@ -145,7 +233,7 @@ class AuboReplayPanel(QWidget):
             self.worker_ready=self.embedded=self.ready=self.playing=False
             self.rviz_pid=self.rviz_xid=None
             self.duration=0.
-            self.status.setText("Starting ROS 2 and verifying all three robot TF trees…")
+            self.set_status("Starting ROS 2 and verifying all three robot TF trees…","starting")
             self.placeholder.setText("Starting RViz…")
             self.placeholder.show()
             self.process=QProcess(self)
@@ -165,7 +253,7 @@ class AuboReplayPanel(QWidget):
                      shlex.join(["/usr/bin/python3","-u",str(workspace/"reachability/Aubo_RViz_Replay.py"),str(directory)]))
             self.process.start("/bin/bash",["-c",command])
         except Exception as exc:
-            self.status.setText(str(exc))
+            self.set_status(str(exc),"error")
             self.placeholder.setText("RViz not started")
             self.close_session(preserve_status=True)
         self.update_controls()
@@ -210,7 +298,7 @@ class AuboReplayPanel(QWidget):
                 self.maybe_ready()
                 return
         if time.monotonic()>self.embed_deadline:
-            self.status.setText("Direct RViz X11 embedding failed. Check xdotool, x11-utils and the X11 desktop.")
+            self.set_status("Direct RViz X11 embedding failed. Check xdotool, x11-utils and the X11 desktop.","error")
             self.close_session(preserve_status=True)
 
     def eventFilter(self,obj,event):
@@ -224,14 +312,14 @@ class AuboReplayPanel(QWidget):
         parent=int(self.host.winId())
         if not owned_window_id(self.rviz_xid,self.rviz_pid) or direct_parent(self.rviz_xid)!=parent:
             self.ready=False
-            self.status.setText("RViz lost its native viewport parent; stopping the owned session.")
+            self.set_status("RViz lost its native viewport parent; stopping the owned session.","error")
             self.close_session(preserve_status=True)
             return
         fit_child(self.rviz_xid,*self.viewport_size())
 
     def maybe_ready(self):
         self.ready=self.worker_ready and self.embedded and not self.closing
-        if self.ready:self.status.setText(f"ROS domain {DOMAIN} · three live TF trees verified · RViz embedded")
+        if self.ready:self.set_status(f"RViz ready · 3 TF verified · domain {DOMAIN}","ready")
         self.update_controls()
 
     def read_output(self):
@@ -245,13 +333,13 @@ class AuboReplayPanel(QWidget):
             except ValueError:continue
             kind=msg.get("kind")
             if kind=="building_renderer":
-                self.status.setText("First launch: building the native RViz RenderPanel host…")
+                self.set_status("First launch: building the native RViz RenderPanel host…","starting")
             elif kind=="rviz_process":
                 self.rviz_pid=msg.get("pid")
             elif kind=="rviz_window":
                 try:self.attach_window(msg.get("pid"),msg.get("xid"))
                 except Exception as exc:
-                    self.status.setText(str(exc))
+                    self.set_status(str(exc),"error")
                     QTimer.singleShot(0,lambda:self.close_session(preserve_status=True))
             elif kind=="ready":
                 self.worker_ready=True
@@ -259,28 +347,28 @@ class AuboReplayPanel(QWidget):
             elif kind=="state":
                 self.duration=msg["duration"];self.playing=msg["playing"]
                 if self.ready:
-                    self.status.setText(f"ROS domain {DOMAIN} · three TF trees verified · live TCP checks: {msg['verified_frames']}")
+                    self.set_status(f"RViz ready · 3 TF · TCP {msg['verified_frames']} · domain {DOMAIN}","ready")
                 self.play.setText("Pause" if self.playing else "Play")
                 if not self.slider.isSliderDown():
                     self.slider.setValue(round(self.slider.maximum()*msg["elapsed"]/self.duration) if self.duration else 0)
                 self.time_label.setText(f"{msg['elapsed']:.2f} / {self.duration:.2f} s  |  X {msg['x']:.3f} m")
                 for station,state in msg["stations"].items():
                     value=(state["path"]+" — " if state["path"] else "")+state["state"]
-                    self.labels[station].setText(value);self.labels[station].setToolTip(value)
+                    self.labels[station].setText(value)
             elif kind in ("error","fatal"):
                 if kind=="fatal":
                     self.ready=False;self.worker_ready=False
-                    self.status.setText(msg["message"])
+                    self.set_status(msg["message"],"error")
                 else:QMessageBox.warning(self,"RViz replay",msg["message"])
             elif kind=="closed":
                 self.ready=False;self.worker_ready=False
-                self.status.setText("RViz closed.")
+                self.set_status("RViz closed.")
             self.update_controls()
 
     def process_error(self,_error):
         if not self.closing and self.process is not None:
             self.ready=False;self.worker_ready=False
-            self.status.setText("ROS replay error: "+self.process.errorString())
+            self.set_status("ROS replay error: "+self.process.errorString(),"error")
             if self.process.state()==QProcess.ProcessState.NotRunning:
                 self.release_session()
             self.update_controls()
@@ -288,8 +376,8 @@ class AuboReplayPanel(QWidget):
     def finished(self,exit_code,_status):
         self.read_output()
         if self.closing:return
-        if exit_code:self.status.setText("ROS replay stopped with an error. "+self.tail[-1000:])
-        else:self.status.setText("RViz closed. Start simulation to open a new session.")
+        if exit_code:self.set_status("ROS replay stopped with an error. "+self.tail[-1000:],"error")
+        else:self.set_status("RViz closed. Start simulation to open a new session.")
         self.release_session()
         self.update_controls()
 
@@ -306,7 +394,7 @@ class AuboReplayPanel(QWidget):
         self.duration=0.
         self.play.setText("Play")
         self.slider.setValue(0);self.time_label.setText("0.00 s")
-        for label in self.labels.values():label.setText("No CSV loaded");label.setToolTip("")
+        for label in self.labels.values():label.setText("No CSV loaded")
         self.placeholder.setText("RViz will appear here");self.placeholder.show()
 
     def close_session(self,checked=False,*,preserve_status=False):
@@ -324,9 +412,9 @@ class AuboReplayPanel(QWidget):
                     self.process.waitForFinished(3000)
         # Never remove temporary files while the worker is still alive.
         if self.process is not None and self.process.state()!=QProcess.ProcessState.NotRunning:
-            self.status.setText("RViz worker is still stopping; retry Close simulation.")
+            self.set_status("RViz worker is still stopping; retry Close simulation.","error")
         else:
             self.release_session()
-            if not preserve_status:self.status.setText("Simulation closed. Start simulation to replay CSV files.")
+            if not preserve_status:self.set_status("Simulation closed. Start simulation to replay CSV files.")
         self.closing=False
         self.update_controls()

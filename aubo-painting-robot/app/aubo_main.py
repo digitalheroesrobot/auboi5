@@ -77,10 +77,16 @@ class AuboWindow(MainWindow):
     def _build_ui(self):
         super()._build_ui()
         from ui.aubo_replay_dialog import AuboReplayPanel
+        from ui.aubo_replay_hud import workspace_tab_style
         # Replace only the central viewer slot. All sidebar controls and
         # signals continue to refer to the original ProductViewer instance.
         self.workspace_tabs=QTabWidget(self.centralWidget())
-        self.workspace_tabs.setDocumentMode(True)
+        self.workspace_tabs.setObjectName("AuboWorkspaceTabs")
+        self.workspace_tabs.tabBar().setObjectName("AuboWorkspaceTabBar")
+        self.workspace_tabs.tabBar().setExpanding(False)
+        self.workspace_tabs.setDocumentMode(False)
+        self.workspace_tabs.tabBar().setDrawBase(False)
+        self.workspace_tabs.setStyleSheet(workspace_tab_style())
         old_item=self.centralWidget().layout().replaceWidget(self.viewer,self.workspace_tabs)
         if old_item is None:
             raise RuntimeError("Unable to locate the central CAD viewer layout")

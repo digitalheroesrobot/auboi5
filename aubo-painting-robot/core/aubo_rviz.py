@@ -74,7 +74,7 @@ def rviz_config():
                      "Reliability Policy":"Reliable","History Policy":"Keep Last","Depth":1},"Value":True})
     return {"Panels":[{"Class":"rviz_common/Displays","Name":"Displays"}],
             "Visualization Manager":{"Class":"","Displays":displays,
-              "Global Options":{"Fixed Frame":"world","Background Color":"24; 35; 49"},
+              "Global Options":{"Fixed Frame":"world","Background Color":"7; 17; 29"},
               "Tools":[{"Class":"rviz_default_plugins/Interact"},{"Class":"rviz_default_plugins/MoveCamera"}],
               "Views":{"Current":{"Class":"rviz_default_plugins/Orbit","Distance":5.,
                                   "Focal Point":{"X":1.3,"Y":0.,"Z":.65},"Pitch":.6,"Yaw":.8}}},
@@ -150,3 +150,4 @@ def tcp_residual(expected, actual):
     angle = float((Rotation.from_matrix(expected[:3,:3]).inv()*
                    Rotation.from_matrix(actual[:3,:3])).magnitude())
     return distance,angle
+

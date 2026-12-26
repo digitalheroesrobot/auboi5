@@ -120,6 +120,45 @@ class QtReplayTests(unittest.TestCase):
             self.assertTrue(panel.start_button.isEnabled())
         finally:panel.deleteLater()
 
+    def test_hud_layout_keeps_viewport_and_full_diagnostics(self):
+        from PySide6.QtWidgets import QTabWidget,QWidget
+        from PySide6.QtGui import QPalette
+        from ui.aubo_replay_dialog import AuboReplayPanel
+        from ui.aubo_replay_hud import workspace_tab_style
+        tabs=QTabWidget()
+        tabs.setObjectName("AuboWorkspaceTabs")
+        tabs.tabBar().setObjectName("AuboWorkspaceTabBar")
+        tabs.tabBar().setExpanding(False)
+        tabs.setDocumentMode(False)
+        tabs.tabBar().setDrawBase(False)
+        tabs.setStyleSheet(workspace_tab_style())
+        tabs.addTab(QWidget(),"CAD / 3D Viewer")
+        panel=AuboReplayPanel(lambda:None)
+        tabs.addTab(panel,"AUBO i5 – RViz Replay")
+        tabs.setCurrentWidget(panel)
+        try:
+            tabs.resize(480,650)
+            tabs.show()
+            self.app.processEvents()
+            self.assertGreaterEqual(panel.host.width(),350)
+            self.assertGreaterEqual(panel.host.height(),250)
+            self.assertFalse(tabs.tabBar().drawBase())
+            self.assertEqual(panel.host.palette().color(QPalette.ColorRole.Window).name(),"#07111d")
+            diagnostic="Native window verification failed. "+"Detailed log " * 80
+            panel.set_status(diagnostic,"error")
+            self.assertEqual(panel.status.toolTip(),diagnostic)
+            self.assertLess(len(panel.status.text()),len(diagnostic))
+            self.assertEqual(panel.status.property("state"),"error")
+            panel.worker_ready=panel.embedded=True
+            panel.maybe_ready()
+            self.assertEqual(panel.status.property("state"),"ready")
+            self.assertTrue(panel.file_buttons[0].isEnabled())
+        finally:
+            panel.close_session()
+            tabs.close()
+            tabs.deleteLater()
+            self.app.processEvents()
+
     def test_native_window_embeds_and_survives_tab_switch(self):
         # This exercises real X11 reparenting using a tiny foreign Qt test
         # window, not RViz/ROS rendering; actual ROS validation is separate.

@@ -7,6 +7,9 @@
 #include <stdexcept>
 #include <string>
 #include <QApplication>
+#include <QColor>
+#include <QPalette>
+#include <QSizePolicy>
 #include <QMainWindow>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -34,17 +37,27 @@ public:
   {
     setWindowFlags(Qt::Window | Qt::FramelessWindowHint | Qt::BypassWindowManagerHint);
     setWindowTitle("AUBO i5 RViz RenderPanel");
+    setObjectName("AuboRvizHost");
     setMinimumSize(1, 1);
+    setContentsMargins(0, 0, 0, 0);
+    setAttribute(Qt::WA_StyledBackground, true);
     resize(800, 550);
     // Never present a standalone desktop window while awaiting reparenting.
     move(-20000, -20000);
     auto * central = new QWidget(this);
+    central->setObjectName("AuboRvizCentral");
+    central->setAttribute(Qt::WA_StyledBackground, true);
+    central->setContentsMargins(0, 0, 0, 0);
     auto * layout = new QVBoxLayout(central);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(0);
     setCentralWidget(central);
     panel_ = new rviz_common::RenderPanel(central);
+    panel_->setObjectName("AuboRvizRenderPanel");
+    panel_->setAttribute(Qt::WA_StyledBackground, true);
+    panel_->setContentsMargins(0, 0, 0, 0);
     panel_->setMinimumSize(1, 1);
+    panel_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     layout->addWidget(panel_);
   }
 
@@ -96,6 +109,28 @@ int main(int argc, char ** argv)
   const std::string config = argv[1], xid_file = argv[2], attached_file = argv[3];
   rclcpp::init(0, nullptr);
   QApplication app(argc, argv);
+  // The renderer is a separate Qt5 process; it does not inherit the
+  // PySide6 HUD stylesheet. Match the native window and Ogre clear color.
+  QPalette palette = app.palette();
+  palette.setColor(QPalette::Window, QColor("#07111D"));
+  palette.setColor(QPalette::Base, QColor("#07111D"));
+  palette.setColor(QPalette::AlternateBase, QColor("#0D1822"));
+  palette.setColor(QPalette::Button, QColor("#132431"));
+  palette.setColor(QPalette::Light, QColor("#203746"));
+  palette.setColor(QPalette::Midlight, QColor("#203746"));
+  palette.setColor(QPalette::Mid, QColor("#132431"));
+  palette.setColor(QPalette::Dark, QColor("#07111D"));
+  palette.setColor(QPalette::Shadow, QColor("#07111D"));
+  palette.setColor(QPalette::WindowText, QColor("#D8E5ED"));
+  palette.setColor(QPalette::Text, QColor("#D8E5ED"));
+  palette.setColor(QPalette::ButtonText, QColor("#D8E5ED"));
+  palette.setColor(QPalette::Highlight, QColor("#168496"));
+  palette.setColor(QPalette::HighlightedText, QColor("#D8E5ED"));
+  app.setPalette(palette);
+  app.setStyleSheet(
+    "QMainWindow#AuboRvizHost, QWidget#AuboRvizCentral, "
+    "QWidget#AuboRvizRenderPanel { background-color: #07111D; "
+    "border: 0px; margin: 0px; padding: 0px; }");
   std::signal(SIGINT, request_shutdown);
   std::signal(SIGTERM, request_shutdown);
   try {
