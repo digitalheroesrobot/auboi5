@@ -110,18 +110,39 @@ def selected_windows(result, raw=None):
     return windows
 
 
-def selected_pose_rows(result, windows=None):
-    """CSV rows within explicit selected windows; unselected groups keep full scan."""
+def selected_pose_rows(result, windows=None, *, groups=None, routes=()):
+    """Export only requested groups, respecting explicit or recommended X ranges.
+
+    The default preserves historical callers; the UI always supplies a group set.
+    """
+    groups=None if groups is None else set(map(int,groups))
     windows=selected_windows(result,windows)
+    if groups is not None:
+        windows=export_windows(result,windows,groups,routes)
     for station in result["stations"]:
         for row in station["solutions"]:
             pose=result["poses"][row["pose_index"]]
+            if groups is not None and pose["group_id"] not in groups:
+                continue
             band=windows.get(pose["group_id"])
             if band is None or band[0]<=station["index"]<=band[1]:
                 yield station,pose,row
 
 
-def catalogue_filename(result, windows=None, *, csv=False):
+def export_windows(result, windows, groups, routes=()):
+    """Explicit X selections win; otherwise use the selected route's sampled area."""
+    out={gid:band for gid,band in windows.items() if gid in groups}
+    grid=result["world_x_m"]
+    for route in routes:
+        gid=route["group"]
+        if gid in groups and gid not in out and not route.get("preview_only"):
+            lo=next((i for i,x in enumerate(grid) if abs(x-route["start_x_m"])<=1e-9),None)
+            hi=next((i for i,x in enumerate(grid) if abs(x-route["end_x_m"])<=1e-9),None)
+            if lo is not None and hi is not None and lo<=hi:out[gid]=(lo,hi)
+    return out
+
+
+def catalogue_filename(result, windows=None, *, csv=False, selected_groups=None, routes=()):
     """Robot/group and longest highest-availability sampled X band.
 
     Full catalogue is saved regardless of the representative filename. Multiple
@@ -129,6 +150,10 @@ def catalogue_filename(result, windows=None, *, csv=False):
     """
     groups=group_availability(result)
     windows=selected_windows(result,windows)
+    if selected_groups is not None:
+        selected_groups=set(map(int,selected_groups))
+        groups={gid:info for gid,info in groups.items() if gid in selected_groups}
+        windows=export_windows(result,windows,selected_groups,routes)
     grid=np.asarray(result["world_x_m"],float)
     def x_text(value):
         return f"{float(value):.9f}".rstrip("0").rstrip(".") or "0"

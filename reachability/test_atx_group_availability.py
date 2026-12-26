@@ -3,7 +3,7 @@ import sys
 from pathlib import Path
 import unittest
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"aubo-painting-robot"))
-from core.atx_group_availability import group_availability,catalogue_filename
+from core.atx_group_availability import group_availability,catalogue_filename,selected_pose_rows
 
 
 def station(i,checked,passed,bound):
@@ -56,6 +56,22 @@ class GroupAvailabilityTests(unittest.TestCase):
         self.assertEqual(data[2]["rows"][1]["state"],"untested")
         self.assertEqual(data[1]["fully_available_x_m"],[[0.,1.]])
         self.assertEqual(data[1]["best_x_m"],[0.,1.])
+
+    def test_csv_only_checked_groups_and_chosen_ranges(self):
+        result=dict(world_x_m=[0.,.1,.2,.3],poses=[dict(group_id=g) for g in (1,2,3)],
+            selected_group_ids=[1,2,3],surface_groups={"10":1,"20":2,"30":3},
+            reach_bound_counts=[3]*4,
+            stations=[station(i,[0,1,2],[0,1,2],3) for i in range(4)])
+        windows={2:(0,2),3:(1,3)}
+        routes=[dict(group=1,start_x_m=.1,end_x_m=.2),
+                dict(group=2,start_x_m=.1,end_x_m=.3)]
+        rows=list(selected_pose_rows(result,windows,groups={1,2},routes=routes))
+        self.assertEqual([(s["index"],p["group_id"]) for s,p,_ in rows],
+                         [(0,2),(1,1),(1,2),(2,1),(2,2)])
+        self.assertEqual(catalogue_filename(result,windows,csv=True,selected_groups={1,2},routes=routes),
+                         "robot1_group1_0.1_0.2__group2_0_0.2.csv")
+        self.assertEqual(list(selected_pose_rows(result,windows,groups=set())),[])
+        self.assertEqual(len(list(selected_pose_rows(result,windows,groups={3}))),3)
 
 
 if __name__=="__main__": unittest.main()

@@ -6,11 +6,11 @@ import pyvista as pv
 from pyvistaqt import QtInteractor
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import (QDialog,QVBoxLayout,QHBoxLayout,QLabel,QComboBox,
-    QPushButton,QFileDialog,QMessageBox,QTabWidget,QWidget,QCheckBox,QGridLayout,QGroupBox)
+    QPushButton,QFileDialog,QMessageBox,QTabWidget,QWidget,QCheckBox,QGridLayout,QGroupBox,QDialogButtonBox,QScrollArea)
 from core.standard_waypoints import preview_world_points
 from ui.standard_waypoints_dialog import _apply_camera
 from ui.atx_group_graph import ATXGroupGraph
-from core.atx_group_availability import catalogue_filename,surfaces_without_sparse_controls,selected_windows as read_selected_windows,selected_pose_rows
+from core.atx_group_availability import catalogue_filename,surfaces_without_sparse_controls,selected_windows as read_selected_windows,selected_pose_rows,export_windows
 
 
 class ATXPoseReport(QDialog):
@@ -156,7 +156,7 @@ class ATXPoseReport(QDialog):
             self.save_button.clicked.connect(self.save_group); controls.addWidget(self.save_button)
             self.finish_button=QPushButton("Apply all ATX groups")
             self.finish_button.clicked.connect(self.finish_groups); controls.addWidget(self.finish_button)
-        for label,handler in (("Export pose CSV",self.export_csv),("Export reusable ATX JSON",self.export_json),("Close",self.reject)):
+        for label,handler in (("Export selected groups CSV",self.export_csv),("Export reusable ATX JSON",self.export_json),("Close",self.reject)):
             b=QPushButton(label); b.clicked.connect(handler); controls.addWidget(b)
         layout.addLayout(controls)
         self.station.currentIndexChanged.connect(self.draw)
@@ -570,8 +570,42 @@ class ATXPoseReport(QDialog):
         if self._window_dirty:
             QMessageBox.warning(self,"ATX export","Confirm the edited X area before exporting.")
             return
-        path,_=QFileDialog.getSaveFileName(self,"Export independently passed poses (selected X areas)",
-            catalogue_filename(self.result,self._selected_windows,csv=True),"CSV (*.csv)")
+        # Only checked groups are exported; the highlighted group is checked
+        # by default. Historical full catalogues remain available as JSON.
+        picker=QDialog(self);picker.setWindowTitle("Export ATX groups")
+        layout=QVBoxLayout(picker)
+        picker.resize(460,350)
+        note=QLabel("Only checked groups are exported. Rows include independently passed poses within the listed X area, or the full scan if no area was selected.")
+        note.setWordWrap(True);layout.addWidget(note)
+        current=self.graph.groups.currentData()
+        groups=sorted({int(p["group_id"]) for p in self.result["poses"]}-self._excluded_groups)
+        boxes={}
+        windows=export_windows(self.result,self._selected_windows,set(groups),self.routes)
+        grid=self.result["world_x_m"]
+        scroll=QScrollArea();scroll.setWidgetResizable(True)
+        content=QWidget();choices=QVBoxLayout(content)
+        for gid in groups:
+            band=windows.get(gid)
+            scope=f"X {grid[band[0]]:.6f}–{grid[band[1]]:.6f} m" if band else "full sampled scan"
+            box=QCheckBox(f"Group {gid} · {scope}");box.setChecked(gid==current)
+            boxes[gid]=box;choices.addWidget(box)
+        scroll.setWidget(content);layout.addWidget(scroll)
+        buttons=QDialogButtonBox(QDialogButtonBox.Ok|QDialogButtonBox.Cancel)
+        buttons.accepted.connect(picker.accept);buttons.rejected.connect(picker.reject)
+        layout.addWidget(buttons)
+        if picker.exec()!=QDialog.Accepted:return
+        chosen={gid for gid,box in boxes.items() if box.isChecked()}
+        if not chosen:
+            QMessageBox.warning(self,"ATX export","Select at least one group.")
+            return
+        from itertools import chain
+        rows=selected_pose_rows(self.result,self._selected_windows,groups=chosen,routes=self.routes)
+        first=next(rows,None)
+        if first is None:
+            QMessageBox.warning(self,"ATX export","No independently passed poses in the selected groups/X areas.")
+            return
+        path,_=QFileDialog.getSaveFileName(self,"Export selected groups — independently passed poses",
+            catalogue_filename(self.result,self._selected_windows,csv=True,selected_groups=chosen,routes=self.routes),"CSV (*.csv)")
         if not path: return
         try:
             if not path.lower().endswith(".csv"):path+=".csv"
@@ -581,7 +615,7 @@ class ATXPoseReport(QDialog):
                     "tcp_product_x_mm","tcp_product_y_mm","tcp_product_z_mm",
                     "tcp_robot_x_m","tcp_robot_y_m","tcp_robot_z_m","qx","qy","qz","qw",
                     *self.result["joint_names"]])
-                for station,p,row in selected_pose_rows(self.result,self._selected_windows):
+                for station,p,row in chain((first,),rows):
                     writer.writerow(["ATX_HOLE_IK_PROVISIONAL_NOT_EXECUTABLE" if self.provisional else "ATX_INDEPENDENT_POSE_NOT_EXECUTABLE",p["pose_id"],p["surface_id"],p["group_id"],
                             station["x_m"],*p["nozzle_mm"],*row["tcp_robot_m"],*row["quaternion_robot_xyzw"],*row["joints_rad"]])
         except Exception as exc: QMessageBox.warning(self,"ATX export",str(exc))

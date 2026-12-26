@@ -580,6 +580,69 @@ def prune_geometric_rejections(strokes, groups, spacing, footprint=None):
 
 
 
+def restrict_paint_targets(strokes, labels, allowed, selected, surface, cancel):
+    """Keep only robot-owned, selected CAD impacts using the full mesh.
+
+    TCPs sit outside the workpiece: ownership is determined by the intended
+    CAD face AND the actual central spray ray, never by nearest TCP position.
+    Never bridge a removed point or shorten a certified bore/ring silently.
+    """
+    labels=np.asarray(labels,int)
+    mask=np.asarray(allowed,bool)&np.isin(labels,list(selected))
+    selected=set(map(int,selected))
+    kept=[]; removed=0
+    for stroke in strokes:
+        cancel()
+        patch=int(stroke["patch_id"])
+        points=stroke["points"]
+        pattern=stroke.get("pattern","")
+        if patch not in selected or not np.any(mask&(labels==patch)):
+            removed+=len(points)
+            continue
+        valid=[]
+        for point in points:
+            cancel()
+            face=int(point["face"])
+            nozzle=np.asarray(point["nozzle"],float)
+            target=np.asarray(point["surface"],float)
+            if face==-1 and pattern=="planar_circle":
+                # The existing circle guide can cross a verified opening;
+                # this is not an independent paint target.
+                valid.append(bool(surface.clear_to_plane(nozzle,target,mask&(labels==patch))))
+                continue
+            if not 0<=face<len(labels) or not mask[face] or labels[face]!=patch:
+                valid.append(False)
+                continue
+            delta=target-nozzle
+            length=float(np.linalg.norm(delta))
+            tol=max(1e-6,4*float(getattr(surface,"tol",1e-6)))
+            if not np.isfinite(length) or length<=tol:
+                valid.append(False)
+                continue
+            hit=surface.first_hit(nozzle,target+delta/length*tol)
+            valid.append(bool(hit is not None and 0<=int(hit[1])<len(mask)
+                              and mask[int(hit[1])]
+                              and np.linalg.norm(np.asarray(hit[0])-target)<=tol+1e-8))
+        if all(valid):
+            kept.append(stroke)
+            continue
+        # Insertion and circular geometry have whole-stroke constraints.
+        if pattern.startswith("internal_") or pattern in ("planar_circle","cylindrical_circle"):
+            removed+=len(points)
+            continue
+        start=0
+        for i,ok in enumerate([*valid,False]):
+            if ok:continue
+            run=points[start:i]
+            if len(run)>=2:
+                kept.append(dict(stroke,points=run))
+            else:
+                removed+=len(run)
+            if i<len(points):removed+=1
+            start=i+1
+    return kept,removed
+
+
 def generate_standard_geometry(vertices,faces,labels,allowed,selected,profile,spacing,*,
                                cancel,progress_callback,methods=None,geometry_tilt_deg=45.,
                                surface_groups=None,group_coverage=True,side_vertical=None):
@@ -602,6 +665,8 @@ def generate_standard_geometry(vertices,faces,labels,allowed,selected,profile,sp
         surface,spacing,float(profile["standoff_mm"]),cancel,clearance=clearance)
     if splits:
         result["rejected"]["tcp_spacing_split"]=splits
+    result["strokes"],ownership_removed=restrict_paint_targets(
+        result["strokes"],labels,allowed,selected,surface,cancel)
     for patch,summary in result["patch_summary"].items():
         summary["groups"]=sum(s["patch_id"]==patch for s in result["strokes"])
     coverage_optimizer=optimize_coverage
@@ -623,7 +688,29 @@ def generate_standard_geometry(vertices,faces,labels,allowed,selected,profile,sp
             stroke=result["strokes"][i]
             result["patch_summary"][stroke["patch_id"]]["groups"]-=1
         result["strokes"]=[s for i,s in enumerate(result["strokes"]) if i not in blocked]
+    # Check every repair as well: an offset/tilted repair must not target
+    # a face belonging exclusively to another robot. Recompute coverage
+    # if anything is removed, without generating new unchecked repair paths.
+    repairs,repair_removed=restrict_paint_targets(repairs,labels,allowed,selected,surface,cancel)
     result["strokes"].extend(repairs)
+    if ownership_removed or repair_removed:
+        result["rejected"]["outside_robot_paint_targets"]=ownership_removed+repair_removed
+        progress_callback(f"[STANDARD] Removed {ownership_removed+repair_removed} waypoint(s) outside selected robot paint targets (including inseparable/isolated knots).")
+    if repair_removed:
+        _,coverage=coverage_optimizer(vertices,faces,labels,allowed,selected,result["strokes"],
+            profile,spacing,result["pitch_mm"],surface,cancel,progress_callback,max_repairs=0,
+            clearance=clearance,geometry_tilt_deg=geometry_tilt_deg)
+        blocked=set(coverage["blocked_stroke_indices"])
+        result["strokes"]=[s for i,s in enumerate(result["strokes"]) if i not in blocked]
+        for patch,summary in result["patch_summary"].items():
+            summary["groups"]=sum(s["patch_id"]==patch and not s.get("coverage_repair") for s in result["strokes"])
+        repairs=[s for s in result["strokes"] if s.get("coverage_repair")]
+        coverage["repair_strokes"]=len(repairs)
+        coverage["boundary_repair_strokes"]=sum(s.get("pattern")=="boundary_repair" for s in repairs)
+        coverage["dual_surface_strokes"]=sum(s.get("pattern")=="boundary_repair" and bool(s.get("boundary_dual")) for s in repairs)
+        coverage["offset_repair_strokes"]=sum(s.get("pattern")=="surface_offset_repair" for s in repairs)
+        coverage["adaptive_repair_strokes"]=sum("exterior_standoff_mm" in s for s in repairs)
+        coverage["stop_reason"]="Coverage recomputed after robot paint-target filtering; no unscreened repairs added."
     result["coverage"]=coverage
     for stroke in repairs:
         summary=result["patch_summary"][stroke["patch_id"]]
