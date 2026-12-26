@@ -13,29 +13,48 @@ An optional environment override is `AUBO_COMPUTE_BACKEND=auto|cpu|gpu`.
 No change to required dependencies on CPU-only installations. Restart the
 application to retry a CUDA device disabled by a runtime failure.
 
-On a GPU workstation, install the matching CuPy distribution for the NVIDIA
-driver/CUDA runtime into the **system ROS Python** environment used by the
-analysis workers. The GUI virtualenv and ordinary user-site packages are
-intentionally isolated from ROS. For example, with a compatible CUDA 12
-driver/runtime, install optional packages into a dedicated per-Python-version
-directory (no sudo or system Python replacement):
+## One-time setup for all three AUBO robots
+
+On the Ubuntu workstation, close the app, pull the update, then run:
 
 ```bash
-nvidia-smi
-CUDA_PY_DIR="$HOME/.local/share/auboi5/cuda-python-$(/usr/bin/python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')"
-/usr/bin/python3 -m pip install --target "$CUDA_PY_DIR" cupy-cuda12x
 cd ~/aubo_ros_ws
-PYTHONNOUSERSITE=1 /usr/bin/python3 -c 'import sys; sys.path.insert(0,"reachability"); from Compute_Backend import get_backend; b=get_backend("gpu"); print(b.name,b.reason)'
+nvidia-smi
+/usr/bin/python3 reachability/Setup_CUDA.py
+# or: bash aubo-painting-robot/run.sh --setup-gpu
 ```
 
-The worker appends that dedicated directory to its normal system Python path
-only when probing CUDA, so existing ROS, NumPy and SciPy imports keep
-precedence. Install only one matching CuPy distribution. CPU-only machines
-require no additional packages; missing imports, unavailable devices, failed
-model parity checks or kernel failures automatically use CPU. The exact
-six-axis chain (including the configured TCP) must pass device FK, axial and
-full-frame Jacobian, and both 24/64-iteration IK proposal parity checks before
-GPU kinematic kernels can run.
+The setup tool first checks an existing GPU installation using the exact
+ROS system interpreter. If it is missing or incompatible, it creates a
+new user-owned ROS-compatible virtualenv, installs the CuPy binary wheel
+and, for supported CUDA 12.3+ driver versions, matching NVIDIA runtime
+libraries. The isolated NumPy 1.x and SciPy dependencies do not replace the
+system ROS or existing GUI packages. Older CUDA drivers require matching
+installed toolkit libraries. If Ubuntu lacks the venv module, install
+`python3-venv` and retry. Internet access and an NVIDIA CUDA-capable GPU
+with a working driver are required for installation; no driver is changed.
+
+The setup only publishes the environment after real CUDA arithmetic,
+ROS message imports, six-axis FK/Jacobian/IK model parity and an actual
+GPU optimizer batch pass. It uses the configured TCP from the workspace
+model and starts no ROS nodes. A failure leaves normal CPU analysis
+available and never selects an incomplete installation.
+
+After setup, launch normally. ATX/AT2/AT3/AT4/AT5 for Robot1/2/3
+automatically prefer the verified GPU interpreter in auto/GPU mode; CPU
+mode continues to use clean system Python. A matching Python-version GUI
+can also access these optional CUDA wheels. To verify again without
+installing anything:
+
+```bash
+/usr/bin/python3 reachability/Setup_CUDA.py --check
+```
+
+Look for `[GPU SETUP] PASS`, `active=GPU`, the device and actual Python/
+CuPy paths, and GPU batch counts where numerical kernels run. Real
+MoveIt collision checks and all independent certifications stay enabled.
+System/user CuPy packages remain supported (matching Python version only);
+the older dedicated `cuda-python-X.Y` directory is still recognized.
 
 ### AUBO stage coverage and verification
 
@@ -230,3 +249,4 @@ once per solver iteration. Each caller retains its original iteration count,
 seed initialization, damping, clipping and backend dispatch. No cross-scene
 cache or new admission rule is introduced. Only the original CPU refinement
 and MoveIt/trajectory preflight may admit a result.
+

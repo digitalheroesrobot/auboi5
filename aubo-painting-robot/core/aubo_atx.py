@@ -2,7 +2,6 @@
 import json
 import os
 from pathlib import Path
-import shlex
 import subprocess
 import tempfile
 import time
@@ -53,9 +52,9 @@ def run_scan(request,vertices,faces,directory,cancel_event,progress_callback):
         env.update(ROS_DOMAIN_ID="85",ROS_LOCALHOST_ONLY="1",PYTHONNOUSERSITE="1",
                    AUBO_COMPUTE_BACKEND=configured_mode(),
                    OPENBLAS_NUM_THREADS="1",OMP_NUM_THREADS="1",MKL_NUM_THREADS="1")
-        source="source /opt/ros/humble/setup.bash && source "+shlex.quote(str(workspace/"install/setup.bash"))
-        args=shlex.join(["/usr/bin/python3","-u",str(directory/"Aubo_ATX.py"),str(req),str(mesh),str(output),str(stop)])
-        command=["/bin/bash","-c",source+" && export ROS_DOMAIN_ID=85 ROS_LOCALHOST_ONLY=1 && exec "+args]
+        from core.aubo_motion import select_analysis_python,command as worker_command
+        python,env=select_analysis_python(directory,env)
+        command=worker_command(directory,python,directory/"Aubo_ATX.py",req,mesh,output,stop)
         progress_callback("[AUBO ATX] Checking isolated MoveIt and six-axis TCP; optional CUDA proposals with CPU IK/collision verification.")
         with open(root/"log","w",encoding="utf-8") as log,open(root/"log","r",encoding="utf-8",errors="replace") as reader:
             proc=subprocess.Popen(command,stdout=log,stderr=subprocess.STDOUT,env=env)

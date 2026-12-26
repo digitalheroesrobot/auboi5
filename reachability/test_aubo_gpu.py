@@ -119,7 +119,10 @@ class VendorGPU(unittest.TestCase):
                 self.assertEqual(result["best_pass_count"],int(accepted))
                 self.assertFalse(result["executable"])
                 self.assertGreater(scene.checks,0)
-                if b.name=="GPU":self.assertGreater(result["gpu_batches"],0)
+                # The native analytical fast pass may solve an accepted
+                # pose without launching a GPU kernel. A colliding branch
+                # must still exercise the numerical GPU fallback.
+                if b.name=="GPU" and not accepted:self.assertGreater(result["gpu_batches"],0)
 
     def test_atx_cuda_kernel_error_preserves_cpu_search(self):
         m=self.model;b=gpu()
@@ -127,7 +130,8 @@ class VendorGPU(unittest.TestCase):
         p,r,*_=m.fk(self.q)
         poses=[dict(pose_id=1,nozzle_mm=(p*1000).tolist(),quat_xyzw=Rotation.from_matrix(r).as_quat().tolist())]
         scene=Scene(self.q,True)
-        with patch("Compute_Backend.damped_axial_proposals",side_effect=RuntimeError("CUDA batch failed")):
+        with patch("Compute_Backend.damped_axial_proposals",side_effect=RuntimeError("CUDA batch failed")), \
+                patch("ATX_Pose_Feasibility._analytic_fast_pass",side_effect=lambda model,tasks,*args,**kwargs:[None]*len(tasks)):
             result=scan(m,poses,np.eye(4),np.eye(4),0.,0.,.005,scene,workers=1,
                 backend=b,joint_names=m.names,budget_s=30,progress=lambda _:None)
         self.assertEqual(b.name,"CPU")
@@ -274,3 +278,4 @@ class VendorGPU(unittest.TestCase):
 
 if __name__=="__main__":
     unittest.main()
+

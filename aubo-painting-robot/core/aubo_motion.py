@@ -27,7 +27,7 @@ def environment(directory,robot):
     env.update(ROS_DOMAIN_ID="85",ROS_LOCALHOST_ONLY="1",PYTHONNOUSERSITE="1",
                AUBO_ANALYSIS_STATION=robot,AUBO_MOTION_CONTEXT=json.dumps(context),
                AUBO_COMPUTE_BACKEND=configured_mode(),OPENBLAS_NUM_THREADS="1",OMP_NUM_THREADS="1",MKL_NUM_THREADS="1")
-    return "/usr/bin/python3",env
+    return select_analysis_python(directory,env)
 
 
 def command(directory,python,*args):
@@ -50,3 +50,10 @@ def export_identity(robot):
         context=selected_context()
         return context["joints"],context["sha256"]
     return [f"legacy7_{robot}_left_joint{i}" if robot!="robot1" else f"legacy7_left_joint{i}" for i in range(1,8)],None
+
+
+def select_analysis_python(directory,env):
+    # Import through the same shared module path used by GUI computation.
+    from core.compute_backend import configured_mode
+    from GPU_Environment import select_worker
+    return select_worker(env,configured_mode(),lambda python,*args:command(directory,python,*args))

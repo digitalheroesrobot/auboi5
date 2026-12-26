@@ -2,6 +2,10 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+case "${1:-}" in
+    --setup-gpu) exec /usr/bin/python3 "$SCRIPT_DIR/../reachability/Setup_CUDA.py" ;;
+    --check-gpu) exec /usr/bin/python3 "$SCRIPT_DIR/../reachability/Setup_CUDA.py" --check ;;
+esac
 
 # ROS, MoveIt and the analysis UI emit UTF-8 diagnostic text even when the
 # desktop or terminal inherited an ASCII locale.
@@ -41,6 +45,19 @@ if [[ -z "$PYTHON" ]]; then
     exit 1
 fi
 
+# Share optional CUDA wheels with an ABI-matching GUI, without changing its
+# NumPy/SciPy precedence or PYTHONPATH. ROS workers strip this overlay.
+if [[ "${AUBO_COMPUTE_BACKEND:-auto}" != "cpu" ]]; then
+    mapfile -t cuda_paths < <("$PYTHON" "$SCRIPT_DIR/../reachability/GPU_Environment.py")
+    if [[ "${#cuda_paths[@]}" -ge 1 && -n "${cuda_paths[0]}" ]]; then
+        export AUBO_GUI_CUDA_SITE="${cuda_paths[0]}"
+        export AUBO_GUI_CUDA_LIBS="${cuda_paths[1]:-}"
+        if [[ -n "$AUBO_GUI_CUDA_LIBS" ]]; then
+            export LD_LIBRARY_PATH="$AUBO_GUI_CUDA_LIBS${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+        fi
+    fi
+fi
 echo "[PAINTING APP] Python: $PYTHON"
 cd "$SCRIPT_DIR"
 exec "$PYTHON" -m app.aubo_main
+

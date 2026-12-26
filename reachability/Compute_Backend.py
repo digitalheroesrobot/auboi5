@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import threading
 import sys
+import site
 
 import numpy as np
 
@@ -30,9 +31,20 @@ def cuda_package_directory():
 
 
 def _import_cuda(name):
-    directory = cuda_package_directory()
-    if directory.is_dir() and str(directory) not in sys.path:
-        sys.path.append(str(directory))
+    # Keep ROS/venv packages first. A same-version ordinary user CuPy
+    # installation can also be discovered without enabling the user site
+    # globally or executing its .pth files.
+    directories=[]
+    gui_site=os.environ.get("AUBO_GUI_CUDA_SITE")
+    if gui_site and (Path(gui_site)/"cupy"/"__init__.py").is_file():
+        directories.append(Path(gui_site))
+    directories.append(cuda_package_directory())
+    user=site.getusersitepackages()
+    if isinstance(user,str) and (Path(user)/"cupy"/"__init__.py").is_file():
+        directories.append(Path(user))
+    for directory in directories:
+        if directory.is_dir() and str(directory) not in sys.path:
+            sys.path.append(str(directory))
     return importlib.import_module(name)
 
 
@@ -76,7 +88,14 @@ class ComputeBackend:
                 self.reason="CUDA self-test passed"
             except Exception as exc:
                 self.reason=f"{type(exc).__name__}: {exc}"
+        if mode!="cpu" and os.environ.get("AUBO_GPU_ENV_WARNING"):
+            self.log("[COMPUTE] "+os.environ["AUBO_GPU_ENV_WARNING"])
         self.log(f"[COMPUTE] requested={mode}; active={self.name}; {self.device}; {self.reason}")
+        if mode!="cpu":
+            if self.cp is not None:
+                self.log(f"[COMPUTE] Python={sys.executable}; CuPy={getattr(self.cp,'__file__','unknown')}")
+            else:
+                self.log(f"[COMPUTE] Python={sys.executable}; CUDA setup: /usr/bin/python3 reachability/Setup_CUDA.py (from workspace root); CPU fallback preserved")
 
     @property
     def name(self):
