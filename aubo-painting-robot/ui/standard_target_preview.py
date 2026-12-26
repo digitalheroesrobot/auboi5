@@ -16,24 +16,32 @@ class StandardTargetPreview(QDialog):
         n=len(result["nozzle_mm"])
         area=result["represented_area_mm2"]/result["selected_area_mm2"]*100.
         samples=result.get("coverage_sample_count",n)
-        reduction=100*(1-n/samples)
+        reduction=100*(1-n/max(1,samples))
         stats=QLabel(f"{samples:,} coverage samples → {n:,} waypoints ({reduction:.1f}% fewer) · "
                      f"{result['represented_face_count']:,}/{result['selected_face_count']:,} selected CAD faces · "
                      f"{area:.2f}% nominal target area represented · 90° incidence\n"
                      f"{result['standoff_mm']:.3f} mm spray distance · Ø{result['footprint_mm']:.2f} mm footprint · "
                      f"{result.get('overlap_percent',0):g}% overlap · {result['pitch_mm']:.2f} mm nominal pitch")
         special=result.get("special_paths",[])
+        nominal_holes=any(r.get("geometry_only") for r in special)
         if special:
-            stats.setText(f"{samples:,} CAD coverage samples · {n:,} sparse controls · "
-                          f"{result['sampled_coverage_percent']:.2f}% combined sampled/design coverage\n"
-                          f"{result['standoff_mm']:.3f} mm spray distance · Ø{result['footprint_mm']:.2f} mm footprint · "
-                          f"{result['overlap_percent']:g}% overlap")
+            if not nominal_holes:
+                stats.setText(f"{samples:,} CAD coverage samples · {n:,} sparse controls · "
+                              f"{result['sampled_coverage_percent']:.2f}% combined sampled/design coverage\n"
+                              f"{result['standoff_mm']:.3f} mm spray distance · Ø{result['footprint_mm']:.2f} mm footprint · "
+                              f"{result['overlap_percent']:g}% overlap")
+            else:
+                stats.setText(f"{n:,} sparse controls · Hole coverage not evaluated\n"
+                              f"{result['standoff_mm']:.3f} mm nominal spray distance · Ø{result['footprint_mm']:.2f} mm footprint")
             for route in special:
-                coverage=f"{route['coverage_percent']:.2f}% sampled CAD coverage ({route['uncovered_samples']:,} uncovered)"
+                coverage=("Geometry only — clearance and coverage unverified" if route.get("geometry_only") else
+                          f"{route['coverage_percent']:.2f}% sampled CAD coverage ({route['uncovered_samples']:,} uncovered)")
                 if route["kind"]=="flange":
                     desc=f"Flange {route['surface_id']}: {route['face_passes']} face / {route['side_passes']} side rings, one connected guide"
                 else:
-                    desc=f"Hole {route['surface_id']}: 75 mm depth, radius {route['radius_mm']:.2f} mm, 10 mm in / 50 mm out"
+                    desc=f"Hole {route['surface_id']}: 75 mm depth, nominal radius {route['radius_mm']:.2f} mm, 10 mm in / 50 mm out"
+                if route.get("geometry_only") and route["entrance_depth_available_mm"]<75.:
+                    desc+=" · requested depth exceeds fitted bore length"
                 stats.setText(stats.text()+"\n"+desc+" · "+coverage)
         if result.get("circle_paths"):
             stats.setText(stats.text()+f"\n{len(result['circle_paths'])} circular guide(s) · "
@@ -47,7 +55,10 @@ class StandardTargetPreview(QDialog):
             note.setText("Special guides use sampled full-gun CAD collision checks, including non-painting hole motions. "
                          "Coverage is sampled geometry, not a film-thickness or robot safety certificate. "
                          "Cyan = painting; amber = spray-off. Exact special guides are preview-only until ATX/AT2/AT4 route materialization supports them.")
-        elif aubo:
+        if nominal_holes:
+            note.setText("Hole guides are nominal drawings only: the entrance axis is fitted from CAD, but no wall matching, radius clearance, collision or coating coverage validation is performed. "
+                         "Other special guides retain their sampled CAD checks. Cyan = painting; amber = spray-off. Not executable.")
+        elif not special and aubo:
             note.setText(note.text()+" Close this preview and run Analyse Trajectory X for six-axis AUBO validation.")
         if result["degenerate_face_count"]:
             note.setText(note.text()+f" {result['degenerate_face_count']} zero-area triangles have no defined spray normal.")
@@ -55,7 +66,7 @@ class StandardTargetPreview(QDialog):
         controls=QHBoxLayout()
         self.tcp=QCheckBox("Nozzle waypoints");self.tcp.setChecked(True)
         self.targets=QCheckBox("Surface impact points");self.targets.setChecked(True)
-        self.rays=QCheckBox("Spray directions");self.rays.setChecked(False)
+        self.rays=QCheckBox("Nozzle direction arrows");self.rays.setChecked(True)
         self.footprints=QCheckBox("Nominal footprint rings");self.footprints.setChecked(False)
         self.witnesses=QCheckBox("All coverage samples");self.witnesses.setChecked(False)
         self.circles=QCheckBox("Circular guides");self.circles.setChecked(True)
@@ -97,17 +108,22 @@ class StandardTargetPreview(QDialog):
                     self.circle_actors.append(self.plot.add_mesh(pv.PolyData(xyz,lines=lines),
                         color=color,line_width=2,render=False))
         self.circles.toggled.connect(self._circles)
-        self.ray_actor=None
+        self.ray_actors=[]
+        self.spray_on=np.asarray(result.get("spray_on",np.ones(n,bool)),bool)
+        self.nozzle_directions=-np.asarray(result["normal"])@np.asarray(product)[:3,:3].T
+        self.arrow_length=min(30.,max(10.,.45*float(result["standoff_mm"])))
         self.footprint_actor=None
         self.witness_actor=None
         self.witness_points=preview_world_points(result.get("coverage_surface_mm",result["surface_mm"]),product)
         self.footprint_radius=result["footprint_mm"]/2
         self.footprint_normals=np.asarray(result["normal"])[self.target_valid]@np.asarray(product)[:3,:3].T
         self.footprints.toggled.connect(self._footprints)
+        self.witnesses.setEnabled(bool(len(self.witness_points)))
         self.witnesses.toggled.connect(self._witnesses)
         self.tcp.toggled.connect(lambda checked:self._visible("tcp",checked))
         self.targets.toggled.connect(lambda checked:self._visible("targets",checked))
         self.rays.toggled.connect(self._rays)
+        self._rays(self.rays.isChecked())
         _apply_camera(self.plot,camera)
         self.plot.render()
         buttons=QHBoxLayout()
@@ -128,13 +144,21 @@ class StandardTargetPreview(QDialog):
         self.plot.render()
 
     def _rays(self,checked):
-        if checked and self.ray_actor is None:
-            n=int(self.target_valid.sum())
-            if not n:return
-            pts=np.stack((self.nozzle[self.target_valid],self.impact[self.target_valid]),axis=1).reshape(-1,3)
-            lines=np.c_[np.full(n,2),np.arange(2*n).reshape(n,2)].ravel()
-            self.ray_actor=self.plot.add_mesh(pv.PolyData(pts,lines=lines),color="#27c6e7",line_width=1,opacity=.65,render=False)
-        if self.ray_actor is not None:self.ray_actor.SetVisibility(checked)
+        if checked and not self.ray_actors:
+            # Glyph orientation comes from actual nozzle +Z, not a CAD hit.
+            # Consequently even a nominal Hole orbit or a flange void has
+            # arrows, without inventing surface impacts.
+            arrow=pv.Arrow(tip_length=.30,tip_radius=.105,shaft_radius=.026,
+                           tip_resolution=12,shaft_resolution=8,scale=1.)
+            for active,color in ((True,"#42e8fa"),(False,"#ffb85c")):
+                mask=self.spray_on==active
+                if not mask.any():continue
+                cloud=pv.PolyData(self.nozzle[mask])
+                cloud["direction"]=self.nozzle_directions[mask]
+                glyphs=cloud.glyph(orient="direction",scale=False,factor=self.arrow_length,geom=arrow)
+                self.ray_actors.append(self.plot.add_mesh(glyphs,color=color,
+                    lighting=False,render=False))
+        for actor in self.ray_actors:actor.SetVisibility(checked)
         self.plot.render()
 
     def _witnesses(self,checked):

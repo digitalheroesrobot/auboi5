@@ -216,9 +216,17 @@ def build_standard_target_preview(vertices, faces, labels, allowed, selected, pr
     resolution=min(spacing,core_radius/2)
     backend=get_backend()
     before=backend.gpu_calls
-    progress_event(progress_callback,"geometry","Generating every selected CAD face at nominal perpendicular spray pose (no robot screening).")
-    p,ids,weights,cross,areas=_triangle_samples(v,f,target,resolution,cancel_event,
-        max(int(sample_budget),int(target.sum())),backend=backend)
+    nominal_patches={q for route in special_paths if route.get("geometry_only") for q in route["surface_ids"]}
+    coverage_target=target & ~np.isin(labels,list(nominal_patches))
+    if coverage_target.any():
+        progress_event(progress_callback,"geometry","Generating CAD coverage witnesses for surface-matched methods (no robot screening).")
+        p,ids,weights,cross,areas=_triangle_samples(v,f,coverage_target,resolution,cancel_event,
+            max(int(sample_budget),int(coverage_target.sum())),backend=backend)
+    else:
+        # Hole-only drawings do not generate a CAD coverage quadrature at all.
+        from core.standard_special_patterns import _mesh_geometry
+        cross,norms=_mesh_geometry(v,f);areas=norms/2
+        p=np.empty((0,3));ids=np.empty(0,int);weights=np.empty(0)
     if cancel_event.is_set():raise RuntimeError("Standard waypoint preview cancelled.")
     witness_normal=cross[ids]/(2*areas[ids,None])
     tris=v[f]
@@ -235,7 +243,8 @@ def build_standard_target_preview(vertices, faces, labels, allowed, selected, pr
         from scipy.spatial import cKDTree
         norms=2*areas
         for route_index,route in enumerate(special_paths):
-            hit=sample_special_coverage(route,special_surface,p,ids,cross,norms,labels,profile,cancel_event,backend)
+            geometry_only=bool(route.get("geometry_only"))
+            hit=np.empty(0,dtype=int) if geometry_only else sample_special_coverage(route,special_surface,p,ids,cross,norms,labels,profile,cancel_event,backend)
             eligible=np.flatnonzero(np.isin(labels[ids],route["surface_ids"]))
             # Increase circular pass density only. Never insert scattered
             # points or separate side strokes into the integrated operation.
@@ -253,17 +262,17 @@ def build_standard_target_preview(vertices, faces, labels, allowed, selected, pr
                     if len(hit)==len(eligible):break
                 route=best;special_paths[route_index]=route
             route.pop("_flange_fit",None)
-            route["coverage_percent"]=100*float(weights[hit].sum())/float(weights[eligible].sum())
-            route["all_samples_covered"]=len(hit)==len(eligible)
-            route["coverage_samples"]=len(eligible)
-            route["uncovered_samples"]=len(eligible)-len(hit)
+            route["coverage_percent"]=None if geometry_only else 100*float(weights[hit].sum())/float(weights[eligible].sum())
+            route["all_samples_covered"]=not geometry_only and len(hit)==len(eligible)
+            route["coverage_samples"]=None if geometry_only else len(eligible)
+            route["uncovered_samples"]=None if geometry_only else len(eligible)-len(hit)
             indices=route["control_indices"]
             base=len(circle_controls)+len(special_controls)
             # Real hits only: spray-off and true void controls have face -1.
             for i in indices:
                 nozzle=route["nozzle_mm"][i]; direction=route["direction"][i]
                 active=route["spray_on"][i]
-                actual=special_surface.first_hit(nozzle,nozzle+(d+.5)*direction) if active else None
+                actual=special_surface.first_hit(nozzle,nozzle+(d+.5)*direction) if active and not geometry_only else None
                 face=-1
                 target_point=nozzle+d*direction
                 if actual is not None and int(actual[1])>=0 and allowed[int(actual[1])] and labels[int(actual[1])] in route["surface_ids"]:
@@ -274,11 +283,15 @@ def build_standard_target_preview(vertices, faces, labels, allowed, selected, pr
             # Ownership is bookkeeping by nearest active control; the actual
             # evidence is the sampled, visible swept cone above.
             active_indices=np.flatnonzero(route["spray_on"][indices])
-            _,near=cKDTree(route["nozzle_mm"][indices[active_indices]]).query(p[hit])
-            owner[hit]=base+active_indices[near]
-            stroke_owner[hit]=len(circle_paths)+route_index
-            progress_event(progress_callback,"geometry",
-                f"{route['kind'].title()} {route['surface_id']}: {route['coverage_percent']:.2f}% sampled CAD coverage; {route['uncovered_samples']:,} uncovered samples.")
+            if len(hit):
+                _,near=cKDTree(route["nozzle_mm"][indices[active_indices]]).query(p[hit])
+                owner[hit]=base+active_indices[near]
+                stroke_owner[hit]=len(circle_paths)+route_index
+            if geometry_only:
+                progress_event(progress_callback,"geometry",f"Hole {route['surface_id']}: nominal guide drawn; surface matching, coverage and collision not evaluated.")
+            else:
+                progress_event(progress_callback,"geometry",
+                    f"{route['kind'].title()} {route['surface_id']}: {route['coverage_percent']:.2f}% sampled CAD coverage; {route['uncovered_samples']:,} uncovered samples.")
     remaining=np.flatnonzero((owner<0)&~np.isin(labels[ids],list(special_patches)))
     chosen=np.empty(0,dtype=int)
     if len(remaining):
@@ -318,7 +331,7 @@ def build_standard_target_preview(vertices, faces, labels, allowed, selected, pr
         face_ids=np.r_[circle_faces,face_ids]
         control_surfaces=np.r_[labels[circle_faces],control_surfaces]
         spray_on=np.r_[np.ones(len(circle_faces),bool),spray_on]
-    expected=np.flatnonzero(target&(areas>0))
+    expected=np.flatnonzero(coverage_target&(areas>0))
     distinct=np.setdiff1d(expected,np.unique(ids[owner<0]))
     if not np.array_equal(np.unique(ids),expected):
         raise RuntimeError("Incomplete surface-target design; no preview accepted.")
@@ -332,8 +345,9 @@ def build_standard_target_preview(vertices, faces, labels, allowed, selected, pr
         spray_on=spray_on,target_valid=face_ids>=0,
         weights_mm2=np.bincount(owner[owner>=0],weights=weights[owner>=0],minlength=len(nozzle)),
         special_paths=special_paths,special_control_count=len(special_controls),
-        sampled_coverage_percent=100*float(weights[owner>=0].sum())/area,
-        all_samples_covered=bool((owner>=0).all()),
+        coverage_complete_evaluation=not any(r.get("geometry_only") for r in special_paths),
+        sampled_coverage_percent=None if nominal_patches else 100*float(weights[owner>=0].sum())/area,
+        all_samples_covered=not nominal_patches and bool((owner>=0).all()),
         circle_paths=circle_paths,circle_control_count=len(circle_controls),
         footprint_control_count=len(chosen),coverage_stroke_index=stroke_owner,
         coverage_surface_mm=p,coverage_face_ids=ids,coverage_owner_index=owner,

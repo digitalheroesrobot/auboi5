@@ -432,12 +432,61 @@ def hole_guide(v, f, labels, allowed, patch, cross, norms, profile, spacing, sur
     raise ValueError(f"Hole {patch}: no complete collision-checked 75 mm insertion, ring and withdrawal at the configured spray distance. No partial route retained.")
 
 
+def hole_preview_guide(v,f,labels,allowed,patch,cross,norms,profile,spacing,event):
+    """Draw the requested path from entrance geometry alone.
+
+    Unlike hole_guide this is expressly NOT a surface-matched, gun-checked
+    or executable route. Do not search for a CAD impact at the 75 mm plane.
+    """
+    _check(event)
+    ids=_whole_patch(labels,allowed,patch)
+    ids=ids[norms[ids]>0]
+    bore=detect_bore(v,f,ids,cross,norms)
+    if not bore or not bore["complete"] or bore.get("interrupted"):
+        bore=_coaxial_openings(v,f,ids,cross,norms)
+    if not bore:
+        raise ValueError(f"Hole {patch}: select an inner bore with identifiable circular entrance rims to determine its axis.")
+    # The entrance radius estimates a nominal orbit only. The full circle
+    # can be drawn even in a cavity with no wall at the requested depth.
+    R=float(bore["radius"]); d=float(profile["standoff_mm"])
+    tilt=math.pi/4
+    r=R-d*math.cos(tilt)
+    if r<=0:r=R*.25
+    if not np.isfinite(r) or r<=0:
+        raise ValueError(f"Hole {patch}: invalid nominal entrance radius.")
+    inward=bore["axis"]; entry=bore["origin"]+bore["lo"]*inward
+    center=entry+HOLE_DEPTH_MM*inward
+    n=max(144,int(math.ceil(2*math.pi*r/min(2.5,spacing))))
+    if n+20>MAX_KNOTS:raise ValueError("Hole preview exceeds waypoint budget.")
+    theta=np.linspace(0,2*math.pi,n+1)
+    radial=np.column_stack((np.cos(theta),np.sin(theta)))@bore["basis"].T
+    dirs=math.cos(tilt)*radial+math.sin(tilt)*inward
+    g=Guide("hole",patch,{patch})
+    for z in _steps(HOLE_DEPTH_MM,HOLE_IN_STEP_MM):
+        g.add(entry+z*inward,inward,False,"insert",True)
+    g.add(center,dirs[0],False,"orient",True)
+    g.add(center+r*radial[0],dirs[0],False,"extend",True)
+    sparse=max(12,int(math.ceil(2*math.pi*r/max(20.,6*spacing))))
+    controls=set(np.linspace(0,n,sparse+1).round().astype(int))
+    for k,(u,a) in enumerate(zip(radial,dirs)):
+        _check(event)
+        g.add(center+r*u,a,True,"ring",k in controls)
+    g.add(center,dirs[-1],False,"recenter",True)
+    g.add(center,inward,False,"orient",True)
+    for z in HOLE_DEPTH_MM-_steps(HOLE_DEPTH_MM,HOLE_OUT_STEP_MM):
+        if z!=HOLE_DEPTH_MM:g.add(entry+z*inward,inward,False,"withdraw",True)
+    return g.result(radius_mm=float(r),axis=inward,center_mm=center,
+        entrance_mm=entry,depth_mm=HOLE_DEPTH_MM,geometry_only=True,
+        coverage_evaluated=False,gun_checked=False,radius_verified=False,
+        entrance_depth_available_mm=float(bore["hi"]-bore["lo"]))
+
+
 def design_special_guides(v,f,labels,allowed,selected,methods,groups,profile,spacing,event,progress):
     """Expand Flange selection to owned rims; construct exact dedicated guides."""
     from core.fast_paint_coverage import VTKSurface
     from core.standard_waypoints import progress_event
     cross,norms=_mesh_geometry(v,f)
-    surface=VTKSurface(v,f,profile,1.,solid_gun=True)
+    surface=VTKSurface(v,f,profile,1.,solid_gun=True) if any(methods.get(q)=="flange" for q in selected) else None
     d=float(profile["standoff_mm"])
     footprint=2*d*math.tan(math.radians(float(profile["spray_cone_angle_deg"])/2))
     pitch=footprint*(1-float(profile["overlap_percent"])/100)
@@ -490,8 +539,8 @@ def design_special_guides(v,f,labels,allowed,selected,methods,groups,profile,spa
         raise ValueError(unresolved[min(set(unresolved)-consumed)])
     for patch in sorted(selected-consumed):
         if methods.get(patch)!="hole":continue
-        progress_event(progress,"geometry",f"Hole {patch}: searching complete 75 mm axial entry/ring/withdrawal.")
-        routes.append(hole_guide(v,f,labels,allowed,patch,cross,norms,profile,spacing,surface,event))
+        progress_event(progress,"geometry",f"Hole {patch}: drawing nominal 75 mm axial entry/ring/withdrawal (no surface matching).")
+        routes.append(hole_preview_guide(v,f,labels,allowed,patch,cross,norms,profile,spacing,event))
         consumed.add(patch)
     return routes,consumed,groups,surface
 

@@ -1,6 +1,7 @@
 """Real VTK gun collision checks on synthetic complete flanges and bores."""
 import threading
 import unittest
+from unittest.mock import patch
 import numpy as np
 from scipy.spatial.transform import Rotation
 from core.standard_target_preview import build_standard_target_preview
@@ -60,17 +61,32 @@ class SpecialPatterns(unittest.TestCase):
         self.assertEqual(result["surface_groups"],{1:4,2:4})
         self.assertTrue(result["all_samples_covered"])
 
-    def test_hole_preview_reports_uncovered_without_fake_coverage(self):
-        v,f,labels=bore_mesh()
-        result=build_standard_target_preview(v,f,labels,np.ones(len(f),bool),[1],PROFILE,5.,
-            threading.Event(),surface_groups={1:4},methods={1:"hole"})
+    def test_hole_preview_draws_without_surface_matching_or_fake_coverage(self):
+        v,f,labels=bore_mesh(depth=60.)
+        with patch("core.fast_paint_coverage.VTKSurface.first_hit",side_effect=AssertionError("wall matching")), \
+             patch("core.fast_paint_coverage.VTKSurface.collides",side_effect=AssertionError("collision")):
+            result=build_standard_target_preview(v,f,labels,np.ones(len(f),bool),[1],PROFILE,5.,
+                threading.Event(),surface_groups={1:4},methods={1:"hole"})
+        route=result["special_paths"][0]
+        self.assertTrue(route["geometry_only"])
+        self.assertFalse(route["gun_checked"])
+        self.assertFalse(route["radius_verified"])
+        self.assertIsNone(route["coverage_percent"])
+        self.assertFalse(result["coverage_complete_evaluation"])
         self.assertFalse(result["executable"])
         self.assertFalse(result["all_samples_covered"])
-        self.assertGreater(result["sampled_coverage_percent"],0.)
-        self.assertLess(result["sampled_coverage_percent"],100.)
+        self.assertTrue(np.all(result["face_ids"]==-1))
+        self.assertEqual(result["coverage_sample_count"],0)
+        self.assertIsNone(result["sampled_coverage_percent"])
         self.assertEqual(result["footprint_control_count"],0)
-        self.assertTrue(np.all(result["face_ids"][~result["spray_on"]]==-1))
-        self.assertTrue(np.any(result["coverage_owner_index"]==-1))
+        phases=np.array(route["phases"])
+        xyz=route["nozzle_mm"]; axis=route["axis"]
+        depth=(xyz-route["entrance_mm"])@axis
+        np.testing.assert_allclose(depth[phases=="insert"],[0,10,20,30,40,50,60,70,75],atol=1e-8)
+        np.testing.assert_allclose(depth[phases=="ring"],75.,atol=1e-8)
+        np.testing.assert_allclose(depth[phases=="withdraw"],[25,0],atol=1e-8)
+        self.assertGreater(route["radius_mm"],0.)
+        self.assertTrue(np.allclose(np.linalg.norm(route["direction"],axis=1),1.))
 
     def test_flange_never_reassigns_excluded_rim(self):
         v,f,l=flange_mesh()
