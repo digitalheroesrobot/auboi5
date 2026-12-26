@@ -325,7 +325,10 @@ actual room width was not supplied. No negative-Y wall is assumed.
 ATX (including provisional hole candidates, which still defer CAD
 collision validation), AT2/AT3, AT4, AT5 and the RViz MoveGroup initial
 approach all use these fixed collision objects in addition to the
-existing CAD/self-collision checks. The objects are verified after
+existing CAD/self-collision checks. ATX also screens the full-link wall
+geometry when selecting numerical/analytical IK branches and when generating
+moving side splines and ranked dense CAD guides. These upstream sampled
+screens do not replace the independent AT2–AT5 checks. The objects are verified after
 placement and removed during exclusive scene cleanup. A separate RViz
 guard checks full link collision geometry at every displayed pose and
 blocks replay before publishing a pose that violates either boundary.
@@ -412,7 +415,12 @@ a fake viewer or silently opening an external window.
    Play requires the actual CAD. Before approaching, the combined preflight
    samples the common clock at original knots and at most 10 ms / 0.25°
    subdivisions. Full link envelopes check all three pairs, including unloaded
-   or held robots, and MoveIt checks each sampled arm against CAD, walls and self.
+   or held robots. Exact previously checked AT4 states may be reused from a
+   local scene-bound witness cache; a conservative full-link geometry screen
+   rejects shortcuts for ambiguous states and live MoveIt checks those states.
+   Legacy CSVs without matching cached witnesses use this same geometry/live
+   fallback, not an assumed collision certificate. Initial and approach
+   checks are unchanged.
    AT5 uses its exported quintic Q/V/A; discontinuous AT4 gaps require AT5.
    Only after the preflight and initial approach succeed does the painting clock
    start. Conflicts report the station/link and clock position and block play.

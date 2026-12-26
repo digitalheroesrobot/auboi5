@@ -195,6 +195,9 @@ def _run(directory,log,progress):
             jerk=finite_limits(limits[2]),live_acceleration=finite_limits(live_acceleration)),
             allow_nan=False),encoding="utf-8")
         collision_timing={"place":0.,"validity":0.,"verify":0.,"samples":0}
+        validated_samples=set()
+        if context is not None:
+            from core.aubo_replay_screen import witness_key
         def collision_at_x(x,q):
             stop()
             target=session.base.copy()
@@ -215,6 +218,7 @@ def _run(directory,log,progress):
             session.verify()
             collision_timing["verify"]+=time.monotonic()-begin
             collision_timing["samples"]+=1
+            if valid and context is not None:validated_samples.add(witness_key(x,q))
             return valid
         log(f"[AT4] runtime={session.runtime_mode}; conveyor={settings['conveyor']*1000:.3f} mm/s; approved painting max={settings['paint_speed']*1000:.3f} mm/s")
         with progress.stage("Preparing ATX/AT2 source geometry"):
@@ -256,6 +260,28 @@ def _run(directory,log,progress):
         with progress.stage("Exporting validated AT4 result"):
             export_csv(directory/"result.csv",phases,model,settings)
             (directory/"result.json").write_text(json.dumps(report,allow_nan=False),encoding="utf-8")
+            if context is not None:
+                # Reuse only exact states from an already completed and
+                # restored live scene. This local cache is optional and
+                # contains only hashes, never exported executable data.
+                try:
+                    from core.aubo_replay_screen import scene_digest,remember_witnesses
+                    from core.aubo_preview import load_model
+                    import csv
+                    installed,mesh_path=load_model(Path(__file__).resolve().parents[1])
+                    from auboi5_painting_moveit.tcp import model_identity
+                    if model_identity(installed)!=context["sha256"]:
+                        raise ValueError("Installed model differs from validated AT4 model")
+                    digest=scene_digest(session.vertices,session.faces,
+                        np.asarray(context["workplace_base"])@session.base,installed,mesh_path,
+                        session.background,context["workplace_sha256"])
+                    with (directory/"result.csv").open(newline="") as stream:
+                        rows=((float(row["product_world_x_m"]),
+                            [float(row[f"joint{i}_rad"]) for i in range(1,7)]) for row in csv.DictReader(stream))
+                        remember_witnesses(digest,((x,q) for x,q in rows if witness_key(x,q) in validated_samples))
+                    log("[AT4] Cached exact validated sample hashes for faster RViz replay.")
+                except Exception as exc:
+                    log(f"[AT4] Optional replay cache unavailable: {exc}")
         log("[AT4] Complete sampled painting-only validation; original scene restored. Independent groups; approach, transfers and stopping NOT validated. Compensated painting samples ready for CSV and joint JSON export; configured simulation acceleration envelope, not hardware authorization.")
     finally:
         try:

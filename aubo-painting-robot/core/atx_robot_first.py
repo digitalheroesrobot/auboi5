@@ -253,7 +253,7 @@ def solve(dynamics,part,rows,transform,corridor,window,budget,stop):
                 try:
                     audit(trial,trial["connected_points"],dynamics.search,dynamics.profile,dynamics.product,dynamics.conveyor,bounded)
                     result=certify(dynamics.model,rr,transform,clock,q,velocity,corridor,dynamics.limits,
-                        dynamics.nominal,dynamics.tilt,cap,bounded)
+                        dynamics.nominal,dynamics.tilt,cap,bounded,wall_check=getattr(dynamics,"wall_check",None))
                 except (ValueError,PlanRejected) as exc:
                     report["reason"]=str(exc)
                     import re

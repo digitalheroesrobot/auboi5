@@ -54,10 +54,15 @@ def _job(task):
     return _solve(_MODEL, task)
 
 
+def _wall_clear(scene,q):
+    check=getattr(scene,"waypoint_wall_clear",None)
+    return check is None or check(q)
+
+
 def _analytic_fast_pass(model,tasks,scene,stop,*,hole_ik_only=False):
     """Use exact finite AUBO axial branches before iterative multi-start IK.
 
-    Only the verified native coaxial chain is eligible. One nearest in-limit
+    Only the verified native coaxial chain is eligible. The nearest wall-clear in-limit
     branch per pose is tried, with the same independent CPU FK and scene gate.
     Unsuccessful or colliding proposals keep the original numerical fallback.
     """
@@ -81,9 +86,11 @@ def _analytic_fast_pass(model,tasks,scene,stop,*,hole_ik_only=False):
             q=q+TURN*np.clip(np.rint((ref-q)/TURN),lo,hi)
             ranked.append((float(np.linalg.norm(q-ref)),q))
         if not ranked:continue
-        q=min(ranked,key=lambda item:item[0])[1]
-        value=_checked(model,q,p,r)
-        if value is not None:indices.append(i);verified.append(value)
+        for _,q in sorted(ranked,key=lambda item:item[0]):
+            if not _wall_clear(scene,q):continue
+            value=_checked(model,q,p,r)
+            if value is not None:
+                indices.append(i);verified.append(value);break
     if verified:
         joints=[v["joints_rad"] for v in verified]
         many=getattr(scene,"valid_many",None)
@@ -125,7 +132,7 @@ def _fast_batch(model, tasks, scene, pool, workers, stop, *, hole_ik_only=False,
                     if any(np.linalg.norm(q-a)<1e-4 for a in seen[i]):continue
                     seen[i].append(q)
                 value=_checked(model,q,tasks[i][0],tasks[i][1])
-                if value is not None:
+                if value is not None and _wall_clear(scene,q):
                     indices.append(i);verified.append(value)
         if verified:
             joints=[v["joints_rad"] for v in verified]
@@ -421,7 +428,7 @@ def scan(model, poses, product, robot, lo, hi, step, scene, *,
                 def admit(i,candidates,p,r):
                     for candidate in candidates:
                         verified=_checked(model,candidate["joints_rad"],p,r)
-                        if verified is not None and ((hole_ik_only and not getattr(scene,"workplace_id",None)) or scene.valid(verified["joints_rad"])):
+                        if verified is not None and _wall_clear(scene,verified["joints_rad"]) and ((hole_ik_only and not getattr(scene,"workplace_id",None)) or scene.valid(verified["joints_rad"])):
                             entry["solutions"].append(dict(pose_index=i,**verified))
                             passed[i].append(idx); hints[i]=np.asarray(verified["joints_rad"])
                             return True

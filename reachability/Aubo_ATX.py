@@ -399,6 +399,7 @@ def main():
             with np.load(args.mesh,allow_pickle=False) as mesh:
                 scene=Scene(node,mesh["vertices"]/1000.,mesh["faces"],request["model_sha256"],stop=stop)
             scene.configure_workplace(request["robot_name"],robot,bases=request["cell_bases"])
+            scene.waypoint_wall_clear=lambda q: scene.cell_guard.wall.conflict(robot,q) is None
             m=scene.model
             model=AxialIK(m["urdf"],m["base"],m["tip"],m["joints"])
             scene.valid_many=lambda qs:collision_requests(node,scene,scene.valid_client,scene.request,qs,stop)

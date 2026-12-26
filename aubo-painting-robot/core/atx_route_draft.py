@@ -10,7 +10,7 @@ SELECTED_START_FIELD="_atx_selected_start_x_m"
 CALCULATED_SPEED_FIELD="_atx_calculated_speed"
 
 
-def rank_group(groups,catalogue,gid,conveyor,minimum,maximum,stop=lambda:None,progress=lambda _:None):
+def rank_group(groups,catalogue,gid,conveyor,minimum,maximum,stop=lambda:None,progress=lambda _:None,*,wall_check=None):
     """Rank by confirmed sparse anchors, then paint length, then earliest X.
 
     A candidate must have a common sampled interval and a continuous CAD
@@ -45,7 +45,18 @@ def rank_group(groups,catalogue,gid,conveyor,minimum,maximum,stop=lambda:None,pr
         fragments=fragment_candidates([dict(g,windows=[])],catalogue,conveyor,maximum/1000.,stop,progress)
         candidates=list(options(fragments))
     if not candidates:raise ValueError("No positive common ATX window can fit a continuous group at the approved speed.")
-    return max(candidates,key=lambda c:(len(c["covered_pose_ids"]),c["length_mm"],-c["start_x_m"],c["window_s"]))
+    ranked=sorted(candidates,key=lambda c:(len(c["covered_pose_ids"]),c["length_mm"],-c["start_x_m"],c["window_s"]),reverse=True)
+    if wall_check is None:return ranked[0]
+    failures=[]
+    for candidate in ranked[:12]:
+        stop()
+        try:
+            wall_check(candidate)
+        except ValueError as exc:
+            failures.append(str(exc));progress(f"[ATX WALL] Candidate rejected: {exc}")
+            continue
+        return candidate
+    raise ValueError("No wall-clear generated route in bounded ATX window search: "+"; ".join(failures))
 
 
 def prepare_ranked_group(catalogue,vertices,faces,labels,allowed,profile,spacing,tilt,gid,conveyor,
@@ -71,7 +82,11 @@ def prepare_ranked_group(catalogue,vertices,faces,labels,allowed,profile,spacing
                 group["strokes"].extend(dict(s,id=next_id+i) for i,s in enumerate(joined))
             progress_callback("[ATX CONNECT] Full spray-on connection not found in bounded search; "
                               "ranking continuous partial alternatives, never adding a spray-off transfer.")
-    result=rank_group(groups,catalogue,gid,conveyor,minimum,maximum,stop,progress_callback)
+    wall_check=None
+    if catalogue.get("robot_family")=="aubo_i5_proxy":
+        from core.aubo_waypoint_wall import WaypointWallScreen
+        wall_check=WaypointWallScreen(catalogue,stop).check
+    result=rank_group(groups,catalogue,gid,conveyor,minimum,maximum,stop,progress_callback,wall_check=wall_check)
     if len(result["covered_pose_ids"])<result["total"]:
         progress_callback(f"[ATX CONNECT] Partial continuous route: {len(result['covered_pose_ids'])}/{result['total']} ATX anchors. "
                           "Remaining surface poses are not included.")

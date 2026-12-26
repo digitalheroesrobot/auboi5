@@ -74,14 +74,19 @@ class SideDynamics:
                  total_budget=45.,max_candidates=18,refine_budget=65.):
         self.stop=stop;self.conveyor=conveyor;self.maximum=maximum/1000.
         self.profile=profile;self.search=None;self.optimized={}
-        self.cache={};self.max_candidates=max_candidates
+        self.cache={};self.max_candidates=max_candidates;self.wall_check=None
         self.deadline=None;self.total_budget=total_budget;self.refine_budget=refine_budget;self.error=None
         try:
             self.nominal=float(profile["standoff_mm"]);self.tilt=float(tilt)
             from core.aubo_preview import load_model
             from auboi5_painting_moveit.tcp import model_identity
             workspace=Path(__file__).resolve().parents[2]
-            if model_data is None:model_data,_=load_model(workspace)
+            if model_data is None:
+                model_data,mesh_path=load_model(workspace)
+                from core.aubo_workplace import WorkplaceGuard
+                guard=WorkplaceGuard(model_data,mesh_path)
+                base=np.asarray(catalogue["robot_world_transform"],float)
+                self.wall_check=lambda q:guard.conflict(base,q)
             if (model_data["joints"]!=catalogue["joint_names"] or
                     model_identity(model_data)!=catalogue.get("robot_model_sha256")):
                 raise ValueError("ATX catalogue and current AUBO model/TCP differ; rerun ATX.")
@@ -182,7 +187,7 @@ class SideDynamics:
                 report=screen(self.model,rows,transform,self.axis,self.conveyor,window,
                     part["speed_mm_s"]/1000.,self.maximum,corridor,self.nominal,self.tilt,
                     self.limits,self.initial,self.stop,budget=max(.2,budget-(time.monotonic()-started)),
-                    refine=refine)
+                    refine=refine,wall_check=self.wall_check)
             except (ValueError,PlanRejected,TimeoutError) as exc:
                 report=dict(status="NOT_CERTIFIED",reason=str(exc),window_s=window)
             report.update({k:v for k,v in robot_report.items() if k.startswith("robot_first_")})

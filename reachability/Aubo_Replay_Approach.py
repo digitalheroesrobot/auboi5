@@ -17,6 +17,8 @@ from core.aubo_replay_approach import approach_path,smooth_approach,collision_sa
 from core.aubo_rviz import base_matrix
 from core.aubo_preview import joint_bounds,load_model
 from core.aubo_cell_collision import CellGuard,synchronized_samples,track_digest
+from core.aubo_replay_screen import ReplayScreen,scene_digest,known_witnesses,exact_witness
+from core.aubo_workplace import signature
 from Aubo_ATX import Scene
 from ATX_Pose_Feasibility import collision_requests
 
@@ -84,24 +86,40 @@ def run(root):
             # Build and check the common sampled clock before starting motion.
             goals={s:np.asarray(request["goals"].get(s,held[s]),float) for s in STATIONS}
             samples=[]
-            progress("Screening synchronized robot–robot and wall collision envelopes")
+            screen=ReplayScreen(guard,v,f,product,bases,scene.background)
+            try:
+                known={s:known_witnesses(scene_digest(v,f,product,offline,mesh_path,scene.background,
+                           signature(s,bases[s],bases))) for s in STATIONS}
+            except (OSError,ValueError,TypeError) as exc:
+                progress(f"Optional AT4 witness cache unavailable; using local/live checks: {exc}")
+                known={s:set() for s in STATIONS}
+            pending={s:[] for s in STATIONS}; reused=proven=0
+            progress("Checking shared conveyor clock and robot separation locally")
             for i,(t,qs) in enumerate(synchronized_samples(tracks,goals,request["origin"],request["duration"],request["speed"])):
                 stop()
                 conflict=guard.conflict(bases,qs)
                 if conflict:raise RuntimeError(f"Combined schedule conflict at {t:.3f}s, World X={request['origin']+t*request['speed']:.6f}m: {conflict}")
                 samples.append((t,qs))
-                if i%500==0:progress(f"Combined robot–robot checks: {i+1} samples")
-            # Exact MoveIt CAD/self/wall checks against every common clock
-            # sample. Dynamic peers were checked independently above; parked
-            # boxes must not be reused for the moving phase.
+                x=request["origin"]+t*request["speed"]
+                for s in STATIONS:
+                    if exact_witness(tracks.get(s),x,qs[s],known[s]):reused+=1
+                    elif screen.clear(s,bases[s],qs[s],x):proven+=1
+                    else:pending[s].append((t,qs[s]))
+                if i%500==0:progress(f"Local synchronized check: {i+1} samples")
+            # Already validated exact knots and proven disjoint envelopes
+            # need no duplicate live service call. Only ambiguous or new
+            # states are escalated. Unloaded/held robots are included.
+            progress(f"Reused {reused} AT4 states; {proven} locally clear; {sum(map(len,pending.values()))} unresolved states")
             for s in STATIONS:
+                if not pending[s]:continue
                 scene.configure_workplace(s,bases[s],bases=bases,include_peers=False)
-                for i,(t,qs) in enumerate(samples):
+                for i,(t,q) in enumerate(pending[s]):
                     stop();place(s,request["origin"]+t*request["speed"])
-                    if not scene.valid(qs[s]):
-                        raise RuntimeError(f"{s}: CAD/self/wall collision at common t={t:.3f}s, World X={request['origin']+t*request['speed']:.6f}m")
-                    if i%25==0:progress(f"{s}: CAD/self/wall checks {i+1}/{len(samples)}")
+                    if not scene.valid(q):
+                        raise RuntimeError(f"{s}: unresolved CAD/self/wall collision at common t={t:.3f}s, World X={request['origin']+t*request['speed']:.6f}m")
+                    if i%25==0:progress(f"{s}: checking only unresolved states {i+1}/{len(pending[s])}")
                 scene.verify()
+            scene.verify()
             certified_times=[t for t,_ in samples]
             progress("Combined painting clock passed; planning serial initial approaches")
             for s in STATIONS:

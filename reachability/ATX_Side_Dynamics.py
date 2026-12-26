@@ -23,7 +23,7 @@ PASS = "NUMERICAL_PAINT_PASS_ONLY"
 
 def screen(model, rows, transform, axis, conveyor, window, speed, maximum,
            corridor, nominal_mm, tilt, limits, initial, stop=lambda:None,
-           *, budget=5., refine=False):
+           *, budget=5., refine=False, wall_check=None):
     """Search actual moving IK/spline proposals, with the exact selected window.
 
     Coordinates are product-local metres. All supplied rows are immutable.
@@ -95,6 +95,11 @@ def screen(model, rows, transform, axis, conveyor, window, speed, maximum,
             try:
                 samples=[(float(at),np.r_[curve(at),at])
                          for at in np.unique(np.r_[sample_times(ref,np.linalg.norm(velocity)),mids])]
+                if wall_check is not None:
+                    for at,q in samples:
+                        check_time()
+                        why=wall_check(q[:-1])
+                        if why:raise PlanRejected(f"Waypoint wall clearance at {at:.3f}s: {why}")
                 relative=dict(ref,spline=RelativeSpline(curve))
                 def validate(i,f,q,p,r):
                     check_time()

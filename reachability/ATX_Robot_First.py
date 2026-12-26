@@ -290,7 +290,7 @@ def guide_clock(proposal,subdivisions=2):
     return clock,indices
 
 
-def certify(model,rows,transform,clock,q,velocity,corridor,limits,nominal_mm,tilt,cap,stop):
+def certify(model,rows,transform,clock,q,velocity,corridor,limits,nominal_mm,tilt,cap,stop,*,wall_check=None):
     """Run unchanged numerical AT4 gates on the CAD-checked proposed poses.
 
     Rows must come from actual CAD witnesses for admission by the application.
@@ -315,6 +315,11 @@ def certify(model,rows,transform,clock,q,velocity,corridor,limits,nominal_mm,til
                 _at4_moving_side=True,_at4_source_times=clock)
             ts=np.unique(np.r_[sample_times(ref,np.linalg.norm(velocity)),.5*(clock[:-1]+clock[1:])])
             samples=[(float(t),np.r_[curve(t),t]) for t in ts]
+            if wall_check is not None:
+                for at,state in samples:
+                    stop()
+                    why=wall_check(state[:-1])
+                    if why:raise PlanRejected(f"Waypoint wall clearance at {at:.3f}s: {why}")
             def valid(i,f,q,p,r):
                 stop();check_side_corridor(p+q[-1]*velocity,axis,corridor)
                 check(i,f,q[:-1],p,r)

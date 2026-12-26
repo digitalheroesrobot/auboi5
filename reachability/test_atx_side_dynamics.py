@@ -56,6 +56,16 @@ class NumericalTests(unittest.TestCase):
         self.assertEqual(self.rows,old)
         self.assertNotIn("trajectory",report)
 
+    def test_dense_wall_gate_rejects_otherwise_valid_route(self):
+        checked=[]
+        def wall(q):
+            checked.append(q.copy())
+            return "link4 intersects +Y wall"
+        report=self.assess(wall_check=wall)
+        self.assertTrue(checked)
+        self.assertNotEqual(report["status"],PASS)
+        self.assertEqual(len(self.rows),30)
+
     def test_rejects_dynamics_without_relaxing_limits(self):
         limits=(np.full(6,.0001),np.full(6,.0001),np.full(6,np.inf))
         old=copy.deepcopy(self.rows)
