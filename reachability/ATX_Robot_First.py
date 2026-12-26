@@ -244,8 +244,10 @@ def guide_clock(proposal,subdivisions=2):
     proposed CAD samples; they are not additional original coverage targets.
     """
     t=proposal.clock
-    guides=np.r_[t,np.unique(proposal.curve.t),*[t[:-1]+(t[1:]-t[:-1])*k/subdivisions
-                                                   for k in range(1,subdivisions)]]
+    # Use concatenate rather than starred subscripts (Python 3.11+ syntax).
+    guides=np.concatenate([t,np.unique(proposal.curve.t)]+[
+        t[:-1]+(t[1:]-t[:-1])*k/subdivisions
+        for k in range(1,subdivisions)])
     # Avoid tiny duplicate-time slivers that destabilize cubic interpolation.
     add=[]
     for x in np.unique(guides):

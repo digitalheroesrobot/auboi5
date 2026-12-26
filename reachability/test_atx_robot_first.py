@@ -89,6 +89,31 @@ class RobotFirstTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"target or anchor changed"):
             audit(bad,bad["connected_points"],self.search,self.dynamics.profile,np.eye(4),self.conveyor)
 
+    def test_guide_clock_python310_compatible_and_preserves_all_source_rows(self):
+        import ast
+        import inspect
+        import ATX_Robot_First
+        # ast.parse(feature_version=...) alone can accept starred subscripts
+        # on newer interpreters. Explicitly forbid Python 3.11 starred indices.
+        tree=ast.parse(inspect.getsource(ATX_Robot_First),feature_version=(3,10))
+        for node in ast.walk(tree):
+            if isinstance(node,ast.Subscript):
+                items=node.slice.elts if isinstance(node.slice,ast.Tuple) else [node.slice]
+                self.assertFalse(any(isinstance(item,ast.Starred) for item in items))
+        t=np.linspace(0.,10.,389)
+        breaks=np.array([0.,.001,1.2345,5.,10.])
+        proposal=SimpleNamespace(clock=t,curve=SimpleNamespace(t=breaks))
+        for subdivisions in (1,2,3,4):
+            with self.subTest(subdivisions=subdivisions):
+                clock,indices=guide_clock(proposal,subdivisions)
+                np.testing.assert_array_equal(clock[indices],t)
+                self.assertTrue(np.all(np.diff(clock)>1e-5))
+                self.assertTrue(np.all(np.isin(breaks,clock)))
+                expected=np.concatenate([t,breaks]+[
+                    t[:-1]+np.diff(t)*k/subdivisions for k in range(1,subdivisions)])
+                self.assertEqual(len(clock),len(np.unique(expected)))
+                self.assertLessEqual(len(clock),2048)
+
     def test_gpu_batch_and_cpu_fallback(self):
         q=np.tile(self.initial,(64,1))
         expected=batch_fk(self.model,q,self.backend,lambda:None)
