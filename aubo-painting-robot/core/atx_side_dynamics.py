@@ -43,10 +43,19 @@ def passed(part):
 
 def describe(report,conveyor):
     status=report.get("status","UNRESOLVED")
-    if status==PASS:return "Numerical moving paint preflight passed; live IK, collision and transfer checks still required."
+    if status==PASS:
+        if report.get("robot_first"):
+            return (f"Robot-first {report.get('robot_first_backend','CPU')} spline: "
+                    f"{report.get('robot_first_required_rows',0)} required rows retained, "
+                    f"{report.get('robot_first_added_guides',0)} added CAD guides; "
+                    f"dynamic hull ratio {report['ratio']:.3f}. Numerical moving-paint checks passed; "
+                    "live IK, collision and transfer checks still required.")
+        return "Numerical moving paint preflight passed; live IK, collision and transfer checks still required."
     if status=="UNSUPPORTED":
         return "Upstream numerical screen unavailable: "+report.get("reason","")+" Existing AT2/AT4 validation required."
     text="No numerical moving paint candidate certified in the selected window. "+report.get("reason","")
+    if report.get("robot_first_proposed_ratio") is not None:
+        text+=f" Robot-first {report.get('robot_first_backend','CPU')} proposed hull ratio {report['robot_first_proposed_ratio']:.3f}, not CAD-certified."
     if report.get("ratio") is not None:
         text+=f" Selected candidate dynamic hull ratio {report['ratio']:.3f} (target ≤1; not a feasibility proof)."
     if report.get("estimated_duration_s",0)>report.get("window_s",0)>0:
@@ -61,6 +70,7 @@ class SideDynamics:
     def __init__(self,catalogue,profile,tilt,conveyor,maximum,stop,*,model_data=None,
                  total_budget=45.,max_candidates=18):
         self.stop=stop;self.conveyor=conveyor;self.maximum=maximum/1000.
+        self.profile=profile;self.search=None;self.optimized={}
         self.cache={};self.max_candidates=max_candidates
         self.deadline=None;self.total_budget=total_budget;self.error=None
         try:
@@ -93,7 +103,7 @@ class SideDynamics:
         transform=self.robot_inverse@transform
         meta=part["fixed_baseline"]
         # Exact final corridor calculation from select_side_groups.
-        half=min(500.,max(1.,float(np.ceil(meta["max_deviation_mm"]+1.))))/1000.
+        half=(meta["half_width_mm"] if part.get("robot_first") else min(500.,max(1.,float(np.ceil(meta["max_deviation_mm"]+1.)))))/1000.
         corridor=(float(meta["world_x_m"]-part["start_x_m"]+self.axis@transform[:3,3]),half)
         references=part["fixed_baseline_source_points"]
         if len(references)!=len(points):raise ValueError("Side geometry/source count differs.")
@@ -115,6 +125,10 @@ class SideDynamics:
 
     def assess(self,part,*,refine=False):
         self.stop()
+        if part.get("robot_first") and passed(part):
+            # Already materialized and independently checked in this bounded
+            # search. Finish re-audits CAD; AT2/AT4 independently validate.
+            return part
         if self.error:
             part["side_dynamics"]=dict(status="UNRESOLVED",reason=self.error)
             return part
@@ -124,6 +138,10 @@ class SideDynamics:
             key,rows,transform,corridor,window=self._inputs(part)
         except (ImportError,ValueError,KeyError,TypeError) as exc:
             part["side_dynamics"]=dict(status="UNRESOLVED",reason=str(exc))
+            return part
+        if key in self.optimized:
+            import copy
+            part.update(copy.deepcopy(self.optimized[key]))
             return part
         prior=self.cache.get(key)
         if prior is not None and (not refine or prior.get("status") in (PASS,"UNSUPPORTED")):
@@ -136,13 +154,35 @@ class SideDynamics:
         else:
             # Reserve a separate, bounded final refinement for the best
             # coverage-preserving geometry; never alter its selected area.
+            robot_report={}
+            started=time.monotonic()
+            budget=65. if refine else min(6.,remaining)
+            # The primary optimizer changes the entire joint-space spline,
+            # nozzle geometry, and local arrival clock. It may propose, but
+            # never admit, a new route without actual CAD and dense checks.
+            if self.search is not None and hasattr(self.search,"maximum"):
+                try:
+                    from core.atx_robot_first import solve
+                    trial,robot_report=solve(self,part,rows,transform,corridor,window,
+                        budget*.90 if refine else budget*.75,self.stop)
+                    if trial is not None:
+                        import copy
+                        self.optimized[key]=copy.deepcopy(trial)
+                        self.cache[key]=robot_report
+                        part.update(trial)
+                        return part
+                except (ValueError,PlanRejected,TimeoutError,np.linalg.LinAlgError) as exc:
+                    robot_report=dict(robot_first_reason=str(exc))
+            # Preserve the previous exact numerical search independently;
+            # never use an unverified robot-first proposal as a fallback job.
             try:
                 report=screen(self.model,rows,transform,self.axis,self.conveyor,window,
                     part["speed_mm_s"]/1000.,self.maximum,corridor,self.nominal,self.tilt,
-                    self.limits,self.initial,self.stop,budget=30. if refine else min(5.,remaining),
+                    self.limits,self.initial,self.stop,budget=max(.2,budget-(time.monotonic()-started)),
                     refine=refine)
             except (ValueError,PlanRejected,TimeoutError) as exc:
                 report=dict(status="NOT_CERTIFIED",reason=str(exc),window_s=window)
+            report.update({k:v for k,v in robot_report.items() if k.startswith("robot_first_")})
             if prior is None or quality(report)<quality(prior):self.cache[key]=report
             else:report=prior
         part["side_dynamics"]=report

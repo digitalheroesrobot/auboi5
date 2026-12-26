@@ -196,6 +196,12 @@ def verify_chain(part,points,conveyor):
         return
     arc=_arc(points)
     if len(points)<2 or np.any(np.diff(arc)<=1e-8):raise ValueError("Degenerate continuous side route")
+    if part.get("robot_first"):
+        clock=np.asarray(part["robot_first_clock_s"],float)
+        if (clock.shape!=(len(points),) or not np.isfinite(clock).all() or clock[0]!=0.
+                or np.any(np.diff(clock)<=0.) or abs(clock[-1]-(part["end_x_m"]-part["start_x_m"])/conveyor)>1e-8):
+            raise ValueError("Invalid robot-first side clock")
+    else:clock=arc/part["speed_mm_s"]
     if windows:
         required={(i,k) for i,p in enumerate(points) for k in p.get("atx_pose_ids",[])}
         seen=set()
@@ -204,7 +210,7 @@ def verify_chain(part,points,conveyor):
             lo,hi=w["bracket_x_m"]
             if (i,k) not in required or (i,k) in seen:
                 raise ValueError("Invalid continuous side anchor window")
-            x=part["start_x_m"]+conveyor*arc[i]/part["speed_mm_s"]
+            x=part["start_x_m"]+conveyor*clock[i]
             if w.get("arrival_deferred") is True:
                 # The old ATX bracket is evidence only for the original pose.
                 # A changed pose must be independently solved at AT2 and AT4,
@@ -213,7 +219,8 @@ def verify_chain(part,points,conveyor):
                 if (not part.get("endpoint_first") or not part.get("fixed_baseline")
                         or len(refs)!=len(points) or refs[i].get("connector_only")
                         or k not in refs[i].get("atx_pose_ids",[])
-                        or np.linalg.norm(_xyz(refs[i])-_xyz(points[i]))<=1e-6
+                        or (np.linalg.norm(_xyz(refs[i])-_xyz(points[i]))<=1e-6 and
+                            (not part.get("robot_first") or abs(np.dot(refs[i]["quat_xyzw"],points[i]["quat_xyzw"]))>=1.-1e-9))
                         or not np.isfinite([lo,hi]).all() or lo>hi
                         or lo<part["start_x_m"]-1e-9 or hi>part["end_x_m"]+1e-9
                         or part.get("stationary_start_checked") is not False):
@@ -227,8 +234,8 @@ def verify_chain(part,points,conveyor):
     for span in spans:
         i,j=span["indices"];lo,hi=span["bracket_x_m"]
         if not (0<=i<j<len(points) and i>=previous):raise ValueError("Invalid continuous side span")
-        start=part["start_x_m"]+conveyor*arc[i]/part["speed_mm_s"]
-        end=part["start_x_m"]+conveyor*arc[j]/part["speed_mm_s"]
+        start=part["start_x_m"]+conveyor*clock[i]
+        end=part["start_x_m"]+conveyor*clock[j]
         if not lo-1e-9<=start<end<=hi+1e-9:raise ValueError("Continuous side subpath moved outside its checked X bracket")
         previous=j
     if spans[0]["indices"][0]!=0 or previous!=len(points)-1:raise ValueError("Incomplete continuous side route")

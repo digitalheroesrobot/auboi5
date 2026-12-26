@@ -97,7 +97,7 @@ def manual_side_catalogue(catalogue,motion,bounds):
     return result
 
 
-def compensated_guide_points(points_mm, product_transform, start_x_m, conveyor_m_s, speed_mm_s):
+def compensated_guide_points(points_mm, product_transform, start_x_m, conveyor_m_s, speed_mm_s, *, clock=None):
     """World-mm samples of the unchanged product-local guide on the conveyor.
 
     Time is product-local TCP arc length / requested cruise, exactly the
@@ -107,7 +107,9 @@ def compensated_guide_points(points_mm, product_transform, start_x_m, conveyor_m
     matrix=np.asarray(product_transform,float)
     arc=np.r_[0.,np.cumsum(np.linalg.norm(np.diff(points,axis=0),axis=1))]
     world=points@matrix[:3,:3].T+1000.*matrix[:3,3]
-    world[:,0]+=1000.*(start_x_m-matrix[0,3]+conveyor_m_s*arc/speed_mm_s)
+    arrival=arc/speed_mm_s if clock is None else np.asarray(clock,float)
+    if arrival.shape!=(len(points),) or not np.isfinite(arrival).all():raise ValueError("Invalid side preview clock")
+    world[:,0]+=1000.*(start_x_m-matrix[0,3]+conveyor_m_s*arrival)
     return world
 
 
@@ -292,7 +294,8 @@ def _baseline_metrics(parts, guides, by_id, product, conveyor):
     extrema=[]
     for part in parts:
         local,_=side_part_points(part,guides,by_id)
-        world=compensated_guide_points(local,product,part["start_x_m"],conveyor,part["speed_mm_s"])
+        world=compensated_guide_points(local,product,part["start_x_m"],conveyor,part["speed_mm_s"],
+            clock=part.get("robot_first_clock_s"))
         low,high=float(world[:,0].min()/1000.),float(world[:,0].max()/1000.)
         part["compensated_world_x_m"]=[low,high]
         extrema.extend((low,high))
@@ -590,6 +593,7 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
             if catalogue.get("robot_family")=="aubo_i5_proxy":
                 dynamics=SideDynamics(catalogue,profile,tilt,conveyor,maximum,stop)
             turn_search=connection_search()
+            if dynamics is not None:dynamics.search=turn_search
             pose_index={p["pose_id"]:i for i,p in enumerate(poses)}
             def connect(parts):
                 return connect_side_runs(parts,geometry["strokes"],by_id,grid,passed,pose_index,
@@ -691,7 +695,8 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
                 # small sampling allowance. AT4 still checks this envelope
                 # and all dynamics; never use 500 mm as the final corridor.
                 meta=primary["fixed_baseline"]
-                meta["half_width_mm"]=min(500.,max(1.,float(math.ceil(meta["max_deviation_mm"]+1.))))
+                if not part.get("robot_first"):
+                        meta["half_width_mm"]=min(500.,max(1.,float(math.ceil(meta["max_deviation_mm"]+1.))))
                 primary["adaptive_baseline"]=meta["max_deviation_mm"]>corridor_mm+1e-7
                 primary["requested_corridor_mm"]=corridor_mm
             if primary is not None:
@@ -766,7 +771,8 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
                     part["baseline_first"]=True
                     baseline=_baseline_metrics(partials,geometry["strokes"],by_id,product,conveyor)
                     meta=part["fixed_baseline"]
-                    meta["half_width_mm"]=min(500.,max(1.,float(math.ceil(meta["max_deviation_mm"]+1.))))
+                    if not part.get("robot_first"):
+                        meta["half_width_mm"]=min(500.,max(1.,float(math.ceil(meta["max_deviation_mm"]+1.))))
                     part["adaptive_baseline"]=meta["max_deviation_mm"]>corridor_mm+1e-7
                     baseline.update(world_x_m=meta["world_x_m"],max_deviation_mm=meta["max_deviation_mm"],
                                     fixed_baseline=True,max_tcp_shift_mm=meta["max_tcp_shift_mm"],
@@ -781,6 +787,14 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
             # Final refinement receives a separate bounded search budget.
             part=partials[0]
             dynamics.assess(part,refine=True)
+            if part.get("robot_first"):
+                meta=part["fixed_baseline"]
+                baseline=_baseline_metrics(partials,geometry["strokes"],by_id,product,conveyor)
+                part["adaptive_baseline"]=meta["max_deviation_mm"]>corridor_mm+1e-7
+                baseline.update(world_x_m=meta["world_x_m"],max_deviation_mm=meta["max_deviation_mm"],
+                    fixed_baseline=True,max_tcp_shift_mm=meta["max_tcp_shift_mm"],
+                    compression=meta["compression"],effective_corridor_mm=meta["half_width_mm"],
+                    adaptive_baseline=bool(part["adaptive_baseline"]))
             from core.atx_side_dynamics import describe
             if not dynamics_passed(part) and part["side_dynamics"].get("status")!="UNSUPPORTED":
                 dynamic_failure=describe(part["side_dynamics"],conveyor)
@@ -857,7 +871,8 @@ def compensated_record_strokes(records, product, actor, factor, conveyor, *, vir
         duration=float(rows[0]["_atx_painting_time_s"])
         if arc<=0 or duration<=0:continue
         start=float(rows[0][FIELD])
-        world=compensated_guide_points(points,product,start,conveyor,arc/duration)
+        clock=[r["_atx_side_source_time_s"] for r in rows] if all(r.get("_atx_side_robot_first") is True for r in rows) else None
+        world=compensated_guide_points(points,product,start,conveyor,arc/duration,clock=clock)
         # Virtual alignment is a rigid X translation of the original CAD
         # strip, not the timed moving TCP trajectory.
         shown=(virtual_aligned_points(points@product[:3,:3].T+1000.*product[:3,3],

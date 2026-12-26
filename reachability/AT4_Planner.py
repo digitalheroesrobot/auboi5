@@ -1023,7 +1023,7 @@ def moving_side_reference(section,source,transform,x,settings,model,timing,stop)
     if not eligible(source) or section.get("source_rows")!=list(range(1,len(source)+1)):
         raise PlanRejected("Moving side AT2 source group incomplete")
     poses=np.asarray(section["poses"],float)
-    clock=source_clock(poses,timing["window"],timing["speed"])
+    clock=source_clock(poses,timing["window"],timing["speed"],rows=source,maximum_speed=settings["paint_speed"])
     q=np.asarray(section["moving_seed_rad"],float)
     saved=np.asarray(section["moving_source_times_s"],float)
     if (not np.isclose(timing["window"],timing["nominal"],atol=1e-8,rtol=0)
@@ -1041,7 +1041,10 @@ def moving_side_reference(section,source,transform,x,settings,model,timing,stop)
         if (np.linalg.norm(xyz-p[:3]-axis*settings["conveyor"]*t)>1e-5+1e-9
                 or np.linalg.norm(rot[:,2]-r[:,2])>1e-4+1e-9):
             raise PlanRejected("Moving side AT2 seed no longer matches source pose")
-    spline=BPoly.from_power_basis(CubicSpline(clock,q,axis=0,bc_type="natural"))
+    # Exact knot placement from the robot-first B-spline can reproduce
+    # its not-a-knot cubic. It is still independently certified below.
+    bc="not-a-knot" if all(r.get("_atx_side_robot_first") is True for r in source) else "natural"
+    spline=BPoly.from_power_basis(CubicSpline(clock,q,axis=0,bc_type=bc))
     return dict(times=clock,positions=q,spline=spline,duration=timing["window"],paint=True,
         cruise_speed=timing["speed"],ramp=0.,speed_profile=SIDE_ADAPTIVE_PROFILE,
         side_max_speed=min(SIDE_MAX_SPEED_M_S,settings["paint_speed"]),

@@ -51,7 +51,7 @@ def projected_clock(xyz, travel_mm, alpha):
     return (1-alpha)*xyz[:,0]-alpha*travel_mm*fractions,fractions
 
 
-def target_covered(original, nozzle, witness, search, profile):
+def target_covered(original, nozzle, witness, search, profile, *, quat=None):
     """Original selected CAD point must remain in the visible spray cone."""
     target=np.asarray(original["surface_mm"],float)
     face=int(original["face"])
@@ -62,7 +62,7 @@ def target_covered(original, nozzle, witness, search, profile):
     cone=profile.get("spray_cone_angle_deg")
     if cone is None or not np.isfinite(cone) or not 0<float(cone)<150:return False
     origin=np.asarray(nozzle,float)
-    axis=Rotation.from_quat(original["quat_xyzw"]).as_matrix()[:,2]
+    axis=Rotation.from_quat(original["quat_xyzw"] if quat is None else quat).as_matrix()[:,2]
     delta=target-origin;axial=float(delta@axis)
     if axial<=0:return False
     radius=axial*math.tan(math.radians(float(cone)/2))
@@ -76,6 +76,9 @@ def target_covered(original, nozzle, witness, search, profile):
 
 def audit_fixed_baseline(part, points, search, profile, product, conveyor, stop=lambda:None):
     """Recheck coverage and actual full-window world-X path at Finish."""
+    if part.get("robot_first"):
+        from core.atx_robot_first import audit
+        return audit(part,points,search,profile,product,conveyor,stop)
     metadata=part.get("fixed_baseline")
     if metadata is None:raise ValueError("Side route lacks a fixed-baseline certificate; optimize again")
     originals=part["fixed_baseline_source_points"]
@@ -337,6 +340,7 @@ def fit_fixed_baseline(part, points, search, profile, product, conveyor, maximum
                     audit_fixed_baseline(result,shifted,search,profile,product,conveyor,stop)
                     if dynamics is None:return result
                     from core.atx_side_dynamics import rank,passed
+                    dynamics.search=search
                     dynamics.assess(result)
                     tested+=1
                     if best is None or rank(result)<rank(best):best=result

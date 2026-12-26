@@ -223,19 +223,34 @@ not three independently running MoveIt sessions.
   unchanged exact CPU and live MoveIt certification. See
   [GPU acceleration](reachability/GPU_ACCELERATION.md).
 - Apply the selected ATX groups and finish the spray path. Run **ANALYSE TRAJECTORY 2** for the fixed-X preflight, or **ANALYSE TRAJECTORY 3** to search candidate X stations. Then run **ANALYSE TRAJECTORY 4** for moving-conveyor painting validation and the matched compensated CSV/joint JSON.
-- **OPTIMIZE SIDE SURFACE** now ranks coverage-preserving CAD routes by
-  predicted task-space smoothness and actual six-axis compensated IK/dynamic
-  and surface proposals, before applying a route. It compares alternatives
-  in the selected X area using the current model/TCP and planning limits,
-  then attempts geometry-first guide recovery and local clock optimization.
-  An unresolved supported-model route is kept preview-only with its original
-  anchors and timing diagnostics; no partial motion job is generated to hide
-  a numerical failure. A frozen-path duration estimate is not a feasibility
-  bound. Revise the selected X area or conveyor speed and optimize again if
-  necessary. This is a bounded **numerical paint preflight only** (no MoveIt
-  collision/transfer certificate); live AT2/AT4/AT5 checks remain mandatory.
-  Unsupported analytical chains/row counts retain the explicit provisional
-  AT2/AT4 fallback rather than inventing a six-axis certificate.
+- **OPTIMIZE SIDE SURFACE** (AUBO i5) now runs a robot-first optimizer:
+  global candidate stroke order, analytical IK branch seeds, cubic joint
+  B-spline control points, and alternative fixed-window arrival clocks.
+  It jointly proposes nozzle position, spray direction, standoff and smooth
+  full-stroke motion. Physical surface rows and all original CAD targets
+  remain mandatory; synthetic gap rows retain their original provenance.
+  Qualified CuPy accelerates batched FP64 FK/Jacobians for each full-path
+  solve; the sparse trust-region optimizer runs on CPU. Automatic CPU
+  fallback uses the same arithmetic. No cuRobo/PyTorch installation is required.
+  Candidate dynamic hulls, actual CAD ray/tilt/standoff/visibility/gun and
+  segment checks, original target coverage, exact selected X window and
+  speed cap, and independent dense numerical painting checks are mandatory.
+  Added CAD guide samples preserve every original row and source ID.
+  A validated numerical proposal stores a non-uniform per-row arrival
+  clock and non-executable IK hints; Finish re-audits CAD, and AT2 rechecks
+  hint FK/limits and every live MoveIt collision at its actual conveyor X.
+  AT4 independently repeats exact continuous dynamics, paint geometry,
+  speed, corridor and moving collision validation; AT5 remains mandatory.
+  The earlier fixed-baseline numerical optimizer remains an independent
+  fallback; unresolved routes stay preview-only. A numerical pass is never
+  a live RViz/MoveIt, paint-deposition or hardware certificate.
+  The optimizer is bounded (short candidate screens, up to 65 s for the
+  selected group's numerical refinement plus CAD/route searches). Use the
+  existing compute setting or `AUBO_COMPUTE_BACKEND=cpu` to force CPU.
+  For an authorized local AT4 failure archive, run
+  `python reachability/ATX_Robot_First_Benchmark.py PATH_TO_ARCHIVE.zip --current-i5-profile`.
+  The diagnostic reports numerical hypotheses only (archives contain no CAD
+  mesh); it does not export motion files or certify a physical ray.
 - On baseline-first moving side strokes, AT4 tries a global acceleration-aware
   phase clock for the verified six-axis coaxial AUBO model before the generic
   adaptive clock search. Each new arrival requires fresh exact moving IK.

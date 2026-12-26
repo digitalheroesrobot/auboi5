@@ -430,7 +430,7 @@ class ATXPoseReport(QDialog):
                 color=colors[i%len(colors)]
                 local,anchor_indices=side_part_points(part,route["_standard_strokes"],by_id)
                 line=(compensated_guide_points(local,self.product,part["start_x_m"],
-                       baseline["conveyor_mm_s"]/1000.,part["speed_mm_s"]) if compensated
+                       baseline["conveyor_mm_s"]/1000.,part["speed_mm_s"],clock=part.get("robot_first_clock_s")) if compensated
                       else preview_world_points(local,matrix))
                 if virtual:
                     line=virtual_aligned_points(preview_world_points(local,matrix),baseline["world_x_m"])

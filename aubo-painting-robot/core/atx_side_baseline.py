@@ -444,6 +444,7 @@ def recover_continuous_baseline(part_sets, tracks, guides, by_id, pose_index,
                    candidate["length_mm"])
             if quality is None or score<quality:best,quality=candidate,score
     if best is None:return None
+    if best.get("robot_first"):return best
     # The verified unshifted geometry is a usable recovery. Try compression
     # ONLY for this chosen route, not hundreds of expensive candidate fits.
     from core.atx_side_fixed_baseline import fit_fixed_baseline,baseline_risk
@@ -620,6 +621,9 @@ def coverage_graph_route(tracks, guides, by_id, pose_index, grid, passed, occupi
             if best is None or rank(fitted)<rank(best):best=fitted
         if attempts>=24:break
     if best is None:return None
+    if best.get("robot_first"):
+        best["coverage_graph"]=True
+        return best
     seed=dict(best,source_anchor_brackets={k:brackets[k] for k in best["pose_ids"]})
     refined=fit_fixed_baseline(seed,best["fixed_baseline_source_points"],search,profile,
         product,conveyor,maximum,500.,stop,compression_values=(1.,.8,.6,.4,.2,0.),dynamics=dynamics)

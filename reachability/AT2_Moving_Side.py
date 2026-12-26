@@ -15,7 +15,7 @@ from Painting_Plan import model_signature
 
 STATUS="MOVING_SIDE_POSE_PREFLIGHT"
 
-def source_clock(poses,window,speed):
+def source_clock(poses,window,speed,*,rows=None,maximum_speed=.350):
     p=np.asarray(poses,float)
     if p.ndim!=2 or p.shape[1]!=7 or not 2<=len(p)<=2048 or not np.isfinite(p).all():
         raise PlanRejected("Invalid moving side source poses")
@@ -23,6 +23,19 @@ def source_clock(poses,window,speed):
     if (not np.isfinite([window,speed]).all() or min(window,speed)<=0
             or np.any(ds<=1e-8) or not np.isclose(ds.sum()/window,speed,rtol=1e-6,atol=1e-8)):
         raise PlanRejected("Moving side source length does not match immutable ATX timing")
+    if rows is not None and any("_atx_side_robot_first" in r or "_atx_side_source_time_s" in r or "_atx_side_robot_first_seed_rad" in r for r in rows):
+        if len(rows)!=len(p) or not all(r.get("_atx_side_robot_first") is True for r in rows):
+            raise PlanRejected("Incomplete robot-first side clock provenance")
+        try:
+            t=np.asarray([r["_atx_side_source_time_s"] for r in rows],float)
+        except (KeyError,TypeError,ValueError) as exc:
+            raise PlanRejected("Invalid robot-first side clock") from exc
+        cap=min(.350,float(maximum_speed))
+        if (t.shape!=(len(p),) or not np.isfinite(t).all() or t[0]!=0. or
+                abs(t[-1]-window)>1e-8 or np.any(np.diff(t)<=0.) or
+                not 0.<cap<=.350 or np.any(ds/np.diff(t)>cap+1e-8)):
+            raise PlanRejected("Robot-first side arrivals violate selected window or TCP speed cap")
+        return t
     return np.r_[0.,np.cumsum(ds)]/ds.sum()*window
 
 def eligible(rows):
@@ -37,7 +50,7 @@ def eligible(rows):
         and len({(r.get("group_id"),r.get("stroke_id")) for r in rows})==1)
 
 def solve_moving(model,poses,clock,axis,conveyor,initial,velocity,acceleration,
-                 roll,stop,valid,*,budget=None,start_x=None):
+                 roll,stop,valid,*,budget=None,start_x=None,preferred=None):
     poses=np.asarray(poses,float);clock=np.asarray(clock,float)
     moving=poses.copy();moving[:,:3]+=clock[:,None]*conveyor*np.asarray(axis)
     targets=[SimpleNamespace(row_index=i+1,**dict(zip("x y z qx qy qz qw".split(),p)))
@@ -56,6 +69,26 @@ def solve_moving(model,poses,clock,axis,conveyor,initial,velocity,acceleration,
     # Check each complete path immediately. Large strokes must not exhaust
     # the IK budget generating unused candidates before MoveIt is consulted.
     def candidates():
+        # ATX robot-first joint values are only a seed. Recheck every pose,
+        # limit, continuity and permitted roll before the unchanged live
+        # collision/state-validity loop; fall back to regular IK if rejected.
+        if preferred is not None and six_axis:
+            try:q=np.asarray(preferred,float)
+            except (ValueError,TypeError):q=np.empty((0,6))
+            if (q.shape==(len(moving),6) and np.isfinite(q).all()
+                    and np.all(q>=model.lower) and np.all(q<=model.upper)
+                    and np.max(np.abs(np.diff(q,axis=0)))<=.26+1e-9):
+                path=[]
+                from Waypoint_Alternatives import axial_roll_deg
+                rotations=Rotation.from_quat(moving[:,3:]).as_matrix()
+                for j,p,r in zip(q,moving[:,:3],rotations):
+                    stop()
+                    actual,orientation,*_=model.fk(j)
+                    ep=float(np.linalg.norm(actual-p));ea=float(np.linalg.norm(orientation[:,2]-r[:,2]))
+                    roll_error=float(axial_roll_deg(r,orientation))
+                    if ep>1e-5 or ea>1e-4 or abs(roll_error)>roll+1e-6:break
+                    path.append((j,roll_error,ep,ea))
+                if len(path)==len(moving):yield path
         # The verified coaxial AUBO chain admits a finite geometric branch
         # enumeration. Test those exact candidates before generic numerical IK.
         if six_axis:
@@ -129,7 +162,7 @@ def preflight(session,request,stop=lambda:None):
     local=np.asarray([r["nozzle_point_product"] for r in rows],float)*settings["scale"]
     rotations=rot@Rotation.from_quat([r["quaternion_product_xyzw"] for r in rows]).as_matrix()
     poses=np.c_[local@rot.T+transform[:3,3],Rotation.from_matrix(rotations).as_quat()]
-    clock=source_clock(poses,timing["window"],timing["speed"])
+    clock=source_clock(poses,timing["window"],timing["speed"],rows=rows,maximum_speed=settings["paint_speed"])
     corridor=side_corridor(rows,transform,x,axis)
     description=session.read_description("move_group")
     model=AxialIK(description,session.frame,TCP_LINK,LEFT_JOINTS)
@@ -159,7 +192,9 @@ def preflight(session,request,stop=lambda:None):
             return bool(good)
         try:
             q=solve_moving(model,poses,clock,axis,settings["conveyor"],session.arm,v,a,
-                           request["roll"],stop,valid,start_x=x)
+                           request["roll"],stop,valid,start_x=x,
+                           preferred=[r.get("_atx_side_robot_first_seed_rad") for r in rows]
+                           if all(r.get("_atx_side_robot_first") is True for r in rows) else None)
         except PlanRejected as exc:
             # Exact model, timing and targets make the failed numerical IK
             # case reproducible without copying the CAD or starting ROS.

@@ -664,6 +664,7 @@ def recheck_edited_side(rows,vertices,faces,labels,allowed,profile,spacing,tilt,
         # baseline anchor correspondence, not the assigned conveyor window.
         for key in ("_atx_side_edited","_atx_side_fixed_baseline","_atx_side_baseline_first","_atx_side_original_anchor_ids",
                     "_atx_side_original_nozzle_mm","_atx_side_original_surface_mm","_atx_side_original_face",
+                    "_atx_side_robot_first","_atx_side_source_time_s","_atx_side_robot_first_seed_rad",
                     "_reachability_status","_fixed_x_dynamic_status","_standard_guide"):
             r.pop(key,None)
         r["_atx_side_baseline_status"]="MANUAL_EDIT_CAD_RECHECKED"
@@ -998,6 +999,16 @@ def finish_sparse_groups(records,vertices,faces,labels,allowed,profile,spacing,t
                         if ref.get("side_gap_connector") is True:
                             row.update(surface_point_source="SIDE_SPRAY_ON_CONNECTOR",
                                        _atx_side_gap_connector=True)
+                if part.get("robot_first"):
+                    clock=part["robot_first_clock_s"]
+                    if len(clock)!=len(expanded):raise ValueError("Robot-first dense clock count changed")
+                    stamp=float(expanded[0]["timestamp"]);origin=float(expanded[0]["t_product_s"])
+                    seeds=part["robot_first_joint_seed_rad"]
+                    if len(seeds)!=len(expanded):raise ValueError("Robot-first seed count changed")
+                    for row,t,seed in zip(expanded,clock,seeds):
+                        row.update(_atx_side_robot_first=True,_atx_side_source_time_s=float(t),
+                                   _atx_side_robot_first_seed_rad=list(seed),
+                                   timestamp=stamp+float(t),t_product_s=origin+float(t))
                 for r in expanded:
                     r["_atx_side_start_time_s"]=(start-float(route["start_x_m"]))/conveyor
                     r["_atx_side_gap_before_s"]=float(part.get("spray_off_gap_before_s",0.))
