@@ -578,11 +578,17 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
         # CAD-checked rounded spray-on connection whenever the complete
         # retained route fits its conveyor brackets. Keep disjoint fallbacks.
         baseline_first_status="NO_CAD_CONTEXT"
+        dynamics=None;dynamic_failure=None
         if connection_context is not None:
             from core.atx_group_connection import ConnectionSearch
             from core.atx_side_continuous import connect_side_runs,part_points
             from core.atx_side_baseline import full_vertical_parts,baseline_first_route
             vertices,faces,labels,allowed,profile,spacing,tilt=connection_context
+            from core.atx_side_dynamics import SideDynamics,rank as dynamics_rank,passed as dynamics_passed
+            # Six-axis AUBO catalogues only. Other robot families keep their
+            # original scheduling contract; no inferred joint limits.
+            if catalogue.get("robot_family")=="aubo_i5_proxy":
+                dynamics=SideDynamics(catalogue,profile,tilt,conveyor,maximum,stop)
             turn_search=connection_search()
             pose_index={p["pose_id"]:i for i,p in enumerate(poses)}
             def connect(parts):
@@ -610,7 +616,7 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
             primary=baseline_first_route([maximal,partials,combined],geometry["strokes"],by_id,pose_index,
                 grid,passed,occupied,lo,hi,product,conveyor,maximum,turn_search,stop,reachable,
                 [q for row in old_points if row for q in row],
-                fixed_context=(profile,corridor_mm)) if all(row is not None for row in old_points) else None
+                fixed_context=(profile,corridor_mm),dynamics=dynamics) if all(row is not None for row in old_points) else None
             # Baseline width is a preference, never an admission threshold
             # for a full-coverage route. Search the complete existing
             # envelope BEFORE trying a smaller set of targets. The 500 mm
@@ -622,11 +628,11 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
             def coverage_rank(part):
                 ids=set(part["pose_ids"])
                 return (-len(ids),-len({by_id[k].get("standard_stroke_index") for k in ids}),
-                        baseline_risk(part),part["fixed_baseline"]["max_deviation_mm"],part["length_mm"])
-            if primary is None or baseline_risk(primary)!=(0,0,0.):
+                        dynamics_rank(part),baseline_risk(part),part["fixed_baseline"]["max_deviation_mm"],part["length_mm"])
+            if primary is None or baseline_risk(primary)!=(0,0,0.) or (dynamics is not None and not dynamics_passed(primary)):
                 wider=baseline_first_route(all_sets,geometry["strokes"],by_id,pose_index,
                     grid,passed,occupied,lo,hi,product,conveyor,maximum,turn_search,stop,reachable,
-                    fixed_context=(profile,search_width))
+                    fixed_context=(profile,search_width),dynamics=dynamics)
                 if wider is not None and (primary is None or coverage_rank(wider)<coverage_rank(primary)):
                     primary=wider
             if primary is None:
@@ -663,21 +669,21 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
                     if primary is not None and count<len(set(primary["pose_ids"])):continue
                     candidate=baseline_first_route([sub],geometry["strokes"],by_id,pose_index,
                         grid,passed,occupied,lo,hi,product,conveyor,maximum,turn_search,stop,ids,
-                        fixed_context=(profile,search_width))
+                        fixed_context=(profile,search_width),dynamics=dynamics)
                     if candidate is not None and (primary is None or coverage_rank(candidate)<coverage_rank(primary)):
                         primary=candidate
             if primary is None or not reachable<=set(primary["pose_ids"]):
                 from core.atx_side_baseline import coverage_graph_route
                 graph=coverage_graph_route(tracks,geometry["strokes"],by_id,pose_index,
                     grid,passed,occupied,lo,hi,product,conveyor,maximum,turn_search,stop,
-                    reachable,profile,corridor_mm,len(set(primary["pose_ids"])) if primary else 0)
+                    reachable,profile,corridor_mm,len(set(primary["pose_ids"])) if primary else 0,dynamics=dynamics)
                 if graph is not None and (primary is None or coverage_rank(graph)<coverage_rank(primary)):
                     primary=graph
             if primary is None or not reachable<=set(primary["pose_ids"]):
                 from core.atx_side_baseline import recover_continuous_baseline
                 recovery=recover_continuous_baseline(all_sets,tracks,
                     geometry["strokes"],by_id,pose_index,grid,passed,occupied,lo,hi,
-                    product,conveyor,maximum,turn_search,stop,reachable,profile,corridor_mm)
+                    product,conveyor,maximum,turn_search,stop,reachable,profile,corridor_mm,dynamics=dynamics)
                 if recovery is not None and (primary is None or coverage_rank(recovery)<coverage_rank(primary)):
                     primary=recovery
             if primary is not None:
@@ -751,7 +757,7 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
                     from core.atx_side_fixed_baseline import fit_fixed_baseline
                     points=part_points(part,geometry["strokes"],by_id)
                     fitted=fit_fixed_baseline(part,points,turn_search,profile,product,conveyor,
-                        maximum,500.,stop) if points else None
+                        maximum,500.,stop,dynamics=dynamics) if points else None
                     if fitted is not None:
                         part=fitted;partials=[part]
                 if part.get("fixed_baseline"):
@@ -769,6 +775,16 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
                                     adaptive_baseline=bool(part.get("adaptive_baseline")))
                 else:baseline_first_status="DISCONNECTED_FALLBACK"
         continuous_ready=(not continuous_only or baseline_first_status in ("FULL_WINDOW_SINGLE_RUN","PARTIAL_WINDOW_SINGLE_RUN"))
+        if continuous_ready and dynamics is not None:
+            # Preserve full coverage and the exact selected window. An
+            # unresolved numerical proposal is preview-only, not an AT2 job.
+            # Final refinement receives a separate bounded search budget.
+            part=partials[0]
+            dynamics.assess(part,refine=True)
+            from core.atx_side_dynamics import describe
+            if not dynamics_passed(part) and part["side_dynamics"].get("status")!="UNSUPPORTED":
+                dynamic_failure=describe(part["side_dynamics"],conveyor)
+                continuous_ready=False
         # Store the exact common clock, including idle gaps. It is not a
         # fabricated inter-stroke robot transfer. Preserve the selected origin.
         cursor=float(grid[lo])
@@ -800,6 +816,7 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
             spray_off_time_s=max(0.,available_s-sum(p["painting_time_s"] for p in partials)),
             continuous_connection_count=sum(p.get("connected_stroke_count",1)-1 for p in partials),
             baseline_first_status=baseline_first_status,continuous_only=continuous_only,
+            **({"side_dynamics":partials[0]["side_dynamics"]} if dynamics is not None and partials[0].get("side_dynamics") else {}),
             side_baseline=dict(baseline,corridor_mm=(baseline.get("effective_corridor_mm",corridor_mm) if baseline.get("fixed_baseline") else
                 min(500.,max(corridor_mm,baseline["span_mm"]/2.+1.))),target_corridor_mm=corridor_mm,
                 max_vertical_angle_deg=MAX_VERTICAL_ANGLE_DEG,search_limited=limited,
@@ -817,9 +834,9 @@ def select_side_groups(catalogue, gids, selected_windows, reserved=(), *, stop=l
                 total=sum(a["surface_id"]==p for a in source)) for p in patches]))
         if not continuous_ready:
             preview=ready.pop()
-            preview.update(preview_only=True,baseline_first_status="CONTINUOUS_ROUTE_UNRESOLVED")
+            preview.update(preview_only=True,baseline_first_status=("NUMERICAL_ROUTE_UNRESOLVED" if dynamic_failure else "CONTINUOUS_ROUTE_UNRESOLVED"))
             failed.append(dict(group=gid,
-                reason="No continuous CAD-checked spray-on route fits this conveyor window after coverage-first baseline search. Original targets remain available for reanalysis. Check selected CAD surfaces and change X area if necessary; unsafe trial strokes remain preview-only.",
+                reason=dynamic_failure or "No continuous CAD-checked spray-on route fits this conveyor window after coverage-first baseline search. Original targets remain available for reanalysis. Check selected CAD surfaces and change X area if necessary; unsafe trial strokes remain preview-only.",
                 preview_route=preview))
     return ready,failed
 

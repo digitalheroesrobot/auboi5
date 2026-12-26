@@ -223,6 +223,19 @@ not three independently running MoveIt sessions.
   unchanged exact CPU and live MoveIt certification. See
   [GPU acceleration](reachability/GPU_ACCELERATION.md).
 - Apply the selected ATX groups and finish the spray path. Run **ANALYSE TRAJECTORY 2** for the fixed-X preflight, or **ANALYSE TRAJECTORY 3** to search candidate X stations. Then run **ANALYSE TRAJECTORY 4** for moving-conveyor painting validation and the matched compensated CSV/joint JSON.
+- **OPTIMIZE SIDE SURFACE** now ranks coverage-preserving CAD routes by
+  predicted task-space smoothness and actual six-axis compensated IK/dynamic
+  and surface proposals, before applying a route. It compares alternatives
+  in the selected X area using the current model/TCP and planning limits,
+  then attempts geometry-first guide recovery and local clock optimization.
+  An unresolved supported-model route is kept preview-only with its original
+  anchors and timing diagnostics; no partial motion job is generated to hide
+  a numerical failure. A frozen-path duration estimate is not a feasibility
+  bound. Revise the selected X area or conveyor speed and optimize again if
+  necessary. This is a bounded **numerical paint preflight only** (no MoveIt
+  collision/transfer certificate); live AT2/AT4/AT5 checks remain mandatory.
+  Unsupported analytical chains/row counts retain the explicit provisional
+  AT2/AT4 fallback rather than inventing a six-axis certificate.
 - On baseline-first moving side strokes, AT4 tries a global acceleration-aware
   phase clock for the verified six-axis coaxial AUBO model before the generic
   adaptive clock search. Each new arrival requires fresh exact moving IK.

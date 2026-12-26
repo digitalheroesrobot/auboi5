@@ -267,7 +267,7 @@ def _correct_guide_roll(model,poses,t,u,q,full_pose_solver,stop):
 
 
 def geometry_guided_candidates(model,poses,clock,seed,limits,velocity,offset,cap,corridor,
-                              surface,stop,log,deadline,*,rounds=75,full_pose_solver=None,axial_roll_free=False):
+                              surface,stop,log,deadline,*,rounds=75,full_pose_solver=None,axial_roll_free=False,geometry_first=False):
     """Alternating geometry defect correction and constrained clock proposals."""
     if surface is None or not hasattr(model,"solve") or not 4<=len(clock)<=512:
         return
@@ -330,7 +330,11 @@ def geometry_guided_candidates(model,poses,clock,seed,limits,velocity,offset,cap
             log(f"[AT4 SIDE GEOMETRY] trial {iteration+1}: {len(poses)} source witnesses, "
                 f"{len(t)-len(poses)} intermediate guides; dynamic hull ratio {peak:.3f}; "
                 f"unchanged window {duration:.6f}s")
-            if peak<=1.2:
+            if geometry_first and peak>1.00001:
+                # Upstream screening may compare a geometry proposal before
+                # dynamics pass. Ordinary AT4 never sees these extra yields.
+                yield curve,anchors.copy()
+            if peak<=1.2 or (geometry_first and len(t)==len(poses)):
                 if peak<=1.00001:
                     yield curve,anchors.copy()
                     # A candidate can pass joint and spray geometry tests

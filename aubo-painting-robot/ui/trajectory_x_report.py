@@ -355,6 +355,9 @@ class ATXPoseReport(QDialog):
                       else "PARTIAL COVERAGE: one checked full-window spray-on run; remaining targets retained for reanalysis. "
                       if status=="PARTIAL_WINDOW_SINGLE_RUN" else "Not schedulable as one checked spray-on run. Separate trial strokes are preview-only, not exportable. "
                       if status=="CONTINUOUS_ROUTE_UNRESOLVED" else "")
+            if route.get("side_dynamics"):
+                from core.atx_side_dynamics import describe
+                strategy+=describe(route["side_dynamics"],baseline["conveyor_mm_s"]/1000.)+" "
             if baseline and baseline.get("adaptive_baseline"):
                 strategy+=f"Coverage-first baseline: actual planned envelope ±{baseline['corridor_mm']:.1f} mm; no preset width limit. "
             if single and not route["side_partials"][0].get("stationary_start_checked",True):

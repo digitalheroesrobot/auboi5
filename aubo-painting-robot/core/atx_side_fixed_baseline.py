@@ -229,7 +229,7 @@ def rephase_gap_connectors(source,local):
     return updated if changed else None
 
 
-def fit_fixed_baseline(part, points, search, profile, product, conveyor, maximum, corridor_mm, stop, *, compression_values=None):
+def fit_fixed_baseline(part, points, search, profile, product, conveyor, maximum, corridor_mm, stop, *, compression_values=None, dynamics=None):
     """Choose strongest feasible compression, then minimum actual deviation.
 
     No original targets are removed. If not even a bounded deviation can
@@ -276,6 +276,16 @@ def fit_fixed_baseline(part, points, search, profile, product, conveyor, maximum
                 equivalent+(end-start)*fractions) if part.get("stationary_reach_brackets") else (0,0,0.)
             proposals.append((risk,deviation,shift,-alpha,center,local,length,speed))
     proposals.sort(key=lambda p:(p[0],round(p[1],7),*p[2:5]))
+    if dynamics is not None and proposals:
+        # Try weaker compression too: the narrowest projected baseline is
+        # not necessarily the easiest joint motion. Every alternative still
+        # undergoes exactly the original CAD, coverage and corridor audit.
+        alpha=proposals[0][3]
+        distinct=next((i for i,p in enumerate(proposals)
+                       if abs(p[3]-alpha)>=.20-1e-9),None)
+        if distinct is not None:
+            proposals.insert(1,proposals.pop(distinct))
+    best=None;tested=0
     for risk,deviation,shift,negative_alpha,center,local,length,speed in proposals:
         stop()
         regularized=rephase_gap_connectors(source,local) if part.get("endpoint_first") else None
@@ -325,7 +335,15 @@ def fit_fixed_baseline(part, points, search, profile, product, conveyor, maximum
                     result["baseline_first"]=True
                     if shift>1e-6:result["stationary_start_checked"]=False
                     audit_fixed_baseline(result,shifted,search,profile,product,conveyor,stop)
-                    return result
+                    if dynamics is None:return result
+                    from core.atx_side_dynamics import rank,passed
+                    dynamics.assess(result)
+                    tested+=1
+                    if best is None or rank(result)<rank(best):best=result
+                    # Keep the original baseline preference on equal evidence.
+                    # Try a few CAD-checked compression/connector variants;
+                    # never accept a worse one merely because it looks straighter.
+                    if passed(best) or tested>=3:return best
             except ValueError:
                 continue
-    return None
+    return best
