@@ -227,11 +227,17 @@ class AuboWindow(MainWindow):
     def _gate(self):
         # The original analysis implementations and callbacks remain in place;
         # only this new AUBO window prevents entry into the legacy runtime.
-        for name in ("standard_waypoints_button","analyse_trajectory_button","standard_waypoint_report_button"):
-            button=getattr(self,name,None)
-            if button is not None:
-                button.setEnabled(False)
-                button.setToolTip(REASON)
+        # The nominal standard waypoint preview and its report are now
+        # geometry-only and safe for six-axis AUBO. Leave their enabled state
+        # under MainWindow's normal CAD/workflow gate, even during startup.
+        button=getattr(self,"standard_waypoints_button",None)
+        if button is not None:
+            button.setToolTip("Generate all nominal surface targets; no MoveIt or IK required. Run ATX separately for AUBO validation.")
+        # Continue blocking the legacy seven-axis analysis runtime.
+        button=getattr(self,"analyse_trajectory_button",None)
+        if button is not None:
+            button.setEnabled(False)
+            button.setToolTip(REASON)
         if getattr(self,"_simulation_starting",False):
             for name in ("analyse_trajectory_2_button","analyse_trajectory_3_button",
                          "analyse_trajectory_4_button","analyse_trajectory_5_button","runtime_retry_button"):
@@ -257,7 +263,9 @@ class AuboWindow(MainWindow):
         QMessageBox.information(self,"AUBO integration",REASON)
         return False
 
-    _generate_standard_waypoints = _blocked
+    # Inherit the new geometry-only generator and report. The optional
+    # legacy route-candidate worker must never start on AUBO; use ATX instead.
+    _start_standard_checked_candidates = _blocked
     def _analyse_interactive_trajectory(self, *, fixed_x=False, **kwargs):
         if not fixed_x:
             return self._blocked()

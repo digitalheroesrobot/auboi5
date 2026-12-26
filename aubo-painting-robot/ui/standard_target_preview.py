@@ -22,6 +22,9 @@ class StandardTargetPreview(QDialog):
         note=QLabel("All design targets are shown, including potentially obstructed or unreachable targets. "
                     "This is ideal geometric coverage, not validated coating or a connected robot trajectory. "
                     "No automatic removal, IK, wall or collision screening has occurred.")
+        aubo=bool(getattr(parent,"aubo_simulation",False))
+        if aubo:
+            note.setText(note.text()+" Close this preview and run Analyse Trajectory X for six-axis AUBO validation.")
         if result["degenerate_face_count"]:
             note.setText(note.text()+f" {result['degenerate_face_count']} zero-area triangles have no defined spray normal.")
         note.setWordWrap(True);layout.addWidget(note)
@@ -55,7 +58,7 @@ class StandardTargetPreview(QDialog):
         buttons=QHBoxLayout()
         buttons.addStretch()
         close=QPushButton("Close preview");close.clicked.connect(self.reject);buttons.addWidget(close)
-        if allow_continue:
+        if allow_continue and not aubo:
             proceed=QPushButton("Generate checked route candidates")
             proceed.setToolTip("Separate geometry and robot checks may withhold unsafe candidates. The complete nominal preview remains unchanged.")
             proceed.clicked.connect(self.accept);buttons.addWidget(proceed)

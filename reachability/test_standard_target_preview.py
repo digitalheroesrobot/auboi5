@@ -64,5 +64,31 @@ class TargetPreviewTests(unittest.TestCase):
         fn=methods["_standard_target_preview_completed"]
         self.assertTrue(any(isinstance(n,ast.Call) and isinstance(n.func,ast.Attribute) and n.func.attr=="exec" for n in ast.walk(fn)))
 
+    def test_real_aubo_gate_leaves_geometry_preview_enabled_during_moveit_startup(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        path=Path(__file__).resolve().parents[1]/"aubo-painting-robot/app/aubo_main.py"
+        cls=next(n for n in ast.parse(path.read_text()).body if isinstance(n,ast.ClassDef) and n.name=="AuboWindow")
+        gate=next(n for n in cls.body if isinstance(n,ast.FunctionDef) and n.name=="_gate")
+        env={"REASON":"legacy runtime blocked"}
+        exec(compile(ast.Module(body=[gate],type_ignores=[]),str(path),"exec"),env)
+        names=("standard_waypoints_button","standard_waypoint_report_button","analyse_trajectory_button",
+               "atx_button","analyse_trajectory_2_button","runtime_retry_button")
+        ui=SimpleNamespace(**{name:Mock() for name in names},_simulation_starting=True)
+        env["_gate"](ui)
+        ui.standard_waypoints_button.setEnabled.assert_not_called()
+        ui.standard_waypoint_report_button.setEnabled.assert_not_called()
+        ui.analyse_trajectory_button.setEnabled.assert_called_once_with(False)
+        ui.analyse_trajectory_2_button.setEnabled.assert_called_once_with(False)
+        # The subclass must inherit the pure preview, not alias it to _blocked.
+        for n in cls.body:
+            if isinstance(n,ast.FunctionDef):
+                self.assertNotEqual(n.name,"_generate_standard_waypoints")
+            if isinstance(n,ast.Assign):
+                self.assertFalse(any(isinstance(t,ast.Name) and t.id=="_generate_standard_waypoints" for t in n.targets))
+        self.assertTrue(any(isinstance(n,ast.Assign) and
+                        any(isinstance(t,ast.Name) and t.id=="_start_standard_checked_candidates" for t in n.targets)
+                        and isinstance(n.value,ast.Name) and n.value.id=="_blocked" for n in cls.body))
+
 
 if __name__=="__main__":unittest.main()
