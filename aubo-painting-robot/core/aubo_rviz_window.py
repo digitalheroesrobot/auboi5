@@ -15,9 +15,9 @@ _PARENT=re.compile(r"^\s*Parent window id:\s*(0x[0-9a-fA-F]+)",re.M)
 
 
 def requirements():
-    missing=[name for name in ("xprop","xwininfo") if shutil.which(name) is None]
+    missing=[name for name in ("xprop","xwininfo","xdotool") if shutil.which(name) is None]
     if missing:raise RuntimeError("RViz embedding requires X11 utilities: "+", ".join(missing)+
-                                  ". Install Ubuntu x11-utils and restart.")
+                                  ". Install Ubuntu x11-utils xdotool and restart.")
 
 
 def _read(*args):
@@ -79,3 +79,54 @@ def is_descendant(window,ancestor,read=_read):
         if parent==0 or parent in seen:return False
         seen.add(parent);window=parent
     return False
+
+def direct_parent(window,read=_read):
+    match=_PARENT.search(read("xwininfo","-id",hex(window),"-tree"))
+    return int(match.group(1),16) if match else None
+
+
+def owned_window_id(window,pid,read=_read):
+    """Validate the XID explicitly reported by the owned Qt5 host."""
+    if not isinstance(window,int) or window<=0 or not isinstance(pid,int) or pid<=0:
+        return False
+    props=read("xprop","-id",hex(window),"_NET_WM_PID")
+    match=_PID.search(props)
+    return match is not None and int(match.group(1))==pid
+
+
+def _command(*args):
+    try:
+        result=subprocess.run(args,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
+                              timeout=.7,check=False)
+        return result.returncode==0
+    except (OSError,subprocess.TimeoutExpired):
+        return False
+
+
+def fit_child(window,width,height,command=_command):
+    """Resize a native X11 child in physical display pixels."""
+    return (command("xdotool","windowsize",hex(window),str(max(1,width)),str(max(1,height)))
+            and command("xdotool","windowmove",hex(window),"0","0"))
+
+
+def reparent_child(window,parent,pid,width,height,read=_read,command=_command):
+    """Direct X11 embedding (the working OpenArmX approach). Never trust title."""
+    if parent<=0 or parent==window or not owned_window_id(window,pid,read):
+        return False
+    if direct_parent(window,read)!=parent:
+        if not command("xdotool","windowreparent",hex(window),hex(parent)):
+            return False
+    if not fit_child(window,width,height,command):
+        return False
+    if not command("xdotool","windowmap",hex(window)):
+        return False
+    return direct_parent(window,read)==parent
+
+
+def child_visible(window,parent,width,height,read=_read):
+    if direct_parent(window,read)!=parent:return False
+    info=read("xwininfo","-id",hex(window))
+    w=re.search(r"Width:\s*(\d+)",info)
+    h=re.search(r"Height:\s*(\d+)",info)
+    return bool(w and h and "Map State: IsViewable" in info
+                and abs(int(w.group(1))-width)<=4 and abs(int(h.group(1))-height)<=4)

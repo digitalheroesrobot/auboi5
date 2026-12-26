@@ -7,7 +7,7 @@ import time
 import unittest
 from unittest.mock import Mock
 
-from core.aubo_rviz_window import owned_main_window, is_descendant, window_candidates
+from core.aubo_rviz_window import owned_main_window, is_descendant, window_candidates, reparent_child, child_visible, fit_child
 
 
 def properties(pid,name="RViz",kind="_NET_WM_WINDOW_TYPE_NORMAL"):
@@ -54,6 +54,37 @@ class NativeWindowTests(unittest.TestCase):
         read=Mock(return_value="  Parent window id: 0x20")
         self.assertFalse(is_descendant(0x20,0x40,read))
 
+    def test_direct_reparent_uses_owned_pid_and_exact_viewport(self):
+        parent=0x1
+        commands=[]
+        def read(*args):
+            if args[0]=="xprop":return properties(99)
+            return f"Parent window id: {hex(parent)}"
+        def command(*args):
+            nonlocal parent
+            commands.append(args)
+            if args[1]=="windowreparent":parent=int(args[3],16)
+            return True
+        self.assertFalse(reparent_child(0x20,0x30,98,800,600,read,command))
+        self.assertEqual(commands,[])
+        self.assertTrue(reparent_child(0x20,0x30,99,800,600,read,command))
+        self.assertEqual(commands,[("xdotool","windowreparent","0x20","0x30"),
+            ("xdotool","windowsize","0x20","800","600"),
+            ("xdotool","windowmove","0x20","0","0"),
+            ("xdotool","windowmap","0x20")])
+
+    def test_direct_visibility_rejects_wrong_parent_hidden_and_wrong_size(self):
+        def read(parent=0x30,mapped="IsViewable",width=800):
+            return lambda *args:f"Parent window id: {hex(parent)}\nWidth: {width}\nHeight: 600\nMap State: {mapped}"
+        self.assertTrue(child_visible(0x20,0x30,800,600,read()))
+        self.assertFalse(child_visible(0x20,0x30,800,600,read(parent=1)))
+        self.assertFalse(child_visible(0x20,0x30,800,600,read(mapped="IsUnviewable")))
+        self.assertFalse(child_visible(0x20,0x30,800,600,read(width=700)))
+
+    def test_direct_reparent_does_not_accept_failed_command(self):
+        read=lambda *args:properties(99) if args[0]=="xprop" else "Parent window id: 0x1"
+        self.assertFalse(reparent_child(0x20,0x30,99,800,600,read,Mock(return_value=False)))
+
 
 class QtReplayTests(unittest.TestCase):
     @classmethod
@@ -95,6 +126,8 @@ class QtReplayTests(unittest.TestCase):
         if self.app.platformName().lower()!="xcb":
             self.skipTest("Requires X11/XWayland Qt xcb display")
         from PySide6.QtWidgets import QMainWindow,QTabWidget,QWidget
+        from core.aubo_rviz_window import requirements
+        requirements()
         from ui.aubo_replay_dialog import AuboReplayPanel
         host=QMainWindow()
         tabs=QTabWidget();cad=QWidget()
@@ -118,11 +151,11 @@ class QtReplayTests(unittest.TestCase):
                 self.app.processEvents();time.sleep(.05)
             self.assertTrue(panel.embedded)
             self.assertTrue(panel.ready)
-            self.assertTrue(is_descendant(xid,int(host.winId())))
+            self.assertTrue(is_descendant(xid,int(panel.host.winId())))
             tabs.setCurrentWidget(cad);self.app.processEvents()
             tabs.setCurrentWidget(panel);self.app.processEvents()
             self.assertEqual(panel.rviz_xid,xid)
-            self.assertTrue(is_descendant(xid,int(host.winId())))
+            self.assertTrue(is_descendant(xid,int(panel.host.winId())))
         finally:
             child.terminate()
             try:child.wait(timeout=3)

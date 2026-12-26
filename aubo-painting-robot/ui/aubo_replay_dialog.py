@@ -7,8 +7,8 @@ import tempfile
 import time
 
 import numpy as np
-from PySide6.QtCore import Qt, QProcess, QProcessEnvironment, QTimer
-from PySide6.QtGui import QGuiApplication, QWindow
+from PySide6.QtCore import Qt, QProcess, QProcessEnvironment, QTimer, QEvent
+from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel,
                                 QPushButton, QFileDialog, QSlider, QMessageBox,
                                 QSizePolicy)
@@ -16,7 +16,7 @@ from auboi5_painting_moveit.tcp import model_identity
 from core.aubo_preview import load_model
 from core.aubo_replay import STATIONS
 from core.aubo_rviz import DOMAIN, base_matrix
-from core.aubo_rviz_window import is_descendant, requirements
+from core.aubo_rviz_window import (requirements, direct_parent, reparent_child, fit_child, child_visible, owned_window_id)
 
 
 class AuboReplayPanel(QWidget):
@@ -30,7 +30,6 @@ class AuboReplayPanel(QWidget):
         super().__init__(parent)
         self.snapshot=snapshot
         self.process=None;self.temp=None
-        self.foreign=None;self.container=None
         self.ready=False;self.worker_ready=False;self.embedded=False
         self.playing=False;self.closing=False
         self.duration=0.;self.output="";self.tail=""
@@ -90,6 +89,9 @@ class AuboReplayPanel(QWidget):
         timeline.addWidget(self.time_label)
         layout.addLayout(timeline)
         self.host=QWidget()
+        self.host.setAttribute(Qt.WidgetAttribute.WA_NativeWindow,True)
+        self.host.setStyleSheet("background: #182331;")
+        self.host.installEventFilter(self)
         self.host.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Expanding)
         self.host.setMinimumHeight(230)
         self.host_layout=QVBoxLayout(self.host)
@@ -139,6 +141,7 @@ class AuboReplayPanel(QWidget):
                 config["product_matrix"]=np.asarray(matrix,float).tolist()
             (directory/"settings.json").write_text(json.dumps(config,allow_nan=False))
             self.output=self.tail=""
+            self.host.winId()
             self.worker_ready=self.embedded=self.ready=self.playing=False
             self.rviz_pid=self.rviz_xid=None
             self.duration=0.
@@ -176,35 +179,55 @@ class AuboReplayPanel(QWidget):
         path,_=QFileDialog.getOpenFileName(self,f"Load {station.upper()} AT4 CSV","","AT4 CSV (*.csv)")
         if path:self.send("load",station=station,path=path)
 
+    def viewport_size(self):
+        scale=float(self.host.devicePixelRatioF())
+        return max(1,round(self.host.width()*scale)),max(1,round(self.host.height()*scale))
+
     def attach_window(self,pid,xid):
         if (self.closing or not isinstance(pid,int) or pid<=0 or self.rviz_pid!=pid
-                or not isinstance(xid,int) or xid<=0 or self.foreign is not None):
+                or not isinstance(xid,int) or xid<=0 or self.rviz_xid is not None):
             raise RuntimeError("Unexpected native RViz window identity")
-        # The worker obtained this XID from the actual child PID. Qt wraps
-        # that foreign window; it does not create a new or fake renderer.
-        self.foreign=QWindow.fromWinId(xid)
-        if self.foreign is None:raise RuntimeError("Qt could not wrap the native RViz window")
-        self.container=QWidget.createWindowContainer(self.foreign,self.host)
-        self.container.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self.container.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Expanding)
-        self.placeholder.hide()
-        self.host_layout.addWidget(self.container,1)
-        self.container.show()
         self.rviz_xid=xid
-        self.embed_deadline=time.monotonic()+12.
+        self.embed_deadline=time.monotonic()+45.
         self.embed_timer.start()
+        self.verify_embedding()
 
     def verify_embedding(self):
         if self.closing or self.rviz_xid is None:return
-        # A hidden startup tab may defer native parenting. Do not leave
-        # a detached RViz window running indefinitely in that case.
-        if is_descendant(self.rviz_xid,int(self.window().winId())):
-            self.embedded=True
-            self.embed_timer.stop()
-            self.maybe_ready()
-        elif time.monotonic()>self.embed_deadline:
-            self.status.setText("RViz could not be embedded in this desktop session. Restart with X11/XWayland (Qt xcb).")
+        if self.embedded:
+            return
+        parent=int(self.host.winId())
+        width,height=self.viewport_size()
+        if reparent_child(self.rviz_xid,parent,self.rviz_pid,width,height):
+            self.placeholder.hide()
+            if self.host.isVisible() and child_visible(self.rviz_xid,parent,width,height):
+                # The Qt5 host initializes Ogre only once this native child is
+                # actually visible and sized, never as a standalone RViz UI.
+                if self.temp is not None:
+                    (Path(self.temp.name)/"rviz-attached").touch()
+                self.embedded=True
+                self.embed_timer.stop()
+                self.maybe_ready()
+                return
+        if time.monotonic()>self.embed_deadline:
+            self.status.setText("Direct RViz X11 embedding failed. Check xdotool, x11-utils and the X11 desktop.")
             self.close_session(preserve_status=True)
+
+    def eventFilter(self,obj,event):
+        if obj is self.host and event.type() in (QEvent.Type.Resize,QEvent.Type.Show):
+            if getattr(self,"embedded",False) and self.rviz_xid is not None:
+                QTimer.singleShot(0,self.fit_viewport)
+        return super().eventFilter(obj,event)
+
+    def fit_viewport(self):
+        if not self.embedded or self.closing or self.rviz_xid is None:return
+        parent=int(self.host.winId())
+        if not owned_window_id(self.rviz_xid,self.rviz_pid) or direct_parent(self.rviz_xid)!=parent:
+            self.ready=False
+            self.status.setText("RViz lost its native viewport parent; stopping the owned session.")
+            self.close_session(preserve_status=True)
+            return
+        fit_child(self.rviz_xid,*self.viewport_size())
 
     def maybe_ready(self):
         self.ready=self.worker_ready and self.embedded and not self.closing
@@ -221,7 +244,9 @@ class AuboReplayPanel(QWidget):
             try:msg=json.loads(line[len("AUBO_REPLAY "):])
             except ValueError:continue
             kind=msg.get("kind")
-            if kind=="rviz_process":
+            if kind=="building_renderer":
+                self.status.setText("First launch: building the native RViz RenderPanel host…")
+            elif kind=="rviz_process":
                 self.rviz_pid=msg.get("pid")
             elif kind=="rviz_window":
                 try:self.attach_window(msg.get("pid"),msg.get("xid"))
@@ -269,13 +294,8 @@ class AuboReplayPanel(QWidget):
         self.update_controls()
 
     def release_session(self):
-        """Destroy the wrapper after RViz exits, never its foreign X11 window."""
+        """Release the native child only after its owning process exits."""
         self.embed_timer.stop()
-        if self.container is not None:
-            self.host_layout.removeWidget(self.container)
-            self.container.hide()
-            self.container.deleteLater()
-        self.container=None;self.foreign=None
         if self.process is not None:
             self.process.deleteLater()
             self.process=None

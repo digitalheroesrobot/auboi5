@@ -306,7 +306,7 @@ not three independently running MoveIt sessions.
 
 Select the central **AUBO i5 – RViz Replay** tab or click
 **3-ROBOT RVIZ SIMULATION**. The original **CAD / 3D Viewer** tab remains
-available. The replay tab embeds the actual native ROS 2 Humble RViz window
+available. The replay tab embeds a dedicated native ROS 2 Humble RViz RenderPanel (the same Qt5 host / direct X11 child-window approach used by OpenArmX Control Station)
 on localhost-only domain **86**,
 separate from the app-owned MoveIt planning domain 85. It starts three
 independently namespaced robot_state_publisher nodes, each with the actual
@@ -314,8 +314,14 @@ verified six-axis vendor URDF and configured sprayer TCP. Their prefixed
 TF link trees share the same `world` frame and Robot Settings station
 poses. The loaded CAD product is published as an RViz mesh marker.
 
-The desktop must support X11/XWayland (Qt xcb) and have `xprop` and
-`xwininfo` available (Ubuntu package `x11-utils`). The app defaults to xcb
+The desktop must support X11/XWayland (Qt xcb) and have `xprop`,
+`xwininfo`, and `xdotool` available. On Ubuntu, install the native host build dependencies once:
+
+```bash
+sudo apt install x11-utils xdotool build-essential cmake qtbase5-dev ros-humble-rviz-common ros-humble-rviz-rendering ros-humble-rviz-default-plugins
+```
+
+The first replay launch builds the Qt5 RenderPanel into a source-versioned user cache; subsequent launches reuse it. The host never launches the standalone RViz application and initializes its RenderPanel only after its direct viewport parent and visible dimensions have been verified. The app defaults to xcb
 on Linux when DISPLAY is available; native Wayland embedding is not
 supported. The actual RViz process PID and native parent are verified.
 If embedding fails, the owned replay is stopped instead of substituting

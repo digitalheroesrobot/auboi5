@@ -5,6 +5,8 @@ JSON line control over stdin; JSON event lines prefixed AUBO_REPLAY for the GUI.
 The worker loads and verifies the original AT4 CSV/joint pair itself.
 """
 import fcntl
+import hashlib
+import shutil
 import json
 import os
 from pathlib import Path
@@ -37,6 +39,48 @@ def set_pose(pose, matrix):
     r = Rotation.from_matrix(matrix[:3,:3]).as_quat()
     pose.position.x,pose.position.y,pose.position.z = map(float,p)
     pose.orientation.x,pose.orientation.y,pose.orientation.z,pose.orientation.w = map(float,r)
+
+
+def renderer_binary(stopping):
+    """Build the host once per source revision in an isolated user cache."""
+    source=WORKSPACE/"src/auboi5_rviz_renderpanel_host"
+    digest=hashlib.sha256()
+    for path in sorted(source.rglob("*")):
+        if path.is_file():
+            digest.update(str(path.relative_to(source)).encode())
+            digest.update(path.read_bytes())
+    digest.update(os.environ.get("ROS_DISTRO","humble").encode())
+    build=Path.home()/".cache/auboi5/rviz-renderpanel"/digest.hexdigest()[:24]
+    binary=build/"rviz_renderpanel_host"
+    marker=build/"build-complete"
+    if marker.is_file() and binary.is_file() and os.access(binary,os.X_OK):
+        return binary
+    if shutil.which("cmake") is None:
+        raise RuntimeError("Install cmake, build-essential and qtbase5-dev to build the native RViz host.")
+    event("building_renderer")
+    build.mkdir(parents=True,exist_ok=True)
+    for command in (["cmake","-S",str(source),"-B",str(build),"-DCMAKE_BUILD_TYPE=Release"],
+                    ["cmake","--build",str(build),"--parallel","2"]):
+        proc=subprocess.Popen(command,stdin=subprocess.DEVNULL,start_new_session=True)
+        deadline=time.monotonic()+300.
+        try:
+            while proc.poll() is None:
+                if stopping.wait(.1):return None
+                if time.monotonic()>deadline:raise RuntimeError("Native RViz host build timed out.")
+            if proc.returncode:
+                raise RuntimeError("Native RViz host build failed. Install build-essential cmake qtbase5-dev ros-humble-rviz-common ros-humble-rviz-rendering ros-humble-rviz-default-plugins. Check build output.")
+        finally:
+            if proc.poll() is None:
+                try:os.killpg(proc.pid,signal.SIGTERM)
+                except ProcessLookupError:pass
+                try:proc.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    try:os.killpg(proc.pid,signal.SIGKILL)
+                    except ProcessLookupError:pass
+                    proc.wait()
+    if not binary.is_file():raise RuntimeError("Native RViz host build did not produce an executable.")
+    marker.touch()
+    return binary
 
 
 def run(directory):
@@ -96,8 +140,8 @@ def run(directory):
                     raise RuntimeError(f"Domain 86 is occupied: {peers}")
             if stopping.is_set():
                 return
-            def launch(package,executable,args):
-                binary = Path(get_package_prefix(package))/"lib"/package/executable
+            def launch(package,executable,args,*,binary=None):
+                if binary is None:binary = Path(get_package_prefix(package))/"lib"/package/executable
                 # Ensure child nodes also exit if their owning worker is killed.
                 bootstrap = ("import ctypes,os,signal,sys; "
                              "libc=ctypes.CDLL(None,use_errno=True); "
@@ -108,6 +152,12 @@ def run(directory):
                                         stdin=subprocess.DEVNULL)
                 children.append(proc)
                 return proc
+            embed=settings.get("embed_rviz") is True
+            if embed:
+                from core.aubo_rviz_window import requirements,owned_window_id
+                requirements()
+                host_binary=renderer_binary(stopping)
+                if host_binary is None or stopping.is_set():return
             pubs = {}
             for s in STATIONS:
                 params = directory/f"{s}.yaml"
@@ -237,17 +287,17 @@ def run(directory):
             if not verified:raise RuntimeError("Three-robot ROS TF verification timed out.")
             config=directory/"three_robots.rviz"
             config.write_text(yaml.safe_dump(rviz_config(),sort_keys=False))
-            rviz=launch("rviz2","rviz2",["-d",str(config),"-f","world"])
-            # The Qt6 application embeds the actual Qt5/RViz native window.
-            # Identify it by the exact app-owned RViz process, not by title.
-            embed=settings.get("embed_rviz") is True
             if embed:
-                from core.aubo_rviz_window import owned_main_window,requirements
-                requirements()
+                xid_file=directory/"rviz-window-id"
+                attached_file=directory/"rviz-attached"
+                rviz=launch(None,None,[str(config),str(xid_file),str(attached_file)],binary=host_binary)
                 event("rviz_process",pid=rviz.pid)
+            else:
+                # Standalone mode is only for explicit non-GUI worker use.
+                rviz=launch("rviz2","rviz2",["-d",str(config),"-f","world"])
             # RViz must actually subscribe to all three descriptions, not merely
             # have an alive process. The isolated graph has no other consumers.
-            deadline=time.monotonic()+35.
+            deadline=time.monotonic()+75.
             window_id=None
             last_window_probe=0.
             while time.monotonic()<deadline and not stopping.is_set():
@@ -256,15 +306,17 @@ def run(directory):
                 rclpy.spin_once(node,timeout_sec=.05)
                 if embed and window_id is None and time.monotonic()-last_window_probe>.25:
                     last_window_probe=time.monotonic()
-                    window_id=owned_main_window(rviz.pid)
-                    if window_id is not None:
+                    try: candidate=int(xid_file.read_text().strip())
+                    except (OSError,ValueError):candidate=0
+                    if owned_window_id(candidate,rviz.pid):
+                        window_id=candidate
                         event("rviz_window",pid=rviz.pid,xid=window_id)
-                if (not embed or window_id is not None) and all(node.count_subscribers(f"/{s}/robot_description")>0 for s in STATIONS):
+                if (not embed or (window_id is not None and attached_file.is_file())) and all(node.count_subscribers(f"/{s}/robot_description")>0 for s in STATIONS):
                     break
             else:
                 if stopping.is_set():return
                 if embed and window_id is None:
-                    raise RuntimeError("Owned RViz X11 window not found. Use an X11/XWayland desktop (Qt xcb).")
+                    raise RuntimeError("Owned RViz RenderPanel window ID could not be verified. Use an X11 desktop (Qt xcb).")
                 raise RuntimeError("RViz did not subscribe to all three robot descriptions.")
             event("ready",domain=DOMAIN,stations=list(STATIONS))
             last_state=0.

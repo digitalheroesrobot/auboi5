@@ -1,0 +1,15 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>auboi5_rviz_renderpanel_host</name>
+  <version>0.1.0</version>
+  <description>Isolated native RViz RenderPanel for AUBO three-station replay.</description>
+  <maintainer email="maintainers@openarmx.local">Painting Robot Maintainers</maintainer>
+  <license>BSD-3-Clause</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <depend>rclcpp</depend>
+  <depend>rviz_common</depend>
+  <depend>rviz_rendering</depend>
+  <depend>rviz_default_plugins</depend>
+  <depend>qtbase5-dev</depend>
+  <export><build_type>ament_cmake</build_type></export>
+</package>
