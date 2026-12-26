@@ -11,7 +11,7 @@ from PySide6.QtGui import QColor,QBrush
 from PySide6.QtWidgets import (QDialog,QVBoxLayout,QHBoxLayout,QLabel,QPushButton,
     QListWidgetItem,QDialogButtonBox,QProgressBar,QPlainTextEdit)
 from core.standard_waypoints import (patch_neighbors,connected_patches,preview_world_points,
-    visible_patch_ids,surface_list_state,PROGRESS_PREFIX)
+    visible_patch_ids,surface_list_state,PROGRESS_PREFIX,product_local_entry_view)
 from core.standard_spray_patterns import METHOD_LABELS, PREVIEW_METHOD_LABELS
 from ui.standard_selection_layout import build_surface_selection_layout,focus_surface_row,apply_surface_click
 from ui.standard_surface_picker import SurfaceClickObserver,framebuffer_position
@@ -174,10 +174,18 @@ class StandardWaypointDialog(QDialog):
         self._last_viewer_item=None
         self._checking_visibility=False
         self._closing=False
+        self._entry_product=np.asarray(world_product,float).copy()
+        self._hole_entry_views={}
+        self._allow_special_patterns=allow_special_patterns
         self.plot=QtInteractor(self)
         layout=build_surface_selection_layout(self,self.plot,{k:v for k,v in self.method_labels.items() if allow_side_surface or k!="side_surface"})
         self.group_id=layout.group_id
         self.group_hint=layout.group_hint
+        self.hole_entry_button=QPushButton("Set Hole entry from view")
+        self.hole_entry_button.setToolTip("Look into the desired entrance, then lock that side for the highlighted selected Hole surface. Orbiting later will not change it.")
+        self.hole_entry_button.clicked.connect(self.set_hole_entry_from_view)
+        self.hole_entry_button.setVisible(False)
+        layout.view_row.addWidget(self.hole_entry_button)
         self.group_id.valueChanged.connect(self.change_group_id)
         vertices=preview_world_points(vertices,world_product)
         self.mesh=pv.PolyData(vertices,np.column_stack((np.full(len(faces),3),faces)).ravel())
@@ -205,7 +213,7 @@ class StandardWaypointDialog(QDialog):
         self.default_method=layout.default_method
         self.default_method.setToolTip("Contour: existing parallel section passes; Circular: rings or cylindrical cross-sections; Internal circular/helical: verified inward cylindrical surfaces with sampled gun insertion checks; Automatic: chooses internal circular for recognized bores, circular for round exterior faces, otherwise contour. Geometry Analysis suggestions appear as editable per-surface overrides; the default applies to surfaces without an override.")
         if allow_special_patterns:
-            self.default_method.setToolTip(self.default_method.toolTip()+" Flange: select the front face; the complete approved outer rim is included. Hole: exact 25 mm insertion, 10 mm entry and 50 mm withdrawal. Dedicated guides are geometry previews only.")
+            self.default_method.setToolTip(self.default_method.toolTip()+" Flange: select the front face; the complete approved outer rim is included. Hole: select the inner surface from the intended entrance to lock that side; 25 mm insertion, 10 mm entry and 50 mm withdrawal. Dedicated guides are geometry previews only.")
         self.patch_method=layout.patch_method
         self.highlighted_label=layout.highlighted_label
         self.patch_method.setToolTip("Override the spray method for the highlighted surface only.")
@@ -362,6 +370,21 @@ class StandardWaypointDialog(QDialog):
         return {patch:self.method_overrides.get(patch,self.default_method.currentData())
                 for patch in self.selected()}
 
+    def current_entry_view(self):
+        camera=self.plot.camera
+        return product_local_entry_view(camera.GetPosition(),camera.GetDirectionOfProjection(),
+                                        camera.GetParallelProjection(),self._entry_product)
+
+    def selected_hole_entry_views(self):
+        return {p:self._hole_entry_views[p] for p,method in self.selected_methods().items()
+                if method=="hole" and p in self._hole_entry_views}
+
+    def set_hole_entry_from_view(self):
+        current=self.list.currentItem()
+        if current is not None and self.selected_methods().get(current.patch)=="hole":
+            self._hole_entry_views[current.patch]=self.current_entry_view()
+            self.refresh()
+
     def selected_painting_groups(self):
         return {patch:self.group_assignments[patch] for patch in self.selected()}
 
@@ -417,6 +440,14 @@ class StandardWaypointDialog(QDialog):
     def refresh(self,*_):
         from core.standard_waypoints import sync_surface_groups
         selected=self.selected()
+        if self._allow_special_patterns:
+            # Capture selection-time views, even when the method is changed
+            # to Hole later. Camera refreshes must not overwrite them.
+            self._hole_entry_views={p:view for p,view in self._hole_entry_views.items() if p in selected}
+            missing=selected-set(self._hole_entry_views)
+            if missing:
+                view=self.current_entry_view()
+                self._hole_entry_views.update({p:view for p in missing})
         if not self.geometry_group_mode:
             self.group_assignments=sync_surface_groups(selected,self.group_assignments)
         self.update_surface_list(selected)
@@ -427,6 +458,8 @@ class StandardWaypointDialog(QDialog):
         self.highlighted_label.setText(f"Surface {current.patch} — spray method" if highlighted else "Highlighted surface method")
         self.patch_method.setEnabled(highlighted)
         method=self.method_overrides.get(current.patch) if current is not None else None
+        hole_selected=highlighted and current.patch in selected and (method or self.default_method.currentData())=="hole"
+        self.hole_entry_button.setVisible(self._allow_special_patterns and hole_selected)
         self.patch_method.setCurrentIndex(max(0,self.patch_method.findData(method)))
         self.patch_method.blockSignals(blocked)
         if current is not None and not current.isHidden():
@@ -452,6 +485,8 @@ class StandardWaypointDialog(QDialog):
         assigned={self.group_assignments[p] for p in selected}
         message=f"{len(selected)} surfaces selected · {len(assigned)} groups"
         valid=bool(selected)
+        if self._allow_special_patterns and any(m=="hole" for m in self.selected_methods().values()):
+            message+=" · Hole entry locked to selection view"
         if self.geometry_group_mode:
             from core.painting_geometry import mixed_painting_groups
             self.select_group_button.setEnabled(highlighted)

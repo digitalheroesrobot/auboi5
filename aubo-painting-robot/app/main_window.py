@@ -7718,6 +7718,7 @@ class MainWindow(QMainWindow):
             selected=dialog.selected()
             methods=dialog.selected_methods()
             surface_groups=dialog.selected_painting_groups()
+            hole_entry_views=dialog.selected_hole_entry_views()
             profile=dict(self._get_current_spray_parameters()["sprayer_profile"])
             footprint=_calculate_spray_footprint(profile,float(profile["standoff_mm"]))
             profile["spray_cone_angle_deg"]=float(footprint["included_angle_deg"])
@@ -7743,7 +7744,7 @@ class MainWindow(QMainWindow):
             self._standard_progress_dialog.show()
             worker=OperationWorker(build_standard_target_preview,context["vertices"],faces,labels,allowed,
                 selected,profile,context["spacing"],self._standard_cancel_event,
-                surface_groups=surface_groups,methods=methods,
+                surface_groups=surface_groups,methods=methods,hole_entry_views=hole_entry_views,
                 progress_callback=lambda line:self._worker.progress.emit(line))
             worker.progress.connect(self._standard_progress_dialog.update_progress)
             worker.succeeded.connect(self._standard_target_preview_completed)

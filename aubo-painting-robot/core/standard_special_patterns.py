@@ -435,7 +435,34 @@ def hole_guide(v, f, labels, allowed, patch, cross, norms, profile, spacing, sur
     raise ValueError(f"Hole {patch}: no complete collision-checked 25 mm insertion, ring and withdrawal at the configured spray distance. No partial route retained.")
 
 
-def hole_preview_guide(v,f,labels,allowed,patch,cross,norms,profile,spacing,event):
+def selected_hole_entrance(bore, view, patch):
+    """Resolve the CAD rim on the viewing side, never a fitted-axis default.
+
+    Perspective views use the eye relative to the bore midpoint; parallel
+    views use the viewing ray (camera position is arbitrary in that mode).
+    All coordinates are product-local, so installation yaw cannot flip results.
+    """
+    message=(f"Hole {patch}: entry side is ambiguous. Look into the intended "
+             "entrance and select the surface again, or use Set Hole entry from view.")
+    if view is None:
+        raise ValueError(message)
+    axis=np.asarray(bore["axis"],float)
+    origin=np.asarray(bore["origin"],float)
+    midpoint=origin+.5*(bore["lo"]+bore["hi"])*axis
+    toward_eye=(-np.asarray(view["direction"],float) if view["parallel"] else
+                np.asarray(view["position_mm"],float)-midpoint)
+    length=np.linalg.norm(toward_eye)
+    if toward_eye.shape!=(3,) or not np.isfinite(length) or length<1e-9:
+        raise ValueError(message)
+    alignment=float(toward_eye@axis/length)
+    # Near-side-on views do not express a reliable choice of entrance.
+    if abs(alignment)<.05:
+        raise ValueError(message)
+    high=alignment>0
+    return origin+(bore["hi"] if high else bore["lo"])*axis, -axis if high else axis
+
+
+def hole_preview_guide(v,f,labels,allowed,patch,cross,norms,profile,spacing,event,entry_view=None):
     """Draw the requested path from entrance geometry alone.
 
     Unlike hole_guide this is expressly NOT a surface-matched, gun-checked
@@ -457,7 +484,7 @@ def hole_preview_guide(v,f,labels,allowed,patch,cross,norms,profile,spacing,even
     if r<=0:r=R*.25
     if not np.isfinite(r) or r<=0:
         raise ValueError(f"Hole {patch}: invalid nominal entrance radius.")
-    inward=bore["axis"]; entry=bore["origin"]+bore["lo"]*inward
+    entry,inward=selected_hole_entrance(bore,entry_view,patch)
     center=entry+HOLE_DEPTH_MM*inward
     n=max(144,int(math.ceil(2*math.pi*r/min(2.5,spacing))))
     if n+20>MAX_KNOTS:raise ValueError("Hole preview exceeds waypoint budget.")
@@ -484,10 +511,10 @@ def hole_preview_guide(v,f,labels,allowed,patch,cross,norms,profile,spacing,even
         entrance_mm=entry,depth_mm=HOLE_DEPTH_MM,tilt_from_orbit_plane_deg=90.-HOLE_PREVIEW_TILT_FROM_AXIS_DEG,
         tilt_from_bore_axis_deg=HOLE_PREVIEW_TILT_FROM_AXIS_DEG,geometry_only=True,
         coverage_evaluated=False,gun_checked=False,radius_verified=False,
-        entrance_depth_available_mm=float(bore["hi"]-bore["lo"]))
+        entrance_selection="selected_view",entrance_depth_available_mm=float(bore["hi"]-bore["lo"]))
 
 
-def design_special_guides(v,f,labels,allowed,selected,methods,groups,profile,spacing,event,progress):
+def design_special_guides(v,f,labels,allowed,selected,methods,groups,profile,spacing,event,progress,*,hole_entry_views=None):
     """Expand Flange selection to owned rims; construct exact dedicated guides."""
     from core.fast_paint_coverage import VTKSurface
     from core.standard_waypoints import progress_event
@@ -546,7 +573,8 @@ def design_special_guides(v,f,labels,allowed,selected,methods,groups,profile,spa
     for patch in sorted(selected-consumed):
         if methods.get(patch)!="hole":continue
         progress_event(progress,"geometry",f"Hole {patch}: drawing nominal 25 mm axial entry/ring/withdrawal (no surface matching).")
-        routes.append(hole_preview_guide(v,f,labels,allowed,patch,cross,norms,profile,spacing,event))
+        routes.append(hole_preview_guide(v,f,labels,allowed,patch,cross,norms,profile,spacing,event,
+            entry_view=(hole_entry_views or {}).get(patch)))
         consumed.add(patch)
     return routes,consumed,groups,surface
 

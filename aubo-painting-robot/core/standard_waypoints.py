@@ -25,6 +25,14 @@ def preview_world_points(points_mm, world_product):
     return points@matrix[:3,:3].T+1000.*matrix[:3,3]
 
 
+def product_local_entry_view(position, direction, parallel, world_product):
+    """Freeze a World-mm viewport in product-local coordinates at selection."""
+    matrix=np.asarray(world_product,float)
+    rotation=matrix[:3,:3]
+    return dict(position_mm=rotation.T@(np.asarray(position,float)-1000.*matrix[:3,3]),
+                direction=rotation.T@np.asarray(direction,float),parallel=bool(parallel))
+
+
 def preview_world_camera(camera, actor_transform, mm_per_unit, world_product):
     """Match the main viewport camera after mapping its scene into World mm."""
     actor=np.asarray(actor_transform,float).copy()

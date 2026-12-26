@@ -39,7 +39,7 @@ class StandardTargetPreview(QDialog):
                 if route["kind"]=="flange":
                     desc=f"Flange {route['surface_id']}: {route['face_passes']} face / {route['side_passes']} side rings, one connected guide"
                 else:
-                    desc=f"Hole {route['surface_id']}: {route['depth_mm']:g} mm depth, nominal radius {route['radius_mm']:.2f} mm, {route['tilt_from_bore_axis_deg']:g}° from bore axis, toward inner wall, 10 mm in / up to 50 mm out"
+                    desc=f"Hole {route['surface_id']}: selected viewing-side entrance · {route['depth_mm']:g} mm depth, nominal radius {route['radius_mm']:.2f} mm, {route['tilt_from_bore_axis_deg']:g}° from bore axis, toward inner wall, 10 mm in / up to 50 mm out"
                 if route.get("geometry_only") and route["entrance_depth_available_mm"]<route["depth_mm"]:
                     desc+=" · requested depth exceeds fitted bore length"
                 stats.setText(stats.text()+"\n"+desc+" · "+coverage)

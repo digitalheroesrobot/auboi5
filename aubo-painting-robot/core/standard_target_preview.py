@@ -175,7 +175,7 @@ def planar_circle_targets(vertices, faces, labels, target, cross, areas, points,
 
 def build_standard_target_preview(vertices, faces, labels, allowed, selected, profile,
                                   spacing, cancel_event, *, surface_groups,
-                                  progress_callback=lambda _:None, sample_budget=1_000_000,methods=None):
+                                  progress_callback=lambda _:None, sample_budget=1_000_000,methods=None,hole_entry_views=None):
     from core.fast_paint_coverage import _triangle_samples
     from core.standard_waypoints import validate_surface_groups,progress_event
     from core.compute_backend import get_backend
@@ -205,7 +205,8 @@ def build_standard_target_preview(vertices, faces, labels, allowed, selected, pr
     special_paths=[]; special_patches=set(); special_surface=None
     if any(methods.get(patch) in SPECIAL_METHODS for patch in selected):
         special_paths,special_patches,groups,special_surface=design_special_guides(
-            v,f,labels,allowed,selected,methods,groups,profile,spacing,cancel_event,progress_callback)
+            v,f,labels,allowed,selected,methods,groups,profile,spacing,cancel_event,progress_callback,
+            hole_entry_views=hole_entry_views)
         selected=sorted(set(selected)|special_patches)
         target=allowed & np.isin(labels,selected)
     radius=d*math.tan(math.radians(cone/2))

@@ -6,7 +6,8 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 from core.standard_target_preview import build_standard_target_preview
 from core.standard_special_patterns import (hole_guide, _mesh_geometry, recognize_flange,
-    HOLE_DEPTH_MM, _interpolate_checks)
+    HOLE_DEPTH_MM, _interpolate_checks, selected_hole_entrance)
+from core.standard_waypoints import product_local_entry_view
 from core.fast_paint_coverage import VTKSurface
 
 def flange_mesh(n=96, inner=40., radius=80., thickness=25.):
@@ -62,11 +63,14 @@ class SpecialPatterns(unittest.TestCase):
         self.assertTrue(result["all_samples_covered"])
 
     def test_hole_preview_draws_without_surface_matching_or_fake_coverage(self):
-        v,f,labels=bore_mesh(depth=20.,rotation=Rotation.from_euler("xy",[21.,39.],degrees=True))
+        rotation=Rotation.from_euler("xy",[21.,39.],degrees=True)
+        v,f,labels=bore_mesh(depth=20.,rotation=rotation)
+        axis=rotation.apply([0.,0.,1.])
+        entry_view=dict(position_mm=np.array([20.,-30.,12.])-500.*axis,direction=axis,parallel=False)
         with patch("core.fast_paint_coverage.VTKSurface.first_hit",side_effect=AssertionError("wall matching")), \
              patch("core.fast_paint_coverage.VTKSurface.collides",side_effect=AssertionError("collision")):
             result=build_standard_target_preview(v,f,labels,np.ones(len(f),bool),[1],PROFILE,5.,
-                threading.Event(),surface_groups={1:4},methods={1:"hole"})
+                threading.Event(),surface_groups={1:4},methods={1:"hole"},hole_entry_views={1:entry_view})
         route=result["special_paths"][0]
         self.assertTrue(route["geometry_only"])
         self.assertFalse(route["gun_checked"])
@@ -98,6 +102,48 @@ class SpecialPatterns(unittest.TestCase):
         self.assertAlmostEqual(route["radius_mm"],160.-50.*np.cos(np.deg2rad(15.)),places=7)
         np.testing.assert_allclose(dirs[0],dirs[-1],atol=1e-10)
         self.assertGreater(np.min(np.sum(dirs[1:]*dirs[:-1],axis=1)),np.cos(np.deg2rad(3.)))
+
+    def test_both_entrances_with_world_rotation_and_projection_modes(self):
+        rotation=Rotation.from_euler("xy",[21.,39.],degrees=True)
+        v,f,labels=bore_mesh(rotation=rotation)
+        axis=rotation.apply([0.,0.,1.])
+        start=np.array([20.,-30.,12.])
+        product=np.eye(4)
+        product[:3,:3]=Rotation.from_euler("xyz",[15.,-22.,132.],degrees=True).as_matrix()
+        product[:3,3]=[1.2,-.3,1.7]
+        routes=[]
+        for parallel in (False,True):
+            for sign in (1,-1):
+                entry=start+(180. if sign==-1 else 0.)*axis
+                inward=sign*axis
+                eye=entry-500.*inward
+                if parallel:
+                    # Orthographic camera location need not be on the viewing side.
+                    eye=entry+500.*inward
+                view=product_local_entry_view(product[:3,:3]@eye+1000.*product[:3,3],
+                    product[:3,:3]@inward,parallel,product)
+                result=build_standard_target_preview(v,f,labels,np.ones(len(f),bool),[1],PROFILE,5.,
+                    threading.Event(),surface_groups={1:4},methods={1:"hole"},hole_entry_views={1:view})
+                route=result["special_paths"][0]
+                np.testing.assert_allclose(route["entrance_mm"],entry,atol=1e-8)
+                np.testing.assert_allclose(route["axis"],inward,atol=1e-8)
+                np.testing.assert_allclose(route["center_mm"],entry+25.*inward,atol=1e-8)
+                np.testing.assert_allclose(route["nozzle_mm"][[0,-1]],np.tile(entry,(2,1)),atol=1e-8)
+                ring=np.asarray(route["phases"])=="ring"
+                radial=(route["nozzle_mm"][ring]-route["center_mm"])/route["radius_mm"]
+                np.testing.assert_allclose(route["direction"][ring],np.cos(np.deg2rad(5.))*inward+
+                    np.sin(np.deg2rad(5.))*radial,atol=1e-10)
+                self.assertEqual(route["entrance_selection"],"selected_view")
+                self.assertFalse(result["executable"])
+                routes.append(route)
+        self.assertAlmostEqual(routes[0]["radius_mm"],routes[1]["radius_mm"])
+
+    def test_side_on_or_missing_entry_is_not_silently_guessed(self):
+        bore=dict(origin=np.zeros(3),axis=np.array([0.,0.,1.]),lo=0.,hi=180.)
+        for view in (None,dict(position_mm=[500.,0.,90.],direction=[-1.,0.,0.],parallel=False),
+                     dict(position_mm=[0.,0.,500.],direction=[-1.,0.,0.],parallel=True)):
+            with self.assertRaisesRegex(ValueError,"entry side is ambiguous"):
+                selected_hole_entrance(bore,view,1)
 
     def test_flange_never_reassigns_excluded_rim(self):
         v,f,l=flange_mesh()
