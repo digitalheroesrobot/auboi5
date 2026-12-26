@@ -436,3 +436,6 @@ For tests against the pinned vendor model, set `AUBO_TEST_MODEL_DIR` to a
 directory containing copies of `aubo_i5.urdf` as `model.urdf` and
 `aubo_i5.srdf` as `model.srdf`. All tests are offline; verify the actual
 MoveIt services and desktop rendering on the ROS machine before proceeding.
+
+
+bash aubo-painting-robot/run.sh --setup-gpu
