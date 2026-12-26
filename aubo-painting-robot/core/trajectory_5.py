@@ -27,6 +27,9 @@ def load_at5_groups(paths, conveyor_mm_s, robot_name):
         raise ValueError("Select different AT4 CSV files")
     from core.aubo_motion import export_identity
     expected,digest=export_identity(robot_name)
+    if digest:
+        from core.aubo_workplace import require_signature,saved_base
+        workplace_base=saved_base(Path(__file__).resolve().parents[2],robot_name)
     imported=[]
     for path in paths:
         if path.suffix.lower()!=".csv":raise ValueError("Select compensated CSV files")
@@ -59,6 +62,7 @@ def load_at5_groups(paths, conveyor_mm_s, robot_name):
                 raise ValueError(f"{path.name}: wrong robot/joint order or not an AT4 painting-only export")
             if digest and (g.get("robot_model_sha256")!=digest or not g.get("model_signature")):
                 raise ValueError("AT4 export belongs to another AUBO model/TCP")
+            if digest:require_signature(g,robot_name,workplace_base)
             vel=_number(g.get("velocity"),"paint speed")
             if not 0<vel<=Decimal(".35"):raise ValueError("Invalid painting speed")
             joints=g.get("joints");ts=g.get("time_s");xs=g.get("world_x_m")
@@ -73,7 +77,7 @@ def load_at5_groups(paths, conveyor_mm_s, robot_name):
                         or not isinstance(q,list) or len(q)!=len(expected)):
                     raise ValueError("CSV and JSON timing, conveyor speed or joint shape differs")
                 clean.append([float(_number(v,"joint")) for v in q])
-            imported.append(dict(group_id=gid,velocity=str(vel),joints=clean,entries=entries,**({"robot_model_sha256":digest,"model_signature":g["model_signature"]} if digest else {})))
+            imported.append(dict(group_id=gid,velocity=str(vel),joints=clean,entries=entries,**({"robot_model_sha256":digest,"model_signature":g["model_signature"],"workplace_sha256":g["workplace_sha256"]} if digest else {})))
             if g.get("side_coverage_status")=="PARTIAL_TARGETS_PENDING":
                 pending=g.get("side_pending_coverage")
                 if not isinstance(pending,list) or not pending:
@@ -115,7 +119,7 @@ def build_at5_payload(phases, robot_name, source_groups):
                 or g.get("joint_names")!=names or abs(float(g["conveyor_mm_s"])/1000-speed)>3e-9
                 or type(g.get("live_dynamics_passed")) is not bool):
             raise ValueError("Invalid AT5 result scope or phase")
-        if digest and (g.get("robot_model_sha256")!=digest or g.get("model_signature")!=source_groups[0].get("model_signature")):
+        if digest and (g.get("robot_model_sha256")!=digest or g.get("model_signature")!=source_groups[0].get("model_signature") or g.get("workplace_sha256")!=source_groups[0].get("workplace_sha256")):
             raise ValueError("AT5 model identity differs from source AT4")
         if paint:
             original=source_groups[i//2]
@@ -230,4 +234,8 @@ def save_at5_exports(path,result):
     names,digest=export_identity(result["robot_name"])
     if digest and any(p.get("robot_model_sha256")!=digest or p.get("joint_names")!=names for p in json.loads(result["joints"])):
         raise ValueError("AUBO TCP/model changed; rerun AT5")
+    if digest:
+        from core.aubo_workplace import saved_base,require_signature
+        robot=result["robot_name"];base=saved_base(Path(__file__).resolve().parents[2],robot)
+        for phase in json.loads(result["joints"]):require_signature(phase,robot,base)
     return save_merged_at4(path,result)

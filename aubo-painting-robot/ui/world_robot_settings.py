@@ -92,6 +92,8 @@ def load_world_robot_settings(path: str | Path, product_transform=None) -> dict:
             payload = json.loads(config.read_text(encoding="utf-8"))
             if isinstance(payload, dict):
                 settings.update(workspace_motion_settings(payload))
+                if "aubo_workplace_version" in payload:
+                    settings["aubo_workplace_version"] = payload["aubo_workplace_version"]
                 selected_robot = str(payload.get("selected_robot", "robot1")).lower()
                 settings["selected_robot"] = (
                     selected_robot if selected_robot in ("robot1", "robot2", "robot3")
@@ -148,6 +150,8 @@ def save_world_robot_settings(path: str | Path, settings: dict) -> None:
             "rpy_deg": [float(v) for v in settings["product_world"]["rpy_deg"]],
         },
     }
+    if "aubo_workplace_version" in settings:
+        payload["aubo_workplace_version"] = settings["aubo_workplace_version"]
     temporary = config.with_suffix(config.suffix + ".tmp")
     temporary.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
     temporary.replace(config)
@@ -385,6 +389,7 @@ class WorldRobotSettingsDialog(QDialog):
         except ValueError as exc:
             QMessageBox.warning(self, "Invalid workspace settings", str(exc))
             return
+        version=self.settings.get("aubo_workplace_version")
         self.settings = {
             **workspace,
             "selected_robot": selected_robot,
@@ -395,6 +400,7 @@ class WorldRobotSettingsDialog(QDialog):
             },
             "product_world": self._read_pose(("product", "world")),
         }
+        if version is not None:self.settings["aubo_workplace_version"]=version
         self.accept()
 
     def keyPressEvent(self, event: QKeyEvent):

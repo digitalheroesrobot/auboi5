@@ -57,6 +57,7 @@ def run(root):
                 stop()
                 start=np.asarray(request["starts"][s],float);goal=np.asarray(request["goals"][s],float)
                 if start.shape!=(6,) or goal.shape!=(6,) or not np.isfinite([start,goal]).all():raise ValueError("Invalid approach joints")
+                scene.configure_workplace(s,base_matrix(settings["robots"][s]))
                 if product is not None:
                     transform=np.asarray(product,float).copy();transform[0,3]=float(request["origin"])
                     scene.place(np.linalg.inv(base_matrix(settings["robots"][s]))@transform)

@@ -22,6 +22,9 @@ def environment(directory,robot):
     if robot not in ("robot1","robot2","robot3"):raise ValueError("Unknown AUBO station")
     from core.compute_backend import configured_mode
     context=selected_context(Path(directory).parent)
+    from core.aubo_workplace import saved_base,signature
+    base=saved_base(Path(directory).parent,robot)
+    context.update(workplace_base=base.tolist(),workplace_sha256=signature(robot,base))
     env=dict(os.environ)
     for name in ("PYTHONPATH","PYTHONHOME","VIRTUAL_ENV","CONDA_PREFIX","LEGACY7_ANALYSIS_ROBOT"):env.pop(name,None)
     env.update(ROS_DOMAIN_ID="85",ROS_LOCALHOST_ONLY="1",PYTHONNOUSERSITE="1",

@@ -65,6 +65,9 @@ def _read_pair(path, speed, robot_name="robot1"):
         raise ValueError(f"{path.name}: CSV/JSON group count mismatch")
     from core.aubo_motion import export_identity
     names,digest=export_identity(robot_name)
+    if digest:
+        from core.aubo_workplace import saved_base,require_signature
+        workplace_base=saved_base(Path(__file__).resolve().parents[2],robot_name)
     for (gid,indices),group in zip(by_group.items(),groups):
         if (not isinstance(group,dict) or str(group.get("group_id"))!=gid
                 or group.get("validation_scope")!="PAINT_ONLY_SIMULATION"
@@ -74,6 +77,7 @@ def _read_pair(path, speed, robot_name="robot1"):
         if group.get("robot_name","robot1")!=robot_name or ((digest or robot_name in ("robot2","robot3")) and group.get("joint_names")!=names):
             raise ValueError(f"{path.name}: robot identity or joint order differs")
         if digest and (group.get("robot_model_sha256")!=digest or not group.get("model_signature")):raise ValueError("AT4 export has a different AUBO model/TCP")
+        if digest:require_signature(group,robot_name,workplace_base)
         velocity=_number(group.get("velocity"),"painting velocity")
         if not (Decimal(".03")<=velocity<=Decimal(".3") if robot_name=="robot1" and not digest else 0<velocity<=Decimal(".35")):
             raise ValueError(f"{path.name}: invalid painting velocity")

@@ -87,7 +87,7 @@ def _analytic_fast_pass(model,tasks,scene,stop,*,hole_ik_only=False):
     if verified:
         joints=[v["joints_rad"] for v in verified]
         many=getattr(scene,"valid_many",None)
-        valid=([True]*len(joints) if hole_ik_only else
+        valid=([True]*len(joints) if hole_ik_only and not getattr(scene,"workplace_id",None) else
                many(joints) if many is not None else [scene.valid(q) for q in joints])
         if len(valid)!=len(verified):raise RuntimeError("Incomplete ATX collision batch")
         for i,value,ok in zip(indices,verified,valid):
@@ -129,7 +129,7 @@ def _fast_batch(model, tasks, scene, pool, workers, stop, *, hole_ik_only=False,
                     indices.append(i);verified.append(value)
         if verified:
             joints=[v["joints_rad"] for v in verified]
-            if hole_ik_only:
+            if hole_ik_only and not getattr(scene,"workplace_id",None):
                 # Exact CPU FK and joint bounds already checked above.
                 # These candidates are provisional, not collision PASS.
                 valid=[True]*len(joints)
@@ -344,7 +344,7 @@ def scan(model, poses, product, robot, lo, hi, step, scene, *,
     backend = backend or get_backend()
     workers = max(1,min(int(workers),8,os.cpu_count() or 1))
     progress(f"[ATX {engine.upper()}] {len(poses)} sparse poses; {len(grid)} configured X samples; {workers} CPU IK workers; {backend.name} optional seeds")
-    if hole_ik_only:progress("[ATX HOLE] Provisional IK only; no collision service or X scene placement. Full collision validation required at AT2.")
+    if hole_ik_only:progress("[ATX HOLE] Provisional IK and fixed workplace checks; CAD collision validation required at AT2." if getattr(scene,"workplace_id",None) else "[ATX HOLE] Provisional IK only; no collision service or X scene placement. Full collision validation required at AT2.")
     records = {i:dict(index=i,x_m=float(grid[i]),reach_bound_count=0,checked_ids=[],solutions=[],unresolved_ids=[])
                for i,score in enumerate(scores) if not score}
     passed = [[] for _ in poses]
@@ -421,7 +421,7 @@ def scan(model, poses, product, robot, lo, hi, step, scene, *,
                 def admit(i,candidates,p,r):
                     for candidate in candidates:
                         verified=_checked(model,candidate["joints_rad"],p,r)
-                        if verified is not None and (hole_ik_only or scene.valid(verified["joints_rad"])):
+                        if verified is not None and ((hole_ik_only and not getattr(scene,"workplace_id",None)) or scene.valid(verified["joints_rad"])):
                             entry["solutions"].append(dict(pose_index=i,**verified))
                             passed[i].append(idx); hints[i]=np.asarray(verified["joints_rad"])
                             return True
@@ -438,7 +438,7 @@ def scan(model, poses, product, robot, lo, hi, step, scene, *,
                     i=int(chunk[j]); entry["checked_ids"].append(i)
                     if not admit(i,candidates,positions[j],rs[j]):
                         entry["unresolved_ids"].append(i)
-            if not hole_ik_only:scene.verify()
+            if not hole_ik_only or getattr(scene,"workplace_id",None):scene.verify()
             ranked[idx]=len(entry["solutions"])*entry["reach_bound_count"]/max(1,len(entry["checked_ids"]))
             progress(f"[ATX] {'Coarse probe' if probe else 'Detailed scan'} X={x:.6f} m: "
                      f"{len(entry['solutions'])}/{len(entry['checked_ids'])} checked poses "+
@@ -476,7 +476,7 @@ def scan(model, poses, product, robot, lo, hi, step, scene, *,
         sampled_intervals=[intervals(grid,p) for p in passed],
         backend=backend.name,gpu_batches=backend.gpu_calls,workers=workers,
         elapsed_s=time.monotonic()-start,joint_names=JOINTS if joint_names is None else list(joint_names),
-        note=("Provisional independent axial IK and joint bounds only; collision validation deferred to AT2. " 
+        note=(("Provisional independent axial IK, joint bounds and fixed workplace checks; CAD collision validation deferred to AT2. " if getattr(scene,"workplace_id",None) else "Provisional independent axial IK and joint bounds only; collision validation deferred to AT2. ")
               if hole_ik_only else "Independent axial pose and collision checks only. ")+
              "Unresolved is not proof of infeasibility. No motion or coating coverage certified.")
 

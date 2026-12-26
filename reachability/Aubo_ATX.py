@@ -9,6 +9,9 @@ from pathlib import Path
 import tempfile
 import time
 import uuid
+import sys
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"aubo-painting-robot"))
+from core.aubo_workplace import local_boxes,signature
 
 import numpy as np
 from scipy.spatial.transform import Rotation
@@ -103,6 +106,9 @@ class Scene:
         self.background=self.fingerprint(self.original)
         self.arm=self.arm_state(self.original)
         self.target=None
+        self.walls={}
+        self.workplace_id=None
+        self.wall_ids={name:self.id+"_"+name for name in ("side_wall","ceiling")}
         self.dirty=False
 
     def call(self,client,request):
@@ -235,20 +241,60 @@ class Scene:
         scene=self.read()
         if self.fingerprint(scene)!=self.background or not np.allclose(self.arm_state(scene),self.arm,atol=1e-9,rtol=0):
             raise RuntimeError("AUBO planning background or joint state changed during ATX")
-        objects=scene.world.collision_objects
-        if self.target is None:
-            if objects:raise RuntimeError("Unexpected collision object in AUBO scene")
-        else:
-            if len(objects)!=1:raise RuntimeError("AUBO scene changed during ATX")
-            self.check_product(objects[0],self.target)
+        objects={o.id:o for o in scene.world.collision_objects}
+        expected=set(self.walls)
+        if self.target is not None:expected.add(self.id)
+        if len(objects)!=len(scene.world.collision_objects) or set(objects)!=expected:
+            raise RuntimeError("AUBO product/workplace collision scene changed")
+        for name,(matrix,size) in self.walls.items():
+            self.check_wall(objects[name],matrix,size)
+        if self.target is not None:self.check_product(objects[self.id],self.target)
 
-    def apply(self,obj):
+    def check_wall(self,obj,matrix,size):
+        from shape_msgs.msg import SolidPrimitive
+        if (obj.header.frame_id not in self.identity or len(obj.primitives)!=1
+                or len(obj.primitive_poses)!=1 or obj.meshes or obj.planes
+                or getattr(obj,"subframe_names",[]) or obj.primitives[0].type!=SolidPrimitive.BOX):
+            raise RuntimeError("Cannot verify AUBO workplace collision box")
+        actual=pose_matrix(obj.primitive_poses[0])
+        if hasattr(obj,"pose"):actual=pose_matrix(obj.pose)@actual
+        if (not np.allclose(actual,matrix,atol=1e-8,rtol=0) or
+                not np.allclose(obj.primitives[0].dimensions,size,atol=1e-8,rtol=0)):
+            raise RuntimeError("AUBO workplace collision geometry changed")
+
+    def apply_many(self,objects):
         from moveit_msgs.srv import ApplyPlanningScene
         req=ApplyPlanningScene.Request()
         req.scene.is_diff=True
         req.scene.robot_state.is_diff=True
-        req.scene.world.collision_objects=[obj]
-        if not self.call(self.apply_client,req).success:raise RuntimeError("MoveIt rejected product scene update")
+        req.scene.world.collision_objects=list(objects)
+        if not self.call(self.apply_client,req).success:raise RuntimeError("MoveIt rejected collision scene update")
+
+    def apply(self,obj):
+        self.apply_many([obj])
+
+    def configure_workplace(self,station,base):
+        from moveit_msgs.msg import CollisionObject
+        from shape_msgs.msg import SolidPrimitive
+        from geometry_msgs.msg import Pose
+        self.verify()
+        digest=signature(station,base)
+        if self.workplace_id==digest:return
+        walls={self.wall_ids[name]:(mat,size) for name,(mat,size) in local_boxes(base).items()}
+        objects=[]
+        for name,(mat,size) in walls.items():
+            obj=CollisionObject();obj.id=name;obj.header.frame_id=self.model["base"];obj.operation=CollisionObject.ADD
+            primitive=SolidPrimitive();primitive.type=SolidPrimitive.BOX;primitive.dimensions=size.tolist()
+            pose=Pose()
+            pose.position.x,pose.position.y,pose.position.z=map(float,mat[:3,3])
+            pose.orientation.x,pose.orientation.y,pose.orientation.z,pose.orientation.w=map(float,Rotation.from_matrix(mat[:3,:3]).as_quat())
+            if hasattr(obj,"pose"):obj.pose.orientation.w=1.
+            obj.primitives=[primitive];obj.primitive_poses=[pose];objects.append(obj)
+        self.dirty=True
+        self.apply_many(objects)
+        self.walls=walls;self.workplace_id=digest
+        self.verify()
+        print(f"[AUBO WORKPLACE] {station}: +Y wall and Z=2.2m ceiling verified",flush=True)
 
     def place(self,target):
         from moveit_msgs.msg import CollisionObject
@@ -293,10 +339,14 @@ class Scene:
         if self.dirty:
             self.verify_runtime()
             scene=self.read()
-            if any(o.id==self.id for o in scene.world.collision_objects):
-                obj=CollisionObject();obj.id=self.id;obj.header.frame_id=self.model["base"];obj.operation=CollisionObject.REMOVE
-                self.apply(obj)
-            self.target=None
+            owned={self.id,*self.wall_ids.values()}
+            removals=[]
+            for existing in scene.world.collision_objects:
+                if existing.id in owned:
+                    obj=CollisionObject();obj.id=existing.id;obj.header.frame_id=self.model["base"];obj.operation=CollisionObject.REMOVE
+                    removals.append(obj)
+            if removals:self.apply_many(removals)
+            self.target=None;self.walls={};self.workplace_id=None
             self.dirty=False
         self.verify()
         print("[AUBO ATX] Original empty planning scene restored.",flush=True)
@@ -325,6 +375,7 @@ def main():
         try:
             with np.load(args.mesh,allow_pickle=False) as mesh:
                 scene=Scene(node,mesh["vertices"]/1000.,mesh["faces"],request["model_sha256"],stop=stop)
+            scene.configure_workplace(request["robot_name"],robot)
             m=scene.model
             model=AxialIK(m["urdf"],m["base"],m["tip"],m["joints"])
             scene.valid_many=lambda qs:collision_requests(node,scene,scene.valid_client,scene.request,qs,stop)
@@ -342,7 +393,7 @@ def main():
             finally:
                 node.destroy_node();rclpy.shutdown()
         stop()
-        result.update(robot_name=request["robot_name"],robot_family="aubo_i5_proxy",robot_model_sha256=request["model_sha256"])
+        result.update(robot_name=request["robot_name"],robot_family="aubo_i5_proxy",robot_model_sha256=request["model_sha256"],workplace_sha256=signature(request["robot_name"],robot))
         args.output.write_text(json.dumps(result,allow_nan=False))
         print("[AUBO ATX] Scan complete; independent poses only.",flush=True)
 

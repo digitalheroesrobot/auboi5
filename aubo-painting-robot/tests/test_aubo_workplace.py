@@ -1,0 +1,108 @@
+import unittest
+import numpy as np
+from types import SimpleNamespace
+import tempfile
+from pathlib import Path
+import struct
+import os
+from core.aubo_workplace import (migrate_settings,station_matrix,local_boxes,world_boxes,
+    visual_boxes,signature,require_signature,WorkplaceGuard,verify_conveyor_context,_stl_vertices)
+from core.aubo_rviz import workplace_markers,rviz_config,WORKPLACE_TOPIC
+
+class WorkplaceTests(unittest.TestCase):
+    def settings(self):
+        return {"robots":{
+            "robot1":{"position":[.94,.655,.8],"rpy_deg":[0,0,180.]},
+            "robot2":{"position":[.395,-.5,.5],"rpy_deg":[0,0,60.]},
+            "robot3":{"position":[1.7,-.45,.8],"rpy_deg":[0,0,90.]}}}
+
+    def test_migrate_only_orientation_and_preserve_operator_edits(self):
+        old=self.settings();new=migrate_settings(old)
+        for name,yaw in (("robot1",0),("robot2",180),("robot3",180)):
+            a=old["robots"][name];b=new["robots"][name]
+            self.assertEqual(a["position"],b["position"])
+            self.assertEqual(b["rpy_deg"],[0,0,yaw])
+            # Actual AUBO nominal nozzle local -Y points toward conveyor Y=0.
+            direction=station_matrix(b)[:3,:3]@[0.,-1.,0.]
+            self.assertLess(direction[1]*b["position"][1],0)
+        new["robots"]["robot2"]["rpy_deg"]=[0,0,170]
+        self.assertEqual(migrate_settings(new),new)
+
+    def test_archived_aubo_initial_tcp_faces_inward_below_ceiling(self):
+        fixture=os.environ.get("AUBO_TEST_MODEL_DIR")
+        if not fixture:self.skipTest("Pinned AUBO URDF fixture unavailable")
+        from auboi5_painting_moveit.model import prepare_model
+        from auboi5_painting_moveit.tcp import attach_tcp,DEFAULT_TCP
+        from core.aubo_preview import link_transforms
+        p=Path(fixture)
+        model=prepare_model(*attach_tcp(prepare_model((p/"model.urdf").read_text(),(p/"model.srdf").read_text()),DEFAULT_TCP))
+        tcp=link_transforms(model,np.zeros(6))[model["tip"]]
+        poses=migrate_settings(self.settings())["robots"]
+        for station,pose in poses.items():
+            world=station_matrix(pose)@tcp
+            self.assertLess(world[2,3],2.2)
+            self.assertLess(world[1,2]*pose["position"][1],0.)
+            self.assertLess(abs(world[1,3]),abs(pose["position"][1]))
+
+    def test_transformed_walls_have_exact_world_faces_all_stations(self):
+        for name,pose in migrate_settings(self.settings())["robots"].items():
+            b=station_matrix(pose)
+            for key,(local,size) in local_boxes(b).items():
+                world=b@local
+                expected,expected_size=world_boxes([b])[key]
+                np.testing.assert_allclose(world,expected,atol=1e-12)
+                np.testing.assert_allclose(size,expected_size)
+                low=world[:3,3]-size/2;high=world[:3,3]+size/2
+                if key=="side_wall":
+                    self.assertAlmostEqual(low[1],.75)
+                    self.assertAlmostEqual(low[0],0)
+                    self.assertAlmostEqual(high[0],5.1)
+                else:self.assertAlmostEqual(low[2],2.2)
+            token=signature(name,b)
+            require_signature({"workplace_sha256":token},name,b)
+            changed=b.copy();changed[0,3]+=.01
+            with self.assertRaisesRegex(ValueError,"Workplace"):
+                require_signature({"workplace_sha256":token},name,changed)
+            with self.assertRaises(ValueError):require_signature({},name,b)
+            local=np.linalg.inv(b)@np.eye(4)
+            verify_conveyor_context(b,local,{"axis":b[:3,:3].T@[1.,0.,0.],"current_x":0.})
+            with self.assertRaises(ValueError):verify_conveyor_context(b,local,{"axis":[0,0,1],"current_x":0.})
+
+    def test_guard_checks_body_not_only_tcp(self):
+        # Isolated dummy model with six revolute links and collision box
+        # protruding from base; no vendor mesh needed for this guard test.
+        joints=[f"j{i}" for i in range(6)]
+        xml='<robot name="test"><link name="base"><collision><geometry><box size=".1 .1 .1"/></geometry></collision></link>'
+        parent="base"
+        for i,j in enumerate(joints):
+            child=f"l{i}"
+            xml+=f'<link name="{child}"/><joint name="{j}" type="revolute"><parent link="{parent}"/><child link="{child}"/><axis xyz="0 0 1"/><limit lower="-3" upper="3" effort="1" velocity="1"/></joint>'
+            parent=child
+        xml+='</robot>'
+        model=dict(urdf=xml,base="base",root="base",tip="l5",joints=joints)
+        guard=WorkplaceGuard(model,lambda _:None)
+        b=np.eye(4);b[:3,3]=[1,.65,.8]
+        self.assertIsNone(guard.conflict(b,np.zeros(6)))
+        b[1,3]=.72
+        self.assertIn("+Y wall",guard.conflict(b,np.zeros(6)))
+        b[:3,3]=[1,-.3,2.18]
+        self.assertIn("ceiling",guard.conflict(b,np.zeros(6)))
+        b[:3,3]=[5.3,.8,.8]
+        self.assertIsNone(guard.conflict(b,np.zeros(6)))
+
+    def test_visual_panels_use_same_boundary_faces(self):
+        class Marker:
+            CUBE=1;ADD=0
+            def __init__(self):
+                self.header=SimpleNamespace();self.pose=SimpleNamespace(position=SimpleNamespace(),orientation=SimpleNamespace())
+                self.color=SimpleNamespace();self.scale=SimpleNamespace()
+        wall,ceiling=workplace_markers(Marker)
+        self.assertAlmostEqual(wall.pose.position.y-wall.scale.y/2,.75)
+        self.assertAlmostEqual(ceiling.pose.position.z-ceiling.scale.z/2,2.2)
+        self.assertEqual(sum(d.get("Topic",{}).get("Value")==WORKPLACE_TOPIC for d in rviz_config()["Visualization Manager"]["Displays"]),1)
+
+    def test_binary_stl_collision_vertices(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp)/"mesh.stl"
+            p.write_bytes(bytes(80)+struct.pack("<I",1)+struct.pack("<12fH",0,0,1,0,0,0,1,0,0,0,1,0,0))
+            self.assertEqual(_stl_vertices(p).shape,(3,3))

@@ -100,7 +100,7 @@ def _fk_batch(chain, q):
     return p, r
 
 
-def load_track(path, station, model, conveyor_mm_s):
+def load_track(path, station, model, conveyor_mm_s, base):
     """Check both files against installed model/TCP and every exported sample."""
     if station not in STATIONS:
         raise ValueError("Unknown robot station")
@@ -139,7 +139,9 @@ def load_track(path, station, model, conveyor_mm_s):
     origin = None
     prev_t = prev_x = -np.inf
     chain, signature = _chain(model)
+    from core.aubo_workplace import require_signature
     for (name, batch), group in zip(batches.items(), groups):
+        require_signature(group,station,base)
         n = len(batch)
         if (group.get("robot_name") != station or group.get("joint_names") != list(model["joints"])
                 or group.get("robot_family") != "aubo_i5_proxy"

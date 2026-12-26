@@ -17,6 +17,7 @@ from auboi5_painting_moveit.tcp import attach_tcp, DEFAULT_TCP, model_identity
 from Axial_IK import AxialIK
 from Painting_Plan import model_signature
 from core.aubo_replay import load_track, clock
+from core.aubo_workplace import signature
 from core.trajectory_4 import AT4_WAYPOINT_COLUMNS
 
 
@@ -45,14 +46,14 @@ class ReplayTests(unittest.TestCase):
                     w.writerow([t,x,*p,*Rotation.from_matrix(r).as_quat(),str(i)])
                 groups.append(dict(group_id=str(i),robot_name=station,robot_family="aubo_i5_proxy",
                                    joint_names=self.model["joints"],robot_model_sha256=model_identity(self.model),
-                                   model_signature=model_signature(self.ik),validation_scope="PAINT_ONLY_SIMULATION",
+                                   model_signature=model_signature(self.ik),workplace_sha256=signature(station,np.eye(4)),validation_scope="PAINT_ONLY_SIMULATION",
                                    executable=False,execution_preflight_required=True,velocity=".1",
                                    joints=q.tolist(),time_s=times,world_x_m=xs))
         Path(str(path)+".joints.json").write_text(json.dumps(groups))
         return path
 
     def test_three_stations_aligned_by_world_x(self):
-        tracks=[load_track(self.pair(s,.5+i*.03),s,self.model,30) for i,s in enumerate(("robot1","robot2","robot3"))]
+        tracks=[load_track(self.pair(s,.5+i*.03),s,self.model,30,np.eye(4)) for i,s in enumerate(("robot1","robot2","robot3"))]
         for track in tracks:
             self.assertEqual(sum(len(g.target_xyz) for g in track.groups),4)
             for group in track.groups:
@@ -75,23 +76,23 @@ class ReplayTests(unittest.TestCase):
         path=self.pair()
         for station,speed in (("robot2",30),("robot1",40)):
             with self.assertRaises(ValueError):
-                load_track(path,station,self.model,speed)
+                load_track(path,station,self.model,speed,np.eye(4))
         Path(str(path)+".joints.json").unlink()
         with self.assertRaisesRegex(ValueError,"Missing"):
-            load_track(path,"robot1",self.model,30)
+            load_track(path,"robot1",self.model,30,np.eye(4))
 
     def test_reject_tampered_joint_and_signature(self):
         path=self.pair()
         companion=Path(str(path)+".joints.json")
         original=json.loads(companion.read_text())
-        for field,value in (("model_signature","wrong"),("robot_model_sha256","wrong"),
+        for field,value in (("workplace_sha256","wrong"),("model_signature","wrong"),("robot_model_sha256","wrong"),
                             ("joints",[[.4,.1,0,0,0,0],[.1,.2,0,0,0,0]]),
                             ("time_s",[0,2]),("executable",True)):
             data=json.loads(json.dumps(original))
             data[0][field]=value
             companion.write_text(json.dumps(data))
             with self.subTest(field=field),self.assertRaises(ValueError):
-                load_track(path,"robot1",self.model,30)
+                load_track(path,"robot1",self.model,30,np.eye(4))
 
 
 if __name__=="__main__":

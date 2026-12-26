@@ -4,6 +4,7 @@ import numpy as np
 from core.aubo_preview import link_transforms
 from core.aubo_replay import STATIONS
 from core.world_pose import world_rpy_to_rotation_matrix
+from core.aubo_workplace import TOPIC as WORKPLACE_TOPIC,visual_boxes
 
 DOMAIN = 86
 WORLD_AXES_TOPIC = "/aubo_replay/world_axes"
@@ -98,6 +99,19 @@ def world_axes_markers(Marker, Point):
     origin.text="(0, 0, 0)"
     markers.append(origin)
     return markers
+
+
+def workplace_markers(Marker):
+    """Static physical boundary panels, transparent only for scene visibility."""
+    result=[]
+    for i,(name,center,size) in enumerate(visual_boxes()):
+        m=Marker();m.header.frame_id="world";m.ns=name;m.id=i
+        m.type=Marker.CUBE;m.action=Marker.ADD;m.pose.orientation.w=1.
+        m.pose.position.x,m.pose.position.y,m.pose.position.z=center
+        m.scale.x,m.scale.y,m.scale.z=size
+        m.color.r=.45;m.color.g=.63;m.color.b=.75;m.color.a=.24 if name=="side_wall" else .12
+        m.frame_locked=True;result.append(m)
+    return result
 
 
 def target_world_points(track,base):
@@ -202,7 +216,7 @@ def rviz_config():
     displays.append({"Class":"rviz_default_plugins/MarkerArray","Name":"World XYZ origin",
                      "Enabled":True,"Topic":{"Value":WORLD_AXES_TOPIC,"Durability Policy":"Transient Local",
                      "Reliability Policy":"Reliable","History Policy":"Keep Last","Depth":1},"Value":True})
-    for name,topic in (("CSV target waypoints",TARGET_TOPIC),("Verified live TCP trajectories",TRACE_TOPIC)):
+    for name,topic in (("Workplace boundaries",WORKPLACE_TOPIC),("CSV target waypoints",TARGET_TOPIC),("Verified live TCP trajectories",TRACE_TOPIC)):
         displays.append({"Class":"rviz_default_plugins/MarkerArray","Name":name,
                          "Enabled":True,"Topic":{"Value":topic,"Durability Policy":"Transient Local",
                          "Reliability Policy":"Reliable","History Policy":"Keep Last","Depth":1},"Value":True})

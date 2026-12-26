@@ -2,6 +2,7 @@
 import numpy as np
 from Aubo_ATX import Scene, rigid
 from Joint_Dimensions import aubo_context
+from core.aubo_workplace import validate_base
 
 
 class AuboMotionScene(Scene):
@@ -17,10 +18,17 @@ class AuboMotionScene(Scene):
         self.adds=0
         self.moves=0
         super().__init__(node,vertices,faces,context["sha256"])
-        self.frame=self.model["base"]
-        for key in ("base","tip","group","joints"):
-            if self.model[key]!=context[key]:
-                raise RuntimeError("Live AUBO model does not match the motion worker")
+        try:
+            station_base=validate_base(context["workplace_base"])
+            self.configure_workplace(context["station"],station_base)
+            if self.workplace_id!=context["workplace_sha256"]:raise RuntimeError("Workplace context changed")
+            self.frame=self.model["base"]
+            for key in ("base","tip","group","joints"):
+                if self.model[key]!=context[key]:
+                    raise RuntimeError("Live AUBO model does not match the motion worker")
+        except Exception:
+            self.restore()
+            raise
 
     def read_description(self,name):
         if name!="move_group":raise RuntimeError("Unsupported model source")

@@ -68,6 +68,9 @@ def run(directory):
             # not the live object's old pose.
             selected_base=rigid(mesh["base"]).copy()
             session=(scene_type if context is not None else at5_scene_class(scene_type))(node,mesh["vertices"],mesh["faces"],selected_base,budget)
+        if context is not None:
+            from core.aubo_workplace import verify_conveyor_context
+            verify_conveyor_context(context["workplace_base"],session.base,settings)
         if session.runtime_mode not in ("hardware_free","fake_hardware"):
             raise PlanRejected("AT5 requires verified offline MoveIt")
         model=AxialIK(session.read_description("move_group"),frame,TCP_LINK,LEFT_JOINTS)
@@ -84,8 +87,8 @@ def run(directory):
         settings["painting_acceleration_envelope_rad_s2"]=limits[1].tolist() if context is not None else SIMULATION_ACCELERATION_LIMIT_RAD_S2
         transfer_limits=None if context is not None else simulation_transfer_limits(limits)
         signature=model_signature(model)
-        if context is not None and any(g.get("robot_model_sha256")!=context["sha256"] or g.get("model_signature")!=signature for g in request["groups"]):
-            raise PlanRejected("AT4 painting samples belong to a different robot/TCP; reanalyse AT4")
+        if context is not None and any(g.get("robot_model_sha256")!=context["sha256"] or g.get("model_signature")!=signature or g.get("workplace_sha256")!=context["workplace_sha256"] for g in request["groups"]):
+            raise PlanRejected("AT4 samples belong to a different robot/TCP/workplace; rerun ATX–AT4")
         if context is not None:
             from Compute_Backend import get_backend, qualify_six_axis_backend
             qualify_six_axis_backend(model,get_backend(),stop)
@@ -162,7 +165,7 @@ def run(directory):
         for entry in result:
             entry["model_signature"]=signature
             entry["robot_base_frame"]=frame
-            if context is not None:entry.update(robot_family="aubo_i5_proxy",robot_model_sha256=context["sha256"])
+            if context is not None:entry.update(robot_family="aubo_i5_proxy",robot_model_sha256=context["sha256"],workplace_sha256=context["workplace_sha256"])
         stop()
         final=session.call(param,req).values
         verify_live_limits(req.names,snapshot,final,ParameterType)

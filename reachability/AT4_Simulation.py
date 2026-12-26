@@ -136,6 +136,8 @@ def _run(directory,log,progress):
         scene_type=scoped_at4_scene_class(ScopedScene)
     if context is not None and any(g["validated_job"]["plan"].get("robot_model_sha256")!=context["sha256"] for g in groups):
         raise PlanRejected("AUBO model/TCP differs from AT2/AT3; reanalyse")
+    if context is not None and any(g["validated_job"]["plan"].get("workplace_sha256")!=context["workplace_sha256"] for g in groups):
+        raise PlanRejected("Workplace/robot installation changed; rerun ATX and AT2/AT3")
     joints=LEFT_JOINTS
     if (context is not None or robot in ("robot2","robot3")) and any(g["validated_job"]["plan"].get("frame")!=frame or
             g["validated_job"]["plan"].get("joint_names")!=list(joints) for g in groups):
@@ -151,6 +153,9 @@ def _run(directory,log,progress):
     try:
         with np.load(directory/"mesh.npz",allow_pickle=False) as mesh:
             session=scene_type(node,mesh["vertices"],mesh["faces"],mesh["base"],budget)
+        if context is not None:
+            from core.aubo_workplace import verify_conveyor_context
+            verify_conveyor_context(context["workplace_base"],session.base,settings)
         for g in groups:
             expected=session.base.copy()
             expected[:3,3]+=np.asarray(settings["axis"])*(g["selected_x_m"]-settings["current_x"])
@@ -247,7 +252,7 @@ def _run(directory,log,progress):
         if context is not None:
             for entry in report:
                 entry.update(robot_family="aubo_i5_proxy",robot_model_sha256=context["sha256"],
-                             model_signature=model_signature(model),joint_names=list(joints))
+                             model_signature=model_signature(model),joint_names=list(joints),workplace_sha256=context["workplace_sha256"])
         with progress.stage("Exporting validated AT4 result"):
             export_csv(directory/"result.csv",phases,model,settings)
             (directory/"result.json").write_text(json.dumps(report,allow_nan=False),encoding="utf-8")

@@ -10,7 +10,9 @@ from auboi5_painting_moveit.tcp import attach_tcp, DEFAULT_TCP, model_identity
 from Axial_IK import AxialIK
 from Compute_Backend import get_backend
 from ATX_Pose_Feasibility import scan
-from Aubo_ATX import geometry_matches, rigid, validate_geometry, verify_limit_profile
+from Aubo_ATX import Scene, geometry_matches, rigid, validate_geometry, verify_limit_profile
+from unittest.mock import patch
+import sys
 
 
 class FakeScene:
@@ -50,6 +52,27 @@ class AuboTests(unittest.TestCase):
         self.assertFalse(geometry_matches(v+.001,f,v,f))
         self.assertFalse(geometry_matches(v,np.array([[0,1,2],[1,2,3]]),v,f))
         with self.assertRaises(ValueError):rigid(np.diag([2,1,1,1]))
+
+    def test_wall_box_verification_rejects_changed_geometry(self):
+        from core.aubo_workplace import local_boxes
+        matrix,size=local_boxes(np.eye(4))["side_wall"]
+        def pose(m):
+            xyz=m[:3,3];q=Rotation.from_matrix(m[:3,:3]).as_quat()
+            return SimpleNamespace(position=SimpleNamespace(x=xyz[0],y=xyz[1],z=xyz[2]),
+                                   orientation=SimpleNamespace(x=q[0],y=q[1],z=q[2],w=q[3]))
+        primitive=SimpleNamespace(type=1,dimensions=size.tolist())
+        obj=SimpleNamespace(header=SimpleNamespace(frame_id="base"),primitives=[primitive],
+                            primitive_poses=[pose(matrix)],meshes=[],planes=[],subframe_names=[],pose=pose(np.eye(4)))
+        scene=Scene.__new__(Scene);scene.identity={"base"}
+        with patch.dict(sys.modules,{"shape_msgs.msg":SimpleNamespace(SolidPrimitive=SimpleNamespace(BOX=1))}):
+            scene.check_wall(obj,matrix,size)
+            primitive.dimensions[1]+=.01
+            with self.assertRaisesRegex(RuntimeError,"geometry changed"):
+                scene.check_wall(obj,matrix,size)
+            primitive.dimensions=size.tolist()
+            obj.primitive_poses[0].position.y+=.01
+            with self.assertRaisesRegex(RuntimeError,"geometry changed"):
+                scene.check_wall(obj,matrix,size)
 
     def test_real_vendor_six_axis_scan(self):
         vendor=os.environ.get("AUBO_TEST_MODEL_DIR")

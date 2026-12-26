@@ -40,6 +40,9 @@ def run_scan(request,vertices,faces,directory,cancel_event,progress_callback):
     joints,digest=identity(workspace)
     request=dict(request,model_sha256=digest)
     request.setdefault("robot_name","robot1")
+    from core.aubo_workplace import saved_base,signature
+    if signature(request["robot_name"],request["robot"])!=signature(request["robot_name"],saved_base(workspace,request["robot_name"])):
+        raise ValueError("ATX station differs from saved installation; reopen Robot Settings")
     if cancel_event.is_set():raise RuntimeError("ATX cancelled")
     with tempfile.TemporaryDirectory(prefix="aubo_atx_") as tmp:
         root=Path(tmp)
@@ -74,7 +77,7 @@ def run_scan(request,vertices,faces,directory,cancel_event,progress_callback):
         if proc.returncode or not output.is_file():
             raise RuntimeError("AUBO ATX failed; no feasibility result:\n"+"".join(tail))
         result=json.loads(output.read_text())
-    if (result.get("joint_names")!=joints or result.get("robot_model_sha256")!=digest
+    if (result.get("workplace_sha256")!=signature(request["robot_name"],request["robot"]) or result.get("joint_names")!=joints or result.get("robot_model_sha256")!=digest
             or result.get("robot_family")!=FAMILY or result.get("robot_name")!=request["robot_name"]
             or result.get("executable") is not False):
         raise RuntimeError("AUBO ATX returned an incompatible robot/model result")

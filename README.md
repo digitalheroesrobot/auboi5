@@ -302,6 +302,46 @@ not three independently running MoveIt sessions.
 - Use **MERGE AT4 CSV** (optional) and **ANALYSE SPRAY-OFF TRANSFERS** (AT5) with matching AT4 pairs for the selected station. AT5 preserves the painting clock and validates inter-group spray-off motion; it exports a matched complete CSV and joint JSON.
 - AUBO 1, 2 and 3 share the same dedicated simulation, using each configured station transform. Analyses are serialized; simultaneous robot motion is not validated.
 
+### AUBO workplace installation and collision boundaries
+
+On the first AUBO application start after this update, the inherited
+OpenArmX installation **rotations only** are migrated to an upright
+conveyor-facing AUBO pose: Robot 1 yaw 0°, Robots 2 and 3 yaw 180°
+(for the configured stations on opposite sides of World Y=0). At zero
+joints the AUBO nozzle points along local −Y. All configured XYZ positions
+and the CAD world pose are retained. The migration is saved once; later
+operator changes in Robot Settings are respected. These are proposed
+simulation orientations; confirm the physical flange/base installation.
+
+The workcell uses a side wall at World Y=+0.750 m, X=0–5.100 m,
+Z=0–2.200 m, and a ceiling whose lower face is World Z=2.200 m.
+Both fixed boundaries are included as solid forbidden exterior volumes in
+each station's verified MoveIt scene, transformed from world to the
+station's base. The ceiling collision slab extends beyond each robot's
+reach. RViz displays translucent boundary panels so the product and arms
+remain visible; the ceiling visual width is representative because the
+actual room width was not supplied. No negative-Y wall is assumed.
+
+ATX (including provisional hole candidates, which still defer CAD
+collision validation), AT2/AT3, AT4, AT5 and the RViz MoveGroup initial
+approach all use these fixed collision objects in addition to the
+existing CAD/self-collision checks. The objects are verified after
+placement and removed during exclusive scene cleanup. A separate RViz
+guard checks full link collision geometry at every displayed pose and
+blocks replay before publishing a pose that violates either boundary.
+Old ATX catalogues and AT4 CSV/joint JSON pairs without matching
+installation/workplace signatures are rejected. Regenerate from ATX
+with the new station orientations. Changing Robot Settings invalidates
+the old analysis and closes the replay session.
+
+The fixed Robot 1 base is only 95 mm from the side-wall plane at the
+repository's default position. This is not a guaranteed physical
+clearance: if the actual installed base or link geometry intersects the
+wall, the software rejects the pose instead of moving the base.
+Validation is planning-only and sampled; inter-robot collisions,
+unplanned gaps/stops, real clearances and installation accuracy still
+require separate verification.
+
 ### Three-robot AT4 CSV replay in RViz
 
 Select the central **AUBO i5 – RViz Replay** tab or click
@@ -354,7 +394,7 @@ a fake viewer or silently opening an external window.
    using the same verified planning-scene lock and CAD collision checks. Approaches
    are serial, spray-off, continuously retimed using verified joint limits and densely checked; the fastest valid candidate is selected (native MoveGroup timing, continuous spline, or stop-to-stop fallback). The conveyor
    remains at the common start X until all first poses have exact live TF verification.
-   Without CAD only self-collision is checked. Combined inter-robot collisions and
+   Without CAD the self-collision and fixed workplace checks still apply. Combined inter-robot collisions and
    subsequent moving holds/transfers are not certified. A failed approach holds position.
    Colored 1 mm paths show all validated CSV poses in station-to-world coordinates.
    Spaced yellow native 3D arrows show the actual +Z nozzle direction at representative

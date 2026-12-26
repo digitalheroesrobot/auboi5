@@ -72,6 +72,8 @@ def load_catalogue(path,vertices,faces,labels,allowed,profile,spacing,product,ro
     if os.environ.get("AUBO_PAINTING_MODE")=="1":
         from core.aubo_atx import identity, FAMILY, validate_profile
         validate_profile(profile)
+        from core.aubo_workplace import require_signature
+        require_signature(result,robot_name,robot)
         expected,digest=identity()
         _require(result.get("robot_family")==FAMILY and result.get("robot_model_sha256")==digest,
                  "ATX catalogue belongs to a different AUBO model/TCP. Rerun ATX.")

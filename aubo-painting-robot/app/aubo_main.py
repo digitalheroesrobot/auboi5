@@ -24,6 +24,16 @@ class AuboWindow(MainWindow):
     aubo_simulation = True
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
+        from core.aubo_workplace import migrate_settings
+        from ui.world_robot_settings import save_world_robot_settings
+        migrated=migrate_settings(self.world_robot_settings)
+        if migrated!=self.world_robot_settings:
+            save_world_robot_settings(self.world_robot_settings_path,migrated)
+            self.world_robot_settings=migrated
+            self._refresh_selected_robot_pose_display()
+            self._atx_handoff=None
+            self._confirmed_x_export_state=None
+            self.status_bar.showMessage("AUBO workplace initialized: base XYZ preserved, inward upright orientations. Regenerate ATX–AT4.",20000)
         self.product_file_settings = QSettings("DigitalHeroesRobot","AuboI5PaintingRobot")
         # The live simulation profile already applies the requested 5% margin.
         # Migrate the old AUBO defaults once; future explicit user settings
@@ -95,6 +105,18 @@ class AuboWindow(MainWindow):
         self.replay_panel=AuboReplayPanel(self._replay_snapshot,self.workspace_tabs)
         self.workspace_tabs.addTab(self.replay_panel,"AUBO i5 – RViz Replay")
         self.workspace_tabs.currentChanged.connect(self._workspace_tab_changed)
+
+    def _open_world_robot_settings(self):
+        import copy
+        previous=copy.deepcopy(self.world_robot_settings["robots"])
+        super()._open_world_robot_settings()
+        if previous!=self.world_robot_settings["robots"]:
+            self.replay_panel.close_session()
+            self._atx_handoff=None
+            self._confirmed_x_export_state=None
+            self._side_optimization_handoff=None
+            self._refresh_workflow_ui()
+            self.status_bar.showMessage("Robot installation changed. Rerun ATX–AT4 before replay.",15000)
 
     def _replay_snapshot(self):
         if self._operation_running:

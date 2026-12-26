@@ -199,7 +199,7 @@ class AuboReplayPanel(QWidget):
         legend.setObjectName("ReplayNote")
         legend.setWordWrap(True)
         layout.addWidget(legend)
-        note=QLabel("AT4 replay with individually planned initial approaches. Gaps hold endpoints; transfers, final stop and inter-robot collisions are not certified. Restart after CAD or station changes.")
+        note=QLabel("AT4 replay with Y=+0.750 m wall and Z=2.200 m ceiling checks; individually planned initial approaches. Gaps hold endpoints; transfers, final stop and inter-robot collisions are not certified. Restart after CAD or station changes.")
         note.setObjectName("ReplayNote")
         note.setWordWrap(True)
         layout.addWidget(note)

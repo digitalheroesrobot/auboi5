@@ -28,7 +28,8 @@ import yaml
 from core.aubo_preview import load_model, link_transforms
 from core.aubo_replay import STATIONS, load_track, clock
 from core.aubo_replay_approach import ApproachSchedule
-from core.aubo_rviz import DOMAIN, station_frame, station_urdf, base_matrix, root_matrix, replay_pose, rviz_config, ExactReplayTF, tcp_residual, WORLD_AXES_TOPIC, world_axes_markers, TARGET_TOPIC, TRACE_TOPIC, ActualTrace, trajectory_markers
+from core.aubo_rviz import DOMAIN, station_frame, station_urdf, base_matrix, root_matrix, replay_pose, rviz_config, ExactReplayTF, tcp_residual, WORLD_AXES_TOPIC, world_axes_markers, TARGET_TOPIC, TRACE_TOPIC, ActualTrace, trajectory_markers, WORKPLACE_TOPIC, workplace_markers
+from core.aubo_workplace import WorkplaceGuard
 
 
 def event(kind, **data):
@@ -99,12 +100,16 @@ def run(directory):
     event("progress",percent=8,message="Checking installed AUBO model and replay settings")
     directory = Path(directory)
     settings = json.loads((directory/"settings.json").read_text())
-    model,_ = load_model(WORKSPACE)
+    model,mesh_path = load_model(WORKSPACE)
     from auboi5_painting_moveit.tcp import model_identity
     if settings["model_sha256"] != model_identity(model):
         raise ValueError("Robot/TCP changed before ROS replay started.")
     bases = {s:base_matrix(settings["robots"][s]) for s in STATIONS}
     nominal = [model["initial"][j] for j in model["joints"]]
+    guard=WorkplaceGuard(model,mesh_path)
+    for s in STATIONS:
+        conflict=guard.conflict(bases[s],nominal)
+        if conflict:raise RuntimeError(f"{s}: initial pose violates workplace: {conflict}. Verify physical base placement/orientation; no replay started.")
     commands = queue.Queue()
     stopping = threading.Event()
     def read_commands():
@@ -225,6 +230,9 @@ def run(directory):
             axes_pub=node.create_publisher(MarkerArray,WORLD_AXES_TOPIC,
                 QoSProfile(depth=1,durability=DurabilityPolicy.TRANSIENT_LOCAL))
             axes_pub.publish(MarkerArray(markers=world_axes_markers(Marker,Point)))
+            walls_pub=node.create_publisher(MarkerArray,WORKPLACE_TOPIC,
+                QoSProfile(depth=1,durability=DurabilityPolicy.TRANSIENT_LOCAL))
+            walls_pub.publish(MarkerArray(markers=workplace_markers(Marker)))
             product = settings.get("product_matrix")
             if product is not None:
                 product = np.asarray(product,float)
@@ -276,7 +284,8 @@ def run(directory):
                 markers=[]
                 states={}
                 sample_joints={}
-                for i,s in enumerate(STATIONS):
+                proposed={}
+                for s in STATIONS:
                     track=tracks.get(s)
                     if phase=="painting":
                         q,state,spray=replay_pose(track,x,nominal)
@@ -284,6 +293,12 @@ def run(directory):
                     else:
                         q=current_q[s];spray=False
                         state=("MoveGroup approach" if phase=="approach" else "Planning initial approach" if phase in ("planning","cancelling") else "CSV ready — waiting for Play") if track else "No CSV loaded — holding"
+                    conflict=guard.conflict(bases[s],q)
+                    if conflict:
+                        raise RuntimeError(f"{s}: replay blocked by workplace guard at X={x:.6f}m: {conflict}. Reanalyse trajectory.")
+                    proposed[s]=(track,q,state,spray)
+                for i,s in enumerate(STATIONS):
+                    track,q,state,spray=proposed[s]
                     current_q[s]=np.asarray(q,float).copy()
                     msg=JointState()
                     msg.header.stamp=stamp
@@ -431,7 +446,7 @@ def run(directory):
                                 station=cmd["station"]
                                 if station not in STATIONS:raise ValueError("Unknown station.")
                                 if action=="load":
-                                    candidate[station]=load_track(cmd["path"],station,model,settings["workspace_conveyor_speed_mm_s"])
+                                    candidate[station]=load_track(cmd["path"],station,model,settings["workspace_conveyor_speed_mm_s"],bases[station])
                                 else:candidate.pop(station,None)
                             origin,duration,speed=clock(candidate.values())
                             tracks=candidate;elapsed=0.;started=None
