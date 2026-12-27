@@ -75,7 +75,7 @@ def deposition(points,normals,weights,local,aim,t,angle,cancel,surface=None):
     return dict(relative=relative,classes=classes,areas=areas,cv=cv,mean=mean)
 
 
-def shortlist(p,normals,weights,axis,vertical,outward,front,profile,speed,upper,step,cancel):
+def shortlist(p,normals,weights,axis,vertical,outward,front,profile,speed,upper,step,cancel,*,recovery=False):
     """Rank cheap estimates first. Exact CAD rays follow for finalists."""
     xmin,xmax = (p@axis).min(),(p@axis).max()
     zmin,zmax = (p@vertical).min(),(p@vertical).max()
@@ -102,7 +102,9 @@ def shortlist(p,normals,weights,axis,vertical,outward,front,profile,speed,upper,
     seen = set()
     for score,item,yaw,tilt in ranked:
         distance,phase,t,z,strokes = item
-        key = distance,yaw,tilt,phase if not yaw and not tilt else 0
+        key = (distance,yaw,tilt,phase if not yaw and not tilt else 0)
+        if recovery:
+            key = (distance,yaw,tilt,phase,strokes,round(float(np.ptp(z)),8))
         if key in seen:
             continue
         seen.add(key)
@@ -115,3 +117,32 @@ def shortlist(p,normals,weights,axis,vertical,outward,front,profile,speed,upper,
             correction = np.clip(correction,0.,min(50.,distance-100.))
             if correction.max()>1.:
                 yield t,local-correction[:,None]*outward,aim,strokes,phase,name+" · depth tracking"
+
+def search_passes(points,normals,weights,axis,vertical,outward,front,profile,speed,upper,step,cancel,candidates):
+    """Expand to all stroke counts/heights if the fast screen has no full hit path."""
+    selected_front=float(np.max(points@outward))
+    seen=set()
+    for plane,recovery in ((front,False),(selected_front,True),(front,True)):
+        if any(candidate[5].all() for candidate in candidates):
+            break
+        for item in shortlist(points,normals,weights,axis,vertical,outward,plane,
+                              profile,speed,upper,step,cancel,recovery=recovery):
+            t,local,aim,strokes,phase,name=item
+            key=(plane,name,phase,strokes,round(float(np.ptp(local@vertical)),8))
+            if key in seen:
+                continue
+            seen.add(key)
+            yield t,local,aim,strokes,phase,name+(" · selected plane" if plane<front-1e-6 else "")
+        if recovery and abs(selected_front-front)<1e-6:
+            break
+
+
+def failure_summary(study,skip):
+    from collections import Counter
+    reasons=Counter(row["reason"] for row in study)
+    details=", ".join(f"{name}: {count}" for name,count in reasons.most_common())
+    if not study:
+        details="no stroke fits speed, distance or 2048-point limit"
+    if skip:
+        details+=f". Already attempted {skip} alternative(s)"
+    return f"E: no complete candidate among {len(study)} settings. {details}"

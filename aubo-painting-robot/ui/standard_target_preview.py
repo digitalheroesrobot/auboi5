@@ -410,7 +410,7 @@ class StandardTargetPreview(QDialog):
                         f'{row["peak"]:.1f}',"—" if ratio is None else f"{ratio:.1%}",
                         f'{row["coverage"]:.1f}%' if "coverage" in row else "—",
                         f'{row["cv"]:.1f}%' if "cv" in row else "—",
-                        "IK failed" if x is not None and ratio is None else row["reason"]]
+                        "IK failed" if x is not None and ratio is None and "coverage" in row else row["reason"]]
                 for column,value in enumerate(values):
                     cell=QTableWidgetItem(value)
                     if column==5:

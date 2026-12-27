@@ -50,7 +50,7 @@ def robot_probe(cfg):
     inv=np.linalg.inv(robot)
     product=np.asarray(cfg["product_frame"])
     grid=x_grid(*cfg["workspace"],cfg["grid_step_m"])
-    def search(local,aim,vertical,t,cancel,*,report=None):
+    def search(local,aim,vertical,t,cancel,*,report=None,diagnostics=None):
         offset=cfg["conveyor_mm_s"]*t/1000
         xyz=local@product[:3,:3].T/1000+product[:3,3]
         xyz[:,0]+=offset-product[0,3]
@@ -58,7 +58,10 @@ def robot_probe(cfg):
         if np.ptp(xyz[:,1])>(.0500001 if report is not None else 1e-7):return None
         r=inv[:3,:3]@product[:3,:3]@Rotation.from_quat(periodic_quaternions(aim,vertical)).as_matrix()
         valid=grid[grid+offset[-1]<=grid[-1]+1e-9]
-        if not len(valid):return None
+        if not len(valid):
+            if diagnostics is not None:
+                diagnostics["reason"]=f"X travel {offset[-1]*1000:.1f} mm exceeds {(grid[-1]-grid[0])*1000:.1f} mm"
+            return None
         center=robot[0,3]-xyz[0,0]
         # Spread the first attempts across the grid, then exhaust remaining X.
         sample=np.unique(np.linspace(0,len(valid)-1,min(13,len(valid)),dtype=int))
@@ -70,7 +73,7 @@ def robot_probe(cfg):
             if best is not None and j>=len(order):break
             start=valid[i]
             points=(xyz+[start,0,0])@inv[:3,:3].T+inv[:3,3]
-            choices=paths(model,points,r,t,bounds,cancel)
+            choices=paths(model,points,r,t,bounds,cancel,diagnostics=diagnostics)
             if report is not None:
                 report.append((float(start),float(np.ptp(xyz[:,2])*1000),
                                float(choices[0][0]) if choices else None))
@@ -429,11 +432,11 @@ def generate(result,regional,v,f,p,fi,weights,mask,axis,vertical,outward,
     if robot_mode:
         bank=[(factor,phase,0.,False,"robot",0.) for factor in (1.,1.5,2.,3.) for phase in (0,1)]
     if powder:
-        from core.side_powder import shortlist,deposition
+        from core.side_powder import search_passes,deposition,failure_summary
         bank=[]
         progress_event(progress,"geometry","E: screening circular powder sweeps and overlap.")
-        for t,local,aim,strokes,phase,field in shortlist(
-                p,normals[fi],weights,axis,vertical,outward,mesh_max,profile,speed,upper,step,cancel):
+        for t,local,aim,strokes,phase,field in search_passes(
+                p,normals[fi],weights,axis,vertical,outward,mesh_max,profile,speed,upper,step,cancel,candidates):
             cancel()
             tried+=1
             entry=center-float(local[0]@axis)
@@ -446,7 +449,12 @@ def generate(result,regional,v,f,p,fi,weights,mask,axis,vertical,outward,
             study.append(row)
             progress_event(progress,"geometry",f"E {tried}: {field}, {extent:.1f} mm, {strokes} strokes")
             relative=np.linalg.norm(np.diff(local,axis=0),axis=1)
-            if rates.max()>upper+1e-8 or relative.sum()/t[-1]<lower or np.max(relative/np.diff(t))>upper+1e-8:continue
+            if relative.sum()/t[-1]<lower:
+                row["reason"]="below minimum mean speed"
+                continue
+            if max(rates.max(),np.max(relative/np.diff(t)))>upper+1e-8:
+                row["reason"]="above maximum speed"
+                continue
             mechanical,_,_,why=check(local,aim,False,d,surface,camera,allowed,normals,cancel)
             checked_count+=len(t)
             if not mechanical.all():
@@ -459,12 +467,15 @@ def generate(result,regional,v,f,p,fi,weights,mask,axis,vertical,outward,
             row["hits"]=int(active.sum())
             row["total"]=len(t)
             if not active.any():
-                row["reason"]="no in-range hit"
+                why[why=="valid"]="outside 100–150 mm"
+                codes,counts=np.unique(why,return_counts=True)
+                row["reason"]=str(codes[counts.argmax()])
                 continue
             if probe is not None:
-                branch=probe(local,aim,vertical,t,cancel,report=row["stations"])
+                diagnostics={}
+                branch=probe(local,aim,vertical,t,cancel,report=row["stations"],diagnostics=diagnostics)
                 if branch is None:
-                    row["reason"]="IK / dynamics / X window"
+                    row["reason"]=diagnostics.get("reason","station drift")
                     continue
                 branches[id(local)]=branch
             stats=deposition(p,normals[fi],weights,local,aim,t,float(profile["spray_cone_angle_deg"]),cancel,surface)
@@ -675,7 +686,9 @@ def generate(result,regional,v,f,p,fi,weights,mask,axis,vertical,outward,
              f"full_mechanical_rows={checked_count}; spray_rows={spray_count}; "
              + "; ".join(f"{k}={v:.3f}s" for k,v in stage_seconds.items()))
     if not winner and powder:
-        return dict(unavailable(f"E: no complete candidate among {tried} tested settings. Review speed, clearance and IK."),powder_study=study)
+        message=failure_summary(study,int(config.get("d1_skip",0)))
+        progress(message)
+        return dict(unavailable(message),powder_study=study)
     if not winner and probe is not None:return unavailable("D1: no full vertical passage passed CAD, IK and joint dynamics checks on the configured X grid.")
     if not winner:return unavailable("No conveyor-synchronised candidate passed sampled gun-clearance, TCP speed and verified spray-interval checks.")
     # D keeps the selected motion and sprays continuously, even off target.

@@ -29,11 +29,15 @@ def demand(q, t, bounds):
     return float(max(np.max(abs(v)/bounds[0]),np.max(abs(a)/bounds[1])))
 
 
-def paths(model, positions, rotations, t, bounds, stop):
+def paths(model, positions, rotations, t, bounds, stop, diagnostics=None):
     """Follow each shoulder/elbow/wrist branch through every original row."""
+    if diagnostics is not None:
+        diagnostics.setdefault("reason","unsupported model or orientation")
     geom = dimensions(model)
     if geom is None or len(t)<3 or not np.allclose(rotations, rotations[0], atol=1e-8,rtol=0):
         return []
+    if diagnostics is not None and "best_ratio" not in diagnostics:
+        diagnostics["reason"]="no continuous IK within joint bounds"
     found = []
     for seed in axial_branches(model,positions[0],rotations[0],geom,0.):
         stop()
@@ -50,6 +54,10 @@ def paths(model, positions, rotations, t, bounds, stop):
         if margin < 1e-5 or np.min(abs(np.sin(q[:,[2,4]]))) < 1e-4:
             continue
         ratio = demand(q,t,bounds)
+        if diagnostics is not None and ("best_ratio" not in diagnostics or ratio<diagnostics["best_ratio"]):
+            diagnostics["best_ratio"]=ratio
+            diagnostics["reason"]=("joint jump" if not np.isfinite(ratio) else
+                                   f"joint speed/acceleration {ratio:.0%}" if ratio>1 else "FK mismatch")
         if not ratio <= 1.:
             continue
         p,r,*_ = batch_fk_cpu(model,q,stop)

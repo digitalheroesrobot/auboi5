@@ -161,3 +161,19 @@ class Tests(unittest.TestCase):
         self.assertGreater(np.ptp(p[:,1]),1.)
         self.assertLessEqual(np.ptp(p[:,1]),50.)
         self.assertLess(np.ptp(p[:,0]+30*t),1e-7)
+
+    def test_powder_recovery_keeps_heights_and_uses_selected_plane(self):
+        from core.side_powder import search_passes, failure_summary
+        points=np.array([[x,0.,z] for x in range(-60,61,10) for z in range(0,101,10)])
+        options=search_passes(points,np.tile([0.,-1.,0.],(len(points),1)),np.ones(len(points)),
+                              np.eye(3)[0],np.eye(3)[2],-np.eye(3)[1],80.,
+                              dict(standoff_mm=50,spray_cone_angle_deg=50),30.,350.,2.5,lambda:None,[])
+        heights=set()
+        for t,p,aim,n,phase,field in options:
+            if field.startswith("100 mm · yaw 0° · tilt 0° · selected plane") and phase==0:
+                np.testing.assert_allclose(p[:,1],-100.)
+                heights.add(round(float(np.ptp(p[:,2])),5))
+        self.assertGreater(len(heights),1)
+        message=failure_summary([dict(reason="gun_collision")]*3+[dict(reason="no_hit")],0)
+        self.assertIn("gun_collision: 3",message)
+        self.assertIn("no_hit: 1",message)
