@@ -57,7 +57,7 @@ def standard_controls(geometry,surface_groups):
 
 def generate_sparse_controls(vertices,faces,labels,allowed,selected,profile,spacing,*,
                              surface_groups,methods,tilt_deg,stop,progress_callback,
-                             geometry_callback=lambda _:None,legacy=False,side_vertical=None,hole_entry_views=None,side_view=None,side_conveyor=None):
+                             geometry_callback=lambda _:None,legacy=False,side_vertical=None,hole_entry_views=None,side_view=None,side_conveyor=None,side_pattern="vertical"):
     if legacy:
         return _legacy_sparse_controls(vertices,faces,labels,allowed,selected,profile,spacing,
             surface_groups=surface_groups,methods=methods,tilt_deg=tilt_deg,stop=stop,
@@ -66,7 +66,7 @@ def generate_sparse_controls(vertices,faces,labels,allowed,selected,profile,spac
         methods={p:("visible_side" if m=="side_surface" else m) for p,m in methods.items()}
     from core.atx_special_guides import generate as generate_special
     special_poses,guides,groups,design_methods=generate_special(vertices,faces,labels,allowed,selected,
-        profile,spacing,surface_groups,methods,hole_entry_views,stop,progress_callback,side_view=side_view,side_conveyor=side_conveyor)
+        profile,spacing,surface_groups,methods,hole_entry_views,stop,progress_callback,side_view=side_view,side_conveyor=side_conveyor,side_pattern=side_pattern)
     consumed={p for g in guides for p in g["surface_ids"]}
     regular=[p for p in selected if p in groups and p not in consumed]
     geometry={"strokes":[],"rejected":{},"coverage":{"patches":{}}}
@@ -247,7 +247,7 @@ def validate_manual_controls(poses,vertices,faces,labels,allowed,profile,spacing
 
 
 def generate_and_scan(vertices,faces,labels,allowed,selected,profile,spacing,product,robot,motion,
-                      cancel_event, *, directory,surface_groups,methods,tilt_deg,progress_callback,preview_callback=lambda _:None,manual_records=None,manual_factor=1.,side_speed_bounds=None,robot_name="robot1",hole_entry_views=None,side_view=None):
+                      cancel_event, *, directory,surface_groups,methods,tilt_deg,progress_callback,preview_callback=lambda _:None,manual_records=None,manual_factor=1.,side_speed_bounds=None,robot_name="robot1",hole_entry_views=None,side_view=None,side_pattern="vertical"):
     def stop():
         if cancel_event.is_set(): raise RuntimeError("ATX cancelled")
     if robot_name not in ("robot1","robot2","robot3"): raise ValueError("Unsupported ATX robot")
@@ -273,7 +273,7 @@ def generate_and_scan(vertices,faces,labels,allowed,selected,profile,spacing,pro
         poses,rejected=generate_sparse_controls(vertices,faces,labels,allowed,selected,profile,spacing,
             surface_groups=surface_groups,methods=methods,tilt_deg=tilt_deg,stop=stop,progress_callback=progress_callback,
             geometry_callback=standard_geometry.append,side_vertical=np.asarray(product)[:3,:3].T@[0.,0.,1.],
-            hole_entry_views=hole_entry_views,side_view=side_view,side_conveyor=side_conveyor)
+            hole_entry_views=hole_entry_views,side_view=side_view,side_conveyor=side_conveyor,side_pattern=side_pattern)
         if standard_geometry and standard_geometry[0].get("special_guides"):
             surface_groups=standard_geometry[0]["effective_surface_groups"]
             methods=standard_geometry[0]["effective_surface_methods"]
@@ -360,7 +360,9 @@ def generate_and_scan(vertices,faces,labels,allowed,selected,profile,spacing,pro
         expected=[f"legacy7_{robot_name}_left_joint{i}" for i in range(1,8)]
         if result.get("joint_names")!=expected: raise RuntimeError(f"{robot_name} ATX returned the wrong joint model")
         result["robot_name"]=robot_name
-    if side_conveyor is not None:result["side_conveyor"]=side_conveyor
+    if side_conveyor is not None:
+        result["side_conveyor"]=side_conveyor
+        result["side_pattern"]=side_pattern
     result["geometry_rejections"]=rejected
     result["selected_surface_ids"]=list(map(int,selected))
     result["selected_group_ids"]=sorted({int(surface_groups[p]) for p in selected})

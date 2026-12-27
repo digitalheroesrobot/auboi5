@@ -7098,6 +7098,8 @@ class MainWindow(QMainWindow):
                     recommended_methods=recommendations,group_assignments=group_assignments or None,allow_special_patterns=True,
                     unresolved_patches=set(group_assignments)-set(recommendations))
                 dialog.setWindowTitle("Analyse Trajectory X — select surfaces and groups")
+                # ATX uses the final shared cyclic generator, never the regional-only preview.
+                dialog.side_pattern.removeItem(2)
                 if dialog.exec()!=QDialog.Accepted:
                     return
                 selected=dialog.selected()
@@ -7107,10 +7109,11 @@ class MainWindow(QMainWindow):
                 methods=dialog.selected_methods()
                 hole_entry_views=dialog.selected_hole_entry_views()
                 side_view=dialog.selected_side_view()
+                side_pattern=dialog.side_pattern.currentData()
                 if side_view is not None:camera=dialog.selected_camera()
                 self._persist_geometry_group_edits(dialog.geometry_group_edits())
             else:
-                selected=[];surface_groups={};methods={};hole_entry_views={};side_view=None
+                selected=[];surface_groups={};methods={};hole_entry_views={};side_view=None;side_pattern="vertical"
             profile=dict(self._get_current_spray_parameters()["sprayer_profile"])
             footprint=_calculate_spray_footprint(profile,float(profile["standoff_mm"]))
             profile["spray_cone_angle_deg"]=float(footprint["included_angle_deg"])
@@ -7132,7 +7135,7 @@ class MainWindow(QMainWindow):
             worker=OperationWorker(prepare_atx_report,generate_and_scan,context,vertices,faces,labels,allowed,selected,profile,
                 float(self.robot_settings["waypoint_spacing_mm"]),product,robot,motion,
                 self._atx_stop,directory=self.project_root.parent/"reachability",
-                surface_groups=surface_groups,methods=methods,hole_entry_views=hole_entry_views,side_view=side_view,
+                surface_groups=surface_groups,methods=methods,hole_entry_views=hole_entry_views,side_view=side_view,side_pattern=side_pattern,
                 tilt_deg=fixed_x_tilt_limit(self.robot_settings),
                 progress_callback=lambda line:self._worker.progress.emit(line),
                 preview_callback=lambda poses:worker.preview.emit(poses),

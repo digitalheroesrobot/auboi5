@@ -319,6 +319,10 @@ def select_sampled_groups(catalogue, *, availability=None, selected_windows=None
     for gid,info in (group_availability(catalogue) if availability is None else availability).items():
         if gid in side_ids:continue
         guide=special_by_group.get(gid,{})
+        if guide.get("cyclic_preview"):
+            from core.atx_cyclic_side import select
+            failed.append(select(catalogue,guide,poses,selected_windows.get(gid)))
+            continue
         if guide.get("conveyor_config") is not None:
             from core.visible_side_conveyor import select
             route,failure=select(catalogue,guide,poses,selected_windows.get(gid))
@@ -412,7 +416,7 @@ def select_sampled_groups(catalogue, *, availability=None, selected_windows=None
     for failure in failed:
         gid=failure["group"]
         if gid not in special_by_group:continue
-        if failure.get("preview_route",{}).get("conveyor_side_report") is not None:
+        if failure.get("preview_route",{}).get("conveyor_side_report") is not None or failure.get("preview_route",{}).get("_special_guide",{}).get("cyclic_preview"):
             previews.append(failure["preview_route"]);continue
         guide=special_by_group[gid]
         source=[p for p in poses if p["group_id"]==gid]
@@ -1134,6 +1138,10 @@ def report_metrics(route, conveyor_mm_s, *, start_x=None, end_x=None, edited=Fal
         return result
     guide=route.get("_special_guide")
     if guide is not None:
+        if guide.get("cyclic_preview"):
+            from core.atx_cyclic_side import metrics
+            result.update(metrics(guide))
+            return result
         if guide.get("conveyor_config") is not None:
             from core.visible_side_conveyor import summary
             report=route.get("conveyor_side_report")

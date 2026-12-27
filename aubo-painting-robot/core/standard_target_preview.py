@@ -570,8 +570,8 @@ def build_standard_target_preview(vertices, faces, labels, allowed, selected, pr
         side_standoff_extra_mm=gun_standoff_extra_mm,
         surface_groups=groups)
 
-    # Only Standard Generation opts in. ATX continues using its existing
-    # adapter until these connected preview paths have been validated.
+    # Standard Generation and automatic ATX both use these shared stages.
+    # ATX adapts the final time-dependent cycle to independent pose checks.
     if connect_side_paths and side_ids:
         from core.side_zigzag_connection import connect
         if side_conveyor is None:

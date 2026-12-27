@@ -236,13 +236,15 @@ def load_catalogue(path,vertices,faces,labels,allowed,profile,spacing,product,ro
             raise ValueError("Historical stationary side catalogue: regenerate ATX for conveyor-synchronized strokes.")
         if "visible_side" in methods.values() and "side_conveyor" in result:
             from core.visible_side_conveyor import config
+            _require(result.get("side_pattern") in ("vertical","horizontal"),
+                     "Historical side generator changed; rerun ATX.")
             side_conveyor=config(product,motion,side_speed_bounds)
             _require(side_conveyor==result["side_conveyor"],"Conveyor speed, pose or painting speed changed; rerun ATX.")
         regenerated,_=generate_sparse_controls(vertices,faces,labels,allowed,selected,profile,spacing,
             surface_groups=assignments,methods={int(k):v for k,v in methods.items()},tilt_deg=tilt_deg,
             stop=stop,progress_callback=progress_callback,geometry_callback=geometry.append,
             side_vertical=np.asarray(product)[:3,:3].T@[0.,0.,1.],
-            hole_entry_views={int(p):view for p,view in result.get("hole_entry_views",{}).items()},side_view=result.get("side_view"),side_conveyor=side_conveyor)
+            hole_entry_views={int(p):view for p,view in result.get("hole_entry_views",{}).items()},side_view=result.get("side_view"),side_conveyor=side_conveyor,side_pattern=result.get("side_pattern","vertical"))
         _require(len(regenerated)==n and all(_same_pose(a,b) for a,b in zip(poses,regenerated)),
                  "Side surface CAD guides changed; rerun ATX.")
         if special:

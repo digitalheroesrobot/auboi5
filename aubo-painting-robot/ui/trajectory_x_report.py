@@ -153,6 +153,16 @@ class ATXPoseReport(QDialog):
                 self.virtual_preview.toggled.connect(self._baseline_preview_changed)
                 route_layout.addWidget(self.virtual_preview)
             self.route_info=QLabel(); self.route_info.setWordWrap(True); route_layout.addWidget(self.route_info)
+            self.side_motion_view=QCheckBox("Show actual conveyor-compensated robot motion")
+            self.side_motion_view.setChecked(False)
+            self.side_motion_view.setVisible(False)
+            self.side_motion_view.toggled.connect(self._baseline_preview_changed)
+            route_layout.addWidget(self.side_motion_view)
+            self.side_waypoint_details=QPlainTextEdit()
+            self.side_waypoint_details.setReadOnly(True)
+            self.side_waypoint_details.setMaximumHeight(145)
+            self.side_waypoint_details.setVisible(False)
+            route_layout.addWidget(self.side_waypoint_details)
             self.route_view=route_view; self.route_layout=route_layout
             self.tabs.addTab(route_view,"Provisional sparse groups" if self.provisional else "Available sparse groups")
             self.route_choice.currentIndexChanged.connect(self.draw_route)
@@ -398,6 +408,9 @@ class ATXPoseReport(QDialog):
         if index==self._route_drawn or not 0<=index<len(previews):
             return
         route=previews[index]
+        cyclic=bool(route.get("_special_guide",{}).get("cyclic_preview"))
+        self.side_motion_view.setVisible(cyclic)
+        self.side_waypoint_details.setVisible(cyclic)
         baseline=route.get("side_baseline")
         compensated=bool(baseline and hasattr(self,"baseline_preview") and self.baseline_preview.isChecked())
         fixed=bool(baseline and baseline.get("fixed_baseline"))
@@ -408,8 +421,8 @@ class ATXPoseReport(QDialog):
             self.route_plot=QtInteractor(self.route_view,auto_update=False)
             self.route_layout.addWidget(self.route_plot.interactor,1)
         self.route_info.setText(f"{len(route['covered_pose_ids'])}/{route['total']} sparse poses · "
-            f"X {route['start_x_m']:.6f}–{route['end_x_m']:.6f} m · "
-            "Painting timing shown above; exact CAD route calculated on Apply.\n"+
+            f"X {route['start_x_m']:.6f}–{route['end_x_m']:.6f} m · "+
+            ("Cyclic proposal; not available for Apply.\n" if cyclic else "Painting timing shown above; exact CAD route calculated on Apply.\n")+
             "; ".join(f"Surface {r['surface_id']}: {r['retained']}/{r['total']} poses"
                       for r in route.get("surface_pose_coverage",[])))
         if route.get("side_partials"):
@@ -484,7 +497,7 @@ class ATXPoseReport(QDialog):
                                  color="#8796a5",opacity=.65,render=False)
         from core.atx_side_surface import unscheduled_anchors
         missed=unscheduled_anchors(route)
-        if missed:
+        if missed and not cyclic:
             self.route_plot.add_points(preview_world_points([p["nozzle_mm"] for p in missed],matrix),
                 color="#ff8c42",point_size=10,render_points_as_spheres=True,render=False)
             self.route_info.setText(self.route_info.text()+f"\n{len(missed)} reachable unscheduled original anchors retained in orange (not motion).")
@@ -519,33 +532,70 @@ class ATXPoseReport(QDialog):
         elif route.get("_special_guide") is not None:
             guide=route["_special_guide"]
             xyz=preview_world_points(guide["nozzle_mm"],matrix)
-            active=np.asarray(guide["spray_on"],bool)
-            for on,color in ((True,"#32dce2"),(False,"#ffbf55")):
-                edges=np.flatnonzero((active[:-1]&active[1:])==on)
-                edges=edges[~np.isin(edges+1,guide.get("break_before",[]))]
-                if len(edges):
-                    segments=pv.PolyData(xyz)
-                    segments.lines=np.c_[np.full(len(edges),2),edges,edges+1].ravel()
-                    self.route_plot.add_mesh(segments,color=color,line_width=2,render=False)
-                idx=np.asarray(guide["control_indices"])[active[guide["control_indices"]]==on]
-                if len(idx):
-                    cloud=pv.PolyData(xyz[idx])
-                    cloud["direction"]=guide["direction"][idx]@matrix[:3,:3].T
-                    self.route_plot.add_mesh(cloud.glyph(orient="direction",scale=False,
-                        factor=20.,geom=pv.Arrow()),color=color,render=False)
-            if "conveyor_clock_s" in guide:
-                moving=xyz.copy()
-                moving[:,0]+=guide["conveyor_clock_s"]*guide["conveyor_config"]["conveyor_mm_s"]
-                edges=np.arange(len(moving)-1)
-                edges=edges[~np.isin(edges+1,guide.get("break_before",[]))]
-                if len(edges):
-                    line=pv.PolyData(moving);line.lines=np.c_[np.full(len(edges),2),edges,edges+1].ravel()
-                    self.route_plot.add_mesh(line,color="#e5e7eb",line_width=2,render=False)
-                self.route_info.setText(self.route_info.text()+"\nWhite = conveyor-compensated TCP at its own arrival; CAD is shown at cycle start. No missing transfers are drawn.")
-            name={"flange":"Circular Flange","flange_side":"Flange Side Surface","hole":"Hole","visible_side":"Visible Side Surface"}[guide["kind"]]
-            if guide["kind"]=="hole":name+=f" · Ø{guide['diameter_mm']:.2f} mm"
-            self.route_info.setText(self.route_info.text()+"\nExact "+name+
-                " guide · cyan spray-on / amber spray-off · unchanged nozzle orientations. Independent ATX poses only.")
+            if guide.get("cyclic_preview"):
+                from core.atx_preview_geometry import side_preview
+                display=side_preview(guide,matrix,compensated=self.side_motion_view.isChecked())
+                line=display["world_xyz_mm"]
+                valid=np.asarray(guide["cad_segment_valid"],bool)
+                active=np.asarray(guide["spray_on"],bool)
+                cycles=np.asarray(guide["pattern"].get("pass_cycle_index",np.zeros(len(line),int)))
+                colors=["#32dce2","#5eaaff","#65d99b","#b28bff","#f0cf72"]
+                # Product-relative passes are colored by repeat number; the
+                # compensated view shows the identical station cycle.
+                for mask,color in [(~valid,"#ff766e"),(valid&~active[1:],"#758596")]+[
+                        (valid&active[1:]&(cycles[1:]%len(colors)==j),c) for j,c in enumerate(colors)]:
+                    edges=np.flatnonzero(mask)
+                    if len(edges):
+                        mesh=pv.PolyData(line)
+                        mesh.lines=np.c_[np.full(len(edges),2),edges,edges+1].ravel()
+                        self.route_plot.add_mesh(mesh,color=color,line_width=2,render=False)
+                idx=np.asarray(guide["control_indices"])
+                # Keep every scanned pose in the detail table and pass/fail
+                # dots; decimate only the arrow glyphs to avoid visual clutter.
+                arrow_idx=idx[::max(1,int(np.ceil(len(idx)/160)))]
+                if len(arrow_idx):
+                    cloud=pv.PolyData(line[arrow_idx])
+                    cloud["aim"]=display["nozzle_direction"][arrow_idx]
+                    cloud["motion"]=display["motion_direction"][arrow_idx]
+                    self.route_plot.add_mesh(cloud.glyph(orient="aim",scale=False,factor=9.,geom=pv.Arrow()),color="#29dbea",render=False)
+                    self.route_plot.add_mesh(cloud.glyph(orient="motion",scale=False,factor=5.,geom=pv.Arrow()),color="#ffd05a",render=False)
+                by_id={p["pose_id"]:p["special_point_index"] for p in route["source_poses"]}
+                for ids,color in ((route["covered_pose_ids"],"#38d87a"),(route["uncovered_pose_ids"],"#ff766e")):
+                    rows=[by_id[i] for i in ids if i in by_id]
+                    if rows:self.route_plot.add_points(line[rows],color=color,point_size=5,render_points_as_spheres=True,render=False)
+                self.side_waypoint_details.setPlainText(display["details"])
+                from core.atx_cyclic_side import metrics
+                self.route_info.setText(self.route_info.text()+"\n"+metrics(guide)["status"]+
+                    "\nColored lines = repeated spray-on passes; grey = spray off; red = invalid/unverified. Cyan arrows = nozzle aim; amber = motion. "+
+                    ("Fixed station; CAD at passage start." if self.side_motion_view.isChecked() else "Product-relative repeated passes."))
+            else:
+                active=np.asarray(guide["spray_on"],bool)
+                for on,color in ((True,"#32dce2"),(False,"#ffbf55")):
+                    edges=np.flatnonzero((active[:-1]&active[1:])==on)
+                    edges=edges[~np.isin(edges+1,guide.get("break_before",[]))]
+                    if len(edges):
+                        segments=pv.PolyData(xyz)
+                        segments.lines=np.c_[np.full(len(edges),2),edges,edges+1].ravel()
+                        self.route_plot.add_mesh(segments,color=color,line_width=2,render=False)
+                    idx=np.asarray(guide["control_indices"])[active[guide["control_indices"]]==on]
+                    if len(idx):
+                        cloud=pv.PolyData(xyz[idx])
+                        cloud["direction"]=guide["direction"][idx]@matrix[:3,:3].T
+                        self.route_plot.add_mesh(cloud.glyph(orient="direction",scale=False,
+                            factor=20.,geom=pv.Arrow()),color=color,render=False)
+                if "conveyor_clock_s" in guide:
+                    moving=xyz.copy()
+                    moving[:,0]+=guide["conveyor_clock_s"]*guide["conveyor_config"]["conveyor_mm_s"]
+                    edges=np.arange(len(moving)-1)
+                    edges=edges[~np.isin(edges+1,guide.get("break_before",[]))]
+                    if len(edges):
+                        line=pv.PolyData(moving);line.lines=np.c_[np.full(len(edges),2),edges,edges+1].ravel()
+                        self.route_plot.add_mesh(line,color="#e5e7eb",line_width=2,render=False)
+                    self.route_info.setText(self.route_info.text()+"\nWhite = conveyor-compensated TCP at its own arrival; CAD is shown at cycle start. No missing transfers are drawn.")
+                name={"flange":"Circular Flange","flange_side":"Flange Side Surface","hole":"Hole","visible_side":"Visible Side Surface"}[guide["kind"]]
+                if guide["kind"]=="hole":name+=f" · Ø{guide['diameter_mm']:.2f} mm"
+                self.route_info.setText(self.route_info.text()+"\nExact "+name+
+                    " guide · cyan spray-on / amber spray-off · unchanged nozzle orientations. Independent ATX poses only.")
         elif len(pts):
             self.route_plot.add_points(pts,color="#ffdf65",point_size=10,render_points_as_spheres=True,render=False)
         camera=dict(self.camera)
@@ -582,6 +632,8 @@ class ATXPoseReport(QDialog):
         mesh=pv.PolyData(points,np.c_[np.full(len(self.faces),3),self.faces].ravel())
         self.plot.add_mesh(mesh,color="#8796a5",opacity=.65,render=False)
         nozzle=preview_world_points([p["nozzle_mm"] for p in self.result["poses"]],matrix)
+        for j,p in enumerate(self.result["poses"]):
+            nozzle[j,0]+=1000.*float(p.get("conveyor_offset_m",0.))
         for ids,color in ((passed,"#70a5ff" if self.provisional else "#26d97b"),(attempted-passed,"#efad45"),
                           (set(range(len(nozzle)))-attempted,"#9ca3af")):
             if ids:

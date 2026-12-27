@@ -1,0 +1,115 @@
+"""Adapter from the shared Standard Waypoint cyclic preview to moving ATX poses.
+
+Never materialize a cyclic preview as a legacy spray-on stroke. AT4 does
+not yet support its explicit, time-dependent spray-off intervals.
+"""
+import numpy as np
+
+
+def guide_from_preview(result, vertices, faces, labels, side_ids, view, cfg, profile, spacing, stop):
+    from core.fast_paint_coverage import VTKSurface
+    from core.side_adaptive_nozzle import periodic_quaternions
+    pattern = result["standard_side_pattern"]
+    patches = sorted(side_ids)
+    base = dict(kind="visible_side", surface_id=patches[0], surface_ids=patches,
+                cyclic_preview=True, continuous=False, conveyor_ready=False,
+                conveyor_config=cfg, pattern=pattern)
+    if "pass_clock_s" not in pattern:
+        # Retain original nominal targets if the shared solver cannot propose
+        # a cycle. They must not be reinterpreted as a legacy moving guide.
+        idx = np.flatnonzero(np.isin(result["surface_ids"], patches))
+        xyz = result["nozzle_mm"][idx]
+        quat = result["quat_xyzw"][idx]
+        from scipy.spatial.transform import Rotation
+        aim = Rotation.from_quat(quat).as_matrix()[:, :, 2]
+        return dict(base, nozzle_mm=xyz, direction=aim, quat_xyzw=quat,
+                    impact_mm=result["surface_mm"][idx], impact_faces=result["face_ids"][idx],
+                    spray_on=np.zeros(len(idx), bool), control_indices=np.arange(len(idx)),
+                    conveyor_clock_s=np.zeros(len(idx)), cad_knot_valid=np.zeros(len(idx), bool),
+                    cad_segment_valid=np.zeros(max(0,len(idx)-1),bool),
+                    phases=["unavailable"]*len(idx), conveyor_status=pattern["message"])
+    xyz = pattern["pass_product_local_mm"]
+    aim = pattern["pass_direction"]
+    times = pattern["pass_clock_s"]
+    active = pattern["pass_spray_on"]
+    valid = pattern["pass_mechanical_valid"]
+    cycles = pattern["pass_cycle_index"]
+    axis = np.asarray(cfg["axis"],float)
+    z = np.asarray(view["vertical"],float)
+    z = z-axis*(z@axis)
+    z /= np.linalg.norm(z)
+    quat = periodic_quaternions(aim,z)
+    # Preserve the full time grid for visualization; only independently
+    # scan spatial/angular controls and all spray/cycle/validity boundaries.
+    distance = np.r_[0.,np.cumsum(np.linalg.norm(np.diff(xyz,axis=0),axis=1))]
+    turn = np.r_[0.,np.cumsum(np.arccos(np.clip(np.sum(aim[:-1]*aim[1:],axis=1),-1,1)))]
+    boundaries = np.flatnonzero((active[1:]!=active[:-1]) |
+                                (valid[1:]!=valid[:-1]) | (cycles[1:]!=cycles[:-1]))
+    idx = np.unique(np.r_[0,len(xyz)-1,boundaries,boundaries+1,
+        np.searchsorted(distance,np.arange(0,distance[-1],max(float(spacing),1.))),
+        np.searchsorted(turn,np.arange(0,turn[-1],np.deg2rad(5.)))]).astype(int)
+    # Only real, selected CAD impacts are recorded as face ownership.
+    # Off-spray controls are legitimate motion poses with no invented hit.
+    impact = xyz.copy()
+    hit_faces = np.full(len(xyz),-1,int)
+    surface = VTKSurface(vertices,faces,profile,1.,solid_gun=True)
+    labels = np.asarray(labels)
+    visible_faces = set(np.asarray(result["coverage_face_ids"])[pattern["coverage_witness_indices"]])
+    for i in idx[active[idx]]:
+        stop()
+        hit = surface.first_hit(xyz[i],xyz[i]+aim[i]*(float(profile["standoff_mm"])+100.+max(.05,4*surface.tol)))
+        if hit is None or int(hit[1]) not in visible_faces or labels[int(hit[1])] not in patches:
+            raise ValueError("Cyclic ATX spray witness changed; regenerate.")
+        impact[i],hit_faces[i] = hit
+    return dict(base, continuous=True, nozzle_mm=xyz, direction=aim, quat_xyzw=quat,
+                impact_mm=impact, impact_faces=hit_faces, spray_on=active, control_indices=idx,
+                phases=[f"cycle_{int(c)+1}" for c in cycles], conveyor_clock_s=times,
+                cad_knot_valid=valid, cad_segment_valid=valid[:-1]&valid[1:],
+                conveyor_status="Cyclic ATX preview; independent moving IK/collision only.")
+
+
+def metrics(guide):
+    p = guide["pattern"]
+    if "pass_time_s" not in p:
+        return dict(length=None,time=None,window=None,speed=None,status=p["message"]+" · No cyclic motion job.")
+    ds=np.linalg.norm(np.diff(p["pass_station_mm"],axis=0),axis=1)
+    on=p["pass_spray_on"][:-1]&p["pass_spray_on"][1:]
+    length=float(ds[on].sum())
+    seconds=float(np.diff(p["pass_clock_s"])[on].sum())
+    return dict(length=length,time=seconds,window=p["pass_time_s"],speed=length/seconds if seconds>0 else None,
+        status=(f"Adaptive {p['mode']} repeating zigzag · {p['complete_cycles']} full + {p['partial_cycles']} partial cycles "
+                f"({p['spray_active_cycles']} spray-active) · {p['cycle_time_s']:.3f} s/cycle · "
+                f"{p['cycle_travel_mm']:.2f} mm conveyor travel/cycle · "
+                f"{p['sampled_swept_coverage_percent']:.2f}% sampled selected visible coverage; "
+                f"{p['uncovered_witness_count']:,} uncovered witnesses · "
+                f"{p['mechanical_invalid_count']:,} sampled gun-clearance failures. "
+                f"Total TCP travel {ds.sum():.1f} mm; spray-off or boundary time {p['pass_time_s']-seconds:.3f} s. "
+                "Preview only: AT2/AT4 explicit spray-phase and continuous robot validation still required."))
+
+
+def select(catalogue,guide,poses,window):
+    """Rank independent moving checks but never admit a cyclic motion job."""
+    grid=np.asarray(catalogue["world_x_m"],float)
+    lo,hi=window if window is not None else (0,len(grid)-1)
+    source=[p for p in poses if p["group_id"]==guide["group_id"]]
+    indices={i for i,p in enumerate(poses) if p["group_id"]==guide["group_id"]}
+    stations={s["index"]:s for s in catalogue["stations"]}
+    travel=float(guide["conveyor_clock_s"][-1])*guide["conveyor_config"]["conveyor_mm_s"]/1000.
+    eligible=[i for i in (range(lo,hi+1) if window is None else [lo]) if grid[i]+travel<=grid[hi]+1e-9]
+    def evidence(i):
+        return {poses[r["pose_index"]]["pose_id"] for r in stations.get(i,{}).get("solutions",[])
+                if r["pose_index"] in indices and not poses[r["pose_index"]].get("conveyor_unplanned")
+                and abs(float(r.get("actual_world_x_m",float("inf")))-grid[i]-
+                        poses[r["pose_index"]]["conveyor_offset_m"])<=1e-9}
+    i=max(eligible,key=lambda j:(len(evidence(j)),-j)) if eligible else lo
+    passed=evidence(i)
+    ids={p["pose_id"] for p in source}
+    route=dict(group=guide["group_id"],start_x_m=float(grid[i]),end_x_m=float(grid[i]+travel),
+        poses=source,source_poses=source,total=len(source),covered_pose_ids=sorted(passed),
+        uncovered_pose_ids=sorted(ids-passed),preview_only=True,
+        surface_methods={str(p):"visible_side" for p in guide["surface_ids"]},_special_guide=guide,
+        surface_pose_coverage=[dict(surface_id=patch,retained=sum(p["surface_id"]==patch and p["pose_id"] in passed for p in source),
+                                    total=sum(p["surface_id"]==patch for p in source)) for patch in guide["surface_ids"]])
+    reason=metrics(guide)["status"]+f" Moving sparse controls: {len(passed)}/{len(ids)} passed."
+    if not eligible:reason+=" Full product passage does not fit selected X window."
+    return dict(group=guide["group_id"],reason=reason,preview_route=route)

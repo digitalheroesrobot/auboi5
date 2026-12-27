@@ -1,4 +1,4 @@
-"""ATX adapter for the unchanged standard Flange/Hole design.
+"""ATX adapter for shared Standard Waypoint Flange/Hole and cyclic side designs.
 
 Only the representation changes: sparse controls are independent scan poses;
 the original dense path, quaternion order, and spray phases are retained.
@@ -37,7 +37,7 @@ def recommendations(vertices, faces, labels, methods):
     return out
 
 
-def generate(vertices,faces,labels,allowed,selected,profile,spacing,groups,methods,views,stop,progress,side_view=None,side_conveyor=None):
+def generate(vertices,faces,labels,allowed,selected,profile,spacing,groups,methods,views,stop,progress,side_view=None,side_conveyor=None,side_pattern="vertical"):
     from core.standard_target_preview import build_standard_target_preview
     from core.standard_special_patterns import SPECIAL_METHODS
     special=sorted(p for p in selected if methods[p] in SPECIAL_METHODS)
@@ -46,11 +46,18 @@ def generate(vertices,faces,labels,allowed,selected,profile,spacing,groups,metho
         def is_set(self):
             stop()
             return False
+    side_ids={p for p in special if methods[p]=="visible_side"}
+    if side_ids and (side_view is None or side_conveyor is None or side_pattern not in ("vertical","horizontal")):
+        raise ValueError("ATX Side Surface requires a camera view, conveyor settings and repeating zigzag pattern.")
     result=build_standard_target_preview(vertices,faces,labels,allowed,special,profile,spacing,
         Cancellation(),surface_groups={p:groups[p] for p in special},
-        methods={p:methods[p] for p in special},hole_entry_views=views,side_view=side_view,side_conveyor=side_conveyor,progress_callback=progress)
+        methods={p:methods[p] for p in special},hole_entry_views=views,side_view=side_view,side_conveyor=side_conveyor,progress_callback=progress,
+        connect_side_paths=bool(side_ids),standard_side_pattern=side_pattern if side_ids else None)
     groups=dict(groups);methods=dict(methods)
-    guides=result["special_paths"]
+    guides=list(result["special_paths"])
+    if side_ids:
+        from core.atx_cyclic_side import guide_from_preview
+        guides.append(guide_from_preview(result,vertices,faces,labels,side_ids,side_view,side_conveyor,profile,spacing,stop))
     for p in set(special)-set(result["selected_surface_ids"]):
         groups.pop(p,None);methods.pop(p,None)
     # Sampled coating coverage is diagnostic; retain every generated control,
@@ -68,10 +75,22 @@ def generate(vertices,faces,labels,allowed,selected,profile,spacing,groups,metho
             while gid in reserved:gid+=1
             reserved.add(gid)
         used.add(gid)
+        if g.get("cyclic_preview"):
+            progress(f"[ATX] Camera-visible side surfaces {g['surface_ids']} share one repeating zigzag preview (group {gid}).")
         for p in g["surface_ids"]:
             groups[p]=gid;methods[p]=g["kind"]
         g["group_id"]=gid
         for i in g["control_indices"]:
+            if g.get("cyclic_preview"):
+                face=int(g["impact_faces"][i])
+                poses.append(dict(pose_id=len(poses)+1,surface_id=int(labels[face]) if face>=0 else g["surface_id"],
+                    group_id=gid,face=face,nozzle_mm=g["nozzle_mm"][i].tolist(),
+                    surface_mm=g["impact_mm"][i].tolist(),quat_xyzw=g["quat_xyzw"][i].tolist(),
+                    special_guide_index=gi,special_point_index=int(i),special_phase=g["phases"][i],
+                    special_kind=g["kind"],spray_on=bool(g["spray_on"][i]),
+                    conveyor_offset_m=float(g["conveyor_clock_s"][i]*side_conveyor["conveyor_mm_s"]/1000.),
+                    conveyor_unplanned=not bool(g["cad_knot_valid"][i])))
+                continue
             j=offset;offset+=1
             poses.append(dict(pose_id=len(poses)+1,surface_id=int(result["surface_ids"][j]),group_id=gid,
                 face=int(result["face_ids"][j]),nozzle_mm=result["nozzle_mm"][j].tolist(),
@@ -103,6 +122,8 @@ def materialize(route,rows,vertices,faces,labels,allowed,profile,factor,actor,co
     from core.atx_route_draft import (SPEED_FIELD,TIMING_FIELDS,CALCULATED_SPEED_FIELD,
                                       SELECTED_START_FIELD,SINGLE_STATION_FIELD)
     guide=route["_special_guide"]
+    if guide.get("cyclic_preview"):
+        raise ValueError("Repeating cyclic ATX guide is preview-only; explicit spray-phase execution is not supported.")
     if route.get("preview_only") or len(route["covered_pose_ids"])!=len(route["source_poses"]):
         raise ValueError("Complete special-guide sparse pose scan required before Apply.")
     # Compare every retained control to the exact dense path before expanding.
