@@ -203,10 +203,19 @@ def build_standard_target_preview(vertices, faces, labels, allowed, selected, pr
     methods={int(k):("visible_side" if value=="side_surface" else value) for k,value in (methods or {}).items()}
     from core.standard_special_patterns import SPECIAL_METHODS,FLANGE_METHODS,design_special_guides,sample_special_coverage,flange_guide,_interpolate_checks,make_spray_check
     special_paths=[]; special_patches=set(); special_surface=None
-    if any(methods.get(patch) in SPECIAL_METHODS for patch in selected):
-        special_paths,special_patches,groups,special_surface=design_special_guides(
-            v,f,labels,allowed,selected,methods,groups,profile,spacing,cancel_event,progress_callback,
-            hole_entry_views=hole_entry_views,side_view=side_view,side_conveyor=None,side_preview_only=True)
+    # Visible-side work is deliberately a point-target preview first.
+    # Do not invoke the legacy side-stroke/turn generator at this stage.
+    side_patch_ids={q for q in selected if methods.get(q)=="visible_side"}
+    other_special=[q for q in selected if methods.get(q) in SPECIAL_METHODS
+                   and methods.get(q)!="visible_side"]
+    if other_special:
+        other_methods={q:methods[q] for q in other_special}
+        other_groups={q:groups[q] for q in other_special}
+        special_paths,special_patches,other_groups,special_surface=design_special_guides(
+            v,f,labels,allowed,other_special,other_methods,other_groups,profile,spacing,
+            cancel_event,progress_callback,hole_entry_views=hole_entry_views,
+            side_view=None,side_conveyor=None,side_preview_only=True)
+        groups.update(other_groups)
         selected=sorted(groups)
         target=allowed & np.isin(labels,selected)
     radius=d*math.tan(math.radians(cone/2))
@@ -229,10 +238,12 @@ def build_standard_target_preview(vertices, faces, labels, allowed, selected, pr
         cross,norms=_mesh_geometry(v,f);areas=norms/2
         p=np.empty((0,3));ids=np.empty(0,int);weights=np.empty(0)
     if cancel_event.is_set():raise RuntimeError("Standard waypoint preview cancelled.")
-    side_ids={q for route in special_paths if route["kind"]=="visible_side" for q in route["surface_ids"]}
+    side_ids=set(side_patch_ids)
     if side_ids:
+        from core.fast_paint_coverage import VTKSurface
         from core.visible_side import CameraView
-        camera=CameraView(side_view,v,special_surface)
+        camera_surface=special_surface or VTKSurface(v,f,profile,1.,solid_gun=True)
+        camera=CameraView(side_view,v,camera_surface)
         is_side=np.isin(labels[ids],list(side_ids))
         keep=np.ones(len(ids),bool)
         def stop():
