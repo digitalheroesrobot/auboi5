@@ -437,6 +437,54 @@ def build_standard_target_preview(vertices, faces, labels, allowed, selected, pr
             f"Sprayer validation: {gun_standoff_adjusted:,} waypoints retracted in 10 mm steps (maximum +100 mm); "
             f"{gun_collision_removed:,} unrecoverable body collisions and {spray_ray_removed:,} blocked spray rays removed; "
             f"{len(chosen):,} retained.")
+    # Apply the same first-hit spray visibility rule to special and circular
+    # controls. The residual footprint controls were checked above; these
+    # guide controls must not bypass occlusion screening.
+    guide_ray_removed=0
+    if circle_controls or special_controls:
+        ray_surface=side_collision_surface or gun_collision_surface if 'gun_collision_surface' in locals() else side_collision_surface
+        if ray_surface is None:
+            from core.fast_paint_coverage import VTKSurface
+            ray_surface=VTKSurface(v,f,profile,1.,solid_gun=True)
+        epsilon=max(4*ray_surface.tol,1e-4)
+
+        def spray_reaches_target(nozzle_point,target_point,target_face,active=True):
+            if not active or int(target_face)<0:
+                return True
+            hit=ray_surface.first_hit(
+                np.asarray(nozzle_point,float),
+                np.asarray(target_point,float)-np.asarray(
+                    target_point-nozzle_point,float)/max(np.linalg.norm(target_point-nozzle_point),1e-12)*epsilon)
+            if hit is None:
+                return False
+            hit_point,hit_face=hit
+            same_patch=(0<=int(hit_face)<len(labels)
+                        and labels[int(hit_face)]==labels[int(target_face)])
+            reaches_target=np.linalg.norm(hit_point-target_point)<=max(4*ray_surface.tol,0.05)
+            return bool(same_patch and reaches_target)
+
+        kept_circle=[]
+        for control in circle_controls:
+            if spray_reaches_target(control["nozzle_mm"],control["surface_mm"],control["face"]):
+                kept_circle.append(control)
+            else:
+                guide_ray_removed+=1
+        circle_controls=kept_circle
+
+        kept_special=[]
+        for control in special_controls:
+            if spray_reaches_target(control["nozzle_mm"],control["surface_mm"],
+                                    control["face"],control["spray_on"]):
+                kept_special.append(control)
+            else:
+                guide_ray_removed+=1
+        special_controls=kept_special
+
+    spray_ray_removed+=guide_ray_removed
+    if guide_ray_removed:
+        progress_event(progress_callback,"geometry",
+            f"Guide spray visibility: {guide_ray_removed:,} circular/special waypoints removed because another CAD surface blocked the spray ray.")
+
     # Build a proper right-handed tool frame with +Z pointing toward CAD.
     z=-normal
     ref=np.eye(3)[np.argmin(abs(z),axis=1)]
@@ -495,6 +543,7 @@ def build_standard_target_preview(vertices, faces, labels, allowed, selected, pr
         gun_collision_removed=gun_collision_removed,
         gun_standoff_adjusted=gun_standoff_adjusted,
         spray_ray_removed=spray_ray_removed,
+        guide_ray_removed=guide_ray_removed,
         gun_standoff_extra_mm=gun_standoff_extra_mm,
         side_collision_removed=gun_collision_removed,
         side_standoff_adjusted=gun_standoff_adjusted,
