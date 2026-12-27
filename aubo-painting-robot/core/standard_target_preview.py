@@ -206,7 +206,7 @@ def build_standard_target_preview(vertices, faces, labels, allowed, selected, pr
     if any(methods.get(patch) in SPECIAL_METHODS for patch in selected):
         special_paths,special_patches,groups,special_surface=design_special_guides(
             v,f,labels,allowed,selected,methods,groups,profile,spacing,cancel_event,progress_callback,
-            hole_entry_views=hole_entry_views,side_view=side_view,side_conveyor=side_conveyor)
+            hole_entry_views=hole_entry_views,side_view=side_view,side_conveyor=None)
         selected=sorted(groups)
         target=allowed & np.isin(labels,selected)
     radius=d*math.tan(math.radians(cone/2))
