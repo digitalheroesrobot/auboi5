@@ -59,7 +59,7 @@ def _reference_tracks(scope,tri,view,normals,pitch,step,tol,cancel):
     return tracks
 
 
-def _connect_tracks(tracks,tri,ids,labels,normals,selected,view,surface,profile,step,tol,cancel):
+def _connect_tracks(tracks,tri,ids,labels,normals,selected,view,surface,profile,step,tol,cancel,preview=False):
     """One connection/checking path for the ATX reference and moving cuts."""
     from core.visible_side import _guide,_turn,SurfaceLinks
     links=None;nodes=[];phases=[]
@@ -72,7 +72,8 @@ def _connect_tracks(tracks,tri,ids,labels,normals,selected,view,surface,profile,
             if turn is None:return None,"no camera-visible CAD turn between vertical strokes"
             nodes.extend(turn);phases.extend(["turn"]*len(turn))
         nodes.extend(run);phases.extend([f"stroke_{i+1}"]*len(run))
-    return _guide(nodes,phases,tri,labels,normals,selected,view,surface,profile,step,cancel)
+    return _guide(nodes,phases,tri,labels,normals,selected,view,surface,profile,step,cancel,
+                  allow_swept_normal_transition=preview)
 
 
 def _reference_guide(tracks,tri,ids,labels,normals,selected,view,surface,profile,step,tol,cancel):
