@@ -14,7 +14,7 @@ class StandardTargetPreview(QDialog):
         self.resize(1200,820)
         layout=QVBoxLayout(self)
         n=len(result["nozzle_mm"])
-        area=result["represented_area_mm2"]/result["selected_area_mm2"]*100.
+        area=result["represented_area_mm2"]/max(result["selected_area_mm2"],1e-12)*100.
         samples=result.get("coverage_sample_count",n)
         reduction=100*(1-n/max(1,samples))
         stats=QLabel(f"{samples:,} coverage samples → {n:,} waypoints ({reduction:.1f}% fewer) · "
@@ -72,6 +72,19 @@ class StandardTargetPreview(QDialog):
         if result.get("circle_paths"):
             stats.setText(stats.text()+f"\n{len(result['circle_paths'])} circular guide(s) · "
                 f"{result['circle_control_count']} sparse circle controls · {result['footprint_control_count']} residual footprint controls")
+        connected=result.get("side_connected_path")
+        if connected is not None:
+            if "nozzle_mm" in connected:
+                stats.setText(stats.text()+f"\nSide Surface zigzag: {connected['original_anchor_count']} anchors → "
+                    f"{len(connected['nozzle_mm'])} connected samples · {connected['stroke_count']} stroke groups · "
+                    f"{connected['path_length_mm']:.1f} mm · {connected['estimated_time_s']:.2f}s nominal · "
+                    f"World X drift ≤ {connected['max_world_x_drift_mm']:.1f} mm\n"
+                    f"{int((~connected['sample_valid']).sum())} invalid CAD samples · "
+                    f"{connected['sampled_swept_coverage_percent']:.2f}% sampled swept coverage · "
+                    + ("nominal stroke spacing within pitch" if connected["nominal_overlap_ok"] else
+                       "nominal stroke spacing exceeds pitch"))
+            else:
+                stats.setText(stats.text()+"\nSide Surface: "+connected["message"])
         stats.setWordWrap(True);layout.addWidget(stats)
         note=QLabel("Every selected surface coverage witness is retained. "
                     "Circular surfaces use ATX-style guides and sparse controls; their coverage is the swept spray footprint along the guide. "
@@ -86,6 +99,11 @@ class StandardTargetPreview(QDialog):
                          "Other special guides retain their sampled CAD checks. Cyan = painting; amber = spray-off. Not executable.")
         elif not special and aubo:
             note.setText(note.text()+" Close this preview and run Analyse Trajectory X for six-axis AUBO validation.")
+        if connected is not None:
+            note.setText("Side Surface: original targets are retained. Cyan = sampled CAD-valid connection; "
+                         "red = invalid/unverified connection. Green arrows = motion direction. "
+                         "Cyan arrows = nozzle direction. Timing and swept coverage are estimates; "
+                         "IK, swept-volume safety and joint dynamics are not certified.")
         if result["degenerate_face_count"]:
             note.setText(note.text()+f" {result['degenerate_face_count']} zero-area triangles have no defined spray normal.")
         note.setWordWrap(True);layout.addWidget(note)
@@ -96,7 +114,7 @@ class StandardTargetPreview(QDialog):
         self.footprints=QCheckBox("Nominal footprint rings");self.footprints.setChecked(False)
         self.witnesses=QCheckBox("All coverage samples");self.witnesses.setChecked(False)
         self.circles=QCheckBox("Trajectory guides");self.circles.setChecked(True)
-        self.circles.setVisible(bool(result.get("circle_paths") or special))
+        self.circles.setVisible(bool(result.get("circle_paths") or special or (connected and "nozzle_mm" in connected)))
         for checkbox in (self.tcp,self.targets,self.rays,self.footprints,self.witnesses,self.circles):controls.addWidget(checkbox)
         controls.addStretch();layout.addLayout(controls)
         self.plot=QtInteractor(self,auto_update=False)
@@ -113,7 +131,7 @@ class StandardTargetPreview(QDialog):
         self.impact=preview_world_points(result["surface_mm"],product)
         self.target_valid=np.asarray(result.get("target_valid",np.ones(n,bool)),bool)
         self.actors={
-            "tcp":self.plot.add_points(self.nozzle,color="#ffda64",point_size=5,render_points_as_spheres=True,render=False),
+            "tcp":self.plot.add_points(self.nozzle,color="#ffda64",point_size=5,render_points_as_spheres=True,render=False) if n else None,
             "targets":self.plot.add_points(self.impact[self.target_valid],color="#32dce2",point_size=4,render_points_as_spheres=True,render=False) if self.target_valid.any() else None}
         self.circle_actors=[]
         for route in result.get("circle_paths",[]):
@@ -152,11 +170,38 @@ class StandardTargetPreview(QDialog):
                     glyphs=cloud.glyph(orient="direction",scale=False,factor=min(30.,max(10.,.45*float(result["standoff_mm"])))*.9,geom=arrow)
                     self.circle_actors.append(self.plot.add_mesh(glyphs,color="#f5c96a",
                         lighting=False,render=False))
+        if connected and "nozzle_mm" in connected:
+            xyz=preview_world_points(connected["nozzle_mm"],product)
+            valid=np.asarray(connected["segment_valid"],bool)
+            for mask,color in ((valid,"#24d5ee"),(~valid,"#ff766e")):
+                edges=np.flatnonzero(mask)
+                if len(edges):
+                    lines=np.column_stack((np.full(len(edges),2),edges,edges+1)).ravel()
+                    self.circle_actors.append(self.plot.add_mesh(pv.PolyData(xyz,lines=lines),
+                        color=color,line_width=2,render=False))
+            delta=np.diff(xyz,axis=0)
+            lengths=np.linalg.norm(delta,axis=1)
+            edges=np.flatnonzero((lengths>1e-6)&valid)
+            edges=edges[::max(1,len(edges)//40)]
+            if len(edges):
+                cloud=pv.PolyData((xyz[edges]+xyz[edges+1])/2)
+                cloud["direction"]=delta[edges]/lengths[edges,None]
+                glyph=cloud.glyph(orient="direction",scale=False,factor=8.,geom=pv.Arrow())
+                self.circle_actors.append(self.plot.add_mesh(glyph,color="#69e6a6",lighting=False,render=False))
         self.circles.toggled.connect(self._circles)
         self.ray_actors=[]
         self.spray_on=np.asarray(result.get("spray_on",np.ones(n,bool)),bool)
         self.nozzle_directions=-np.asarray(result["normal"])@np.asarray(product)[:3,:3].T
         self.arrow_length=min(30.,max(10.,.45*float(result["standoff_mm"])))
+        self.connected_rays=None
+        if connected and "nozzle_mm" in connected:
+            # Show intermediate nozzle orientation, not only the unchanged
+            # original anchors. Keep display density independent of path density.
+            rows=np.flatnonzero(connected["sample_valid"])
+            rows=rows[~np.isin(rows,connected["anchor_rows"])]
+            rows=rows[::max(1,int(np.ceil(len(rows)/80)))]
+            self.connected_rays=(preview_world_points(connected["nozzle_mm"][rows],product),
+                connected["direction"][rows]@np.asarray(product)[:3,:3].T)
         self.footprint_actor=None
         self.witness_actor=None
         self.witness_points=preview_world_points(result.get("coverage_surface_mm",result["surface_mm"]),product)
@@ -174,7 +219,7 @@ class StandardTargetPreview(QDialog):
         buttons=QHBoxLayout()
         buttons.addStretch()
         close=QPushButton("Close preview");close.clicked.connect(self.reject);buttons.addWidget(close)
-        if allow_continue and not aubo and not special:
+        if allow_continue and not aubo and not special and connected is None:
             proceed=QPushButton("Generate checked route candidates")
             proceed.setToolTip("Separate geometry and robot checks may withhold unsafe candidates. The complete nominal preview remains unchanged.")
             proceed.clicked.connect(self.accept);buttons.addWidget(proceed)
@@ -203,6 +248,13 @@ class StandardTargetPreview(QDialog):
                 glyphs=cloud.glyph(orient="direction",scale=False,factor=self.arrow_length,geom=arrow)
                 self.ray_actors.append(self.plot.add_mesh(glyphs,color=color,
                     lighting=False,render=False))
+            if self.connected_rays is not None:
+                positions,directions=self.connected_rays
+                if len(positions):
+                    cloud=pv.PolyData(positions)
+                    cloud["direction"]=directions
+                    glyphs=cloud.glyph(orient="direction",scale=False,factor=.65*self.arrow_length,geom=arrow)
+                    self.ray_actors.append(self.plot.add_mesh(glyphs,color="#42e8fa",lighting=False,render=False))
         for actor in self.ray_actors:actor.SetVisibility(checked)
         self.plot.render()
 

@@ -22,7 +22,7 @@ def _spray_ray_reaches_target(surface, nozzle_point, target_point, target_face,
     if length <= 1e-12:
         return False
     epsilon = max(4 * surface.tol, 1e-4)
-    hit = surface.first_hit(nozzle, target - (ray / length) * epsilon)
+    hit = surface.first_hit(nozzle, target + (ray / length) * epsilon)
     if hit is None:
         return False
     hit_point, hit_face = hit
@@ -199,7 +199,7 @@ def planar_circle_targets(vertices, faces, labels, target, cross, areas, points,
 
 def build_standard_target_preview(vertices, faces, labels, allowed, selected, profile,
                                   spacing, cancel_event, *, surface_groups,
-                                  progress_callback=lambda _:None, sample_budget=1_000_000,methods=None,hole_entry_views=None,side_view=None,side_conveyor=None):
+                                  progress_callback=lambda _:None, sample_budget=1_000_000,methods=None,hole_entry_views=None,side_view=None,side_conveyor=None,connect_side_paths=False):
     from core.fast_paint_coverage import _triangle_samples
     from core.standard_waypoints import validate_surface_groups,progress_event
     from core.compute_backend import get_backend
@@ -541,7 +541,7 @@ def build_standard_target_preview(vertices, faces, labels, allowed, selected, pr
     area=float(weights.sum()+areas[target & np.isin(labels,list(nominal_patches))].sum())
     progress_event(progress_callback,"geometry",f"{len(p):,} coverage witnesses → {len(nozzle):,} nominal waypoints · {len(distinct):,}/{int(target.sum()):,} selected CAD faces represented (no IK checks).",done=1,total=1)
     progress_callback(f"[STANDARD PREVIEW COMPUTE] active={backend.name}; GPU batches={backend.gpu_calls-before}; {backend.device}")
-    return dict(status="NOMINAL_TARGET_PREVIEW_NOT_EXECUTABLE",executable=False,
+    result = dict(status="NOMINAL_TARGET_PREVIEW_NOT_EXECUTABLE",executable=False,
         surface_mm=surface,nozzle_mm=nozzle,normal=normal,quat_xyzw=quat,face_ids=face_ids,
         surface_ids=control_surfaces,group_ids=np.array([groups[int(g)] for g in control_surfaces],int),
         spray_on=spray_on,target_valid=face_ids>=0,
@@ -569,3 +569,14 @@ def build_standard_target_preview(vertices, faces, labels, allowed, selected, pr
         side_standoff_adjusted=gun_standoff_adjusted,
         side_standoff_extra_mm=gun_standoff_extra_mm,
         surface_groups=groups)
+
+    # Only Standard Generation opts in. ATX continues using its existing
+    # adapter until these connected preview paths have been validated.
+    if connect_side_paths and side_ids:
+        from core.side_zigzag_connection import connect
+        if side_conveyor is None:
+            raise ValueError("Side-surface connection requires conveyor settings.")
+        result["side_connected_path"] = connect(
+            result, v, f, labels, side_ids, side_view, side_conveyor,
+            side_collision_surface, profile, spacing, cancel_event, progress_callback)
+    return result

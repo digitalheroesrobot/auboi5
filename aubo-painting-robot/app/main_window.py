@@ -7760,7 +7760,7 @@ class MainWindow(QMainWindow):
             worker=OperationWorker(build_standard_target_preview,context["vertices"],faces,labels,allowed,
                 selected,profile,context["spacing"],self._standard_cancel_event,
                 surface_groups=surface_groups,methods=methods,hole_entry_views=hole_entry_views,side_view=side_view,side_conveyor=side_conveyor,
-                progress_callback=lambda line:self._worker.progress.emit(line))
+                connect_side_paths=True,progress_callback=lambda line:self._worker.progress.emit(line))
             worker.progress.connect(self._standard_progress_dialog.update_progress)
             worker.succeeded.connect(self._standard_target_preview_completed)
             worker.failed.connect(self._standard_waypoints_failed)
