@@ -177,3 +177,19 @@ class Tests(unittest.TestCase):
         message=failure_summary([dict(reason="gun_collision")]*3+[dict(reason="no_hit")],0)
         self.assertIn("gun_collision: 3",message)
         self.assertIn("no_hit: 1",message)
+
+    def test_batched_visibility_matches_vtk_across_occluder(self):
+        from core.fast_paint_coverage import VTKSurface
+        from core.side_powder import visible_batch
+        from test_standard_special_patterns import PROFILE
+        from test_visible_side import panel
+        v,f=panel()
+        front=v.copy()
+        front[:,1]=-40.
+        front[:,0]*=.25
+        surface=VTKSurface(np.vstack([v,front]),np.vstack([f,f+len(v)]),PROFILE,1.,solid_gun=True)
+        origin=np.array([0.,-120.,50.])
+        targets=np.c_[np.linspace(-59.,59.,4097),np.zeros(4097),np.full(4097,50.)]
+        expected=surface.visible(origin,targets)
+        self.assertTrue(expected.any() and not expected.all())
+        np.testing.assert_array_equal(visible_batch(surface,origin,targets,lambda:None),expected)

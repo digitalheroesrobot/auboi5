@@ -43,10 +43,31 @@ def field(x,z,axis,vertical,outward,front,distance,horizontal,tilt):
     return local,aim
 
 
-def deposition(points,normals,weights,local,aim,t,angle,cancel,surface=None):
+def visible_batch(surface,origin,targets,cancel):
+    """Batch endpoint arithmetic; keep VTK first-hit and tolerance tests."""
+    from core.fast_paint_coverage import VTKSurface
+    if type(surface) is not VTKSurface:
+        return surface.visible(origin,targets)
+    out=np.zeros(len(targets),bool)
+    extra=4*surface.tol
+    intersect=surface.locator.IntersectWithLine
+    args=(surface.tol,surface.t,surface.hit,surface.pcoord,surface.sub,surface.cell)
+    for start in range(0,len(targets),2048):
+        cancel()
+        block=targets[start:start+2048]
+        delta=block-origin
+        length=np.linalg.norm(delta,axis=1)
+        ends=block+delta/np.maximum(length[:,None],surface.tol)*extra
+        for i,end in enumerate(ends):
+            if length[i]>surface.tol and intersect(origin,end,*args):
+                out[start+i]=abs(float(surface.t)*(length[i]+extra)-length[i])<=extra
+    return out
+
+
+def deposition(points,normals,weights,local,aim,t,angle,cancel,surface=None,*,tree=None):
     """Trapezoidal time integration. A cone radius represents two sigma."""
     tangent = math.tan(math.radians(angle/2))
-    tree = cKDTree(points)
+    if tree is None:tree = cKDTree(points)
     dose = np.zeros(len(points))
     dt = np.diff(t)
     dwell = np.r_[dt[0],dt[:-1]+dt[1:],dt[-1]]/2
@@ -63,7 +84,7 @@ def deposition(points,normals,weights,local,aim,t,angle,cancel,surface=None):
         radius2 = (depth*tangent)**2
         valid = (depth>=100-1e-6)&(depth<=150+1e-6)&(cosine>=.5)&(radial2<=radius2)
         if surface is not None and valid.any():
-            valid[valid] = surface.visible(origin,points[ids[valid]])
+            valid[valid] = visible_batch(surface,origin,points[ids[valid]],cancel)
         if valid.any():
             r2 = radius2[valid]
             dose[ids[valid]] += dwell[i]*cosine[valid]*np.exp(-2*radial2[valid]/r2)/r2

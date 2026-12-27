@@ -50,6 +50,9 @@ def robot_probe(cfg):
     inv=np.linalg.inv(robot)
     product=np.asarray(cfg["product_frame"])
     grid=x_grid(*cfg["workspace"],cfg["grid_step_m"])
+    from World_X_Search import hand_reach_bound
+    shoulder,radius,tool=hand_reach_bound(model)
+    radius+=1e-5+abs(tool)*1e-4
     def search(local,aim,vertical,t,cancel,*,report=None,diagnostics=None):
         offset=cfg["conveyor_mm_s"]*t/1000
         xyz=local@product[:3,:3].T/1000+product[:3,3]
@@ -68,10 +71,23 @@ def robot_probe(cfg):
         order=sorted(sample,key=lambda i:abs(valid[i]-center))
         tried=set(order)
         best=None
+        if report is not None:
+            # Intersect the necessary wrist reach intervals for every knot.
+            offset0=xyz@inv[:3,:3].T+inv[:3,3]-shoulder-tool*r[:,:,2]
+            along=offset0@inv[:3,0]
+            lateral=offset0-along[:,None]*inv[:3,0]
+            room=radius**2-np.einsum("ij,ij->i",lateral,lateral)
+            cap=np.sqrt(np.maximum(room,0.))
+            reachable=(room.min()>=0)&(valid>=np.max(-along-cap)-1e-9)&(valid<=np.min(-along+cap)+1e-9)
+            if not reachable.any() and diagnostics is not None:
+                diagnostics["reason"]="outside wrist reach at every X"
         for j,i in enumerate(order+[i for i in range(len(valid)) if i not in tried]):
             cancel()
             if best is not None and j>=len(order):break
             start=valid[i]
+            if report is not None and not reachable[i]:
+                report.append((float(start),float(np.ptp(xyz[:,2])*1000),None))
+                continue
             points=(xyz+[start,0,0])@inv[:3,:3].T+inv[:3,3]
             choices=paths(model,points,r,t,bounds,cancel,diagnostics=diagnostics)
             if report is not None:
@@ -434,6 +450,10 @@ def generate(result,regional,v,f,p,fi,weights,mask,axis,vertical,outward,
     if powder:
         from core.side_powder import search_passes,deposition,failure_summary
         bank=[]
+        keep=1+int(config.get("d1_skip",0))
+        leading=[]
+        face_normals=normals[fi]
+        angle=float(profile["spray_cone_angle_deg"])
         progress_event(progress,"geometry","E: screening circular powder sweeps and overlap.")
         for t,local,aim,strokes,phase,field in search_passes(
                 p,normals[fi],weights,axis,vertical,outward,mesh_max,profile,speed,upper,step,cancel,candidates):
@@ -471,6 +491,19 @@ def generate(result,regional,v,f,p,fi,weights,mask,axis,vertical,outward,
                 codes,counts=np.unique(why,return_counts=True)
                 row["reason"]=str(codes[counts.argmax()])
                 continue
+            # Visibility can only remove covered witnesses. Retain ties
+            # for dose uniformity and the requested number of ATX retries.
+            if len(leading)>=keep:
+                cutoff=leading[-1]
+                if bool(active.all())<cutoff[0]:
+                    row["reason"]="partial hits below cutoff"
+                    continue
+                if bool(active.all())==cutoff[0]:
+                    estimate=deposition(p,face_normals,weights,local,aim,t,angle,cancel,tree=coverage_tree)
+                    upper_coverage=100.-float(estimate["areas"][0])
+                    if round(upper_coverage,6)<cutoff[1]:
+                        row["reason"]=f"coverage at most {upper_coverage:.2f}%"
+                        continue
             if probe is not None:
                 diagnostics={}
                 branch=probe(local,aim,vertical,t,cancel,report=row["stations"],diagnostics=diagnostics)
@@ -478,7 +511,7 @@ def generate(result,regional,v,f,p,fi,weights,mask,axis,vertical,outward,
                     row["reason"]=diagnostics.get("reason","station drift")
                     continue
                 branches[id(local)]=branch
-            stats=deposition(p,normals[fi],weights,local,aim,t,float(profile["spray_cone_angle_deg"]),cancel,surface)
+            stats=deposition(p,face_normals,weights,local,aim,t,angle,cancel,surface,tree=coverage_tree)
             if not stats["mean"]:
                 row["reason"]="no visible deposition"
                 continue
@@ -486,6 +519,7 @@ def generate(result,regional,v,f,p,fi,weights,mask,axis,vertical,outward,
             covered=stats["relative"]>0
             coverage=100.-float(stats["areas"][0])
             row.update(reason="full hits" if active.all() else "preview: missing hits",coverage=coverage,cv=stats["cv"])
+            leading=sorted(leading+[(bool(active.all()),round(coverage,6))],reverse=True)[:keep]
             rank0=(bool(active.all()),round(coverage,6),-stats["cv"],float(stats["areas"][2]))
             candidates.append((rank0,t,local,station,aim,active,covered,coverage,hit_distance,
                                distances,rates,entry,strokes,(xmax-xmin)/strokes,field,phase,mechanical))
