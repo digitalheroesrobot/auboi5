@@ -136,7 +136,14 @@ def select(catalogue,guide,poses,window):
     route["all_independent_poses_passed"]=full
     reason=metrics(guide)["status"]+f" Moving sparse controls: {len(passed)}/{len(ids)} passed; {len(attempted-passed)} unresolved; {len(ids-attempted)} not checked."
     if full:reason+=" All independent poses passed; continuous motion not validated."
-    if guide["pattern"].get("mode")=="conveyor_sync" and not guide["pattern"].get("all_selected_witnesses_covered",False):
-        reason+=" Partial sampled coating coverage — not a complete coating job."
+    pattern=guide["pattern"]
+    if pattern.get("mode")=="conveyor_sync":
+        route["side_pattern"]="conveyor_sync"
+        if "pass_clock_s" in pattern:
+            route.update(all_selected_witnesses_covered=bool(pattern["all_selected_witnesses_covered"]),
+                         uncovered_witness_count=int(pattern["uncovered_witness_count"]),
+                         sampled_swept_coverage_percent=float(pattern["sampled_swept_coverage_percent"]))
+            if not route["all_selected_witnesses_covered"]:
+                reason+=" Partial sampled coating coverage — not a complete coating job."
     if not eligible:reason+=" Full product passage does not fit selected X window."
     return dict(group=guide["group_id"],reason=reason,preview_route=route)
