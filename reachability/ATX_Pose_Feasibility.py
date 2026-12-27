@@ -379,6 +379,28 @@ def scan(model, poses, product, robot, lo, hi, step, scene, *,
     # collision validation before they can be admitted.
     side_pose_ids = {i for i,p in enumerate(poses) if p.get("special_kind") == "visible_side"}
     side_ik_cache = {}
+    # Read-only diagnostics for camera-visible side poses. Keep the production
+    # transform and admission path unchanged; report both coordinate frames.
+    if side_pose_ids:
+        sample_ids=sorted(side_pose_ids)[:5]
+        world_nozzles=(local @ product[:3,:3].T)+product[:3,3]
+        robot_nozzles=(world_nozzles @ inv[:3,:3].T)+inv[:3,3]
+        progress("[ATX SIDE DIAGNOSTIC] Product->World->Robot-base transform (metres):")
+        progress("[ATX SIDE DIAGNOSTIC] product translation XYZ="+
+                 np.array2string(product[:3,3],precision=5)+
+                 "; robot-base translation XYZ="+np.array2string(robot[:3,3],precision=5))
+        progress("[ATX SIDE DIAGNOSTIC] robot-base conveyor X axis="+
+                 np.array2string(axis,precision=6)+
+                 "; configured World-X scan=[%.5f, %.5f] m"%(float(grid[0]),float(grid[-1])))
+        for i in sample_ids:
+            progress("[ATX SIDE DIAGNOSTIC] pose=%d offset=%.5f m product-local=%s world=%s robot-base=%s envelope=%s"%
+                     (i,offsets[i],np.array2string(local[i],precision=5),
+                      np.array2string(world_nozzles[i],precision=5),
+                      np.array2string(robot_nozzles[i],precision=5),
+                      "ELIGIBLE" if eligible[i] else "OUTSIDE/UNPLANNED"))
+        progress("[ATX SIDE DIAGNOSTIC] visible-side poses=%d; envelope-eligible=%d; excluded=%d"%
+                 (len(side_pose_ids),sum(bool(eligible[i]) for i in side_pose_ids),
+                  sum(not bool(eligible[i]) for i in side_pose_ids)))
     pool = ProcessPoolExecutor(max_workers=workers,mp_context=multiprocessing.get_context("spawn"),
                                initializer=_init,initargs=(model,)) if workers>1 else None
     interrupted=None
@@ -547,6 +569,14 @@ def scan(model, poses, product, robot, lo, hi, step, scene, *,
     complete_stations=[s for s in stations if len(s["checked_ids"])==s["reach_bound_count"]]
     max_pass=max((len(s["solutions"]) for s in complete_stations),default=0)
     zone=intervals(grid,[s["index"] for s in complete_stations if max_pass and len(s["solutions"])>=.8*max_pass])
+    if side_pose_ids:
+        side_checked=sum(sum(i in side_pose_ids for i in entry["checked_ids"]) for entry in stations)
+        side_unresolved=sum(sum(i in side_pose_ids for i in entry["unresolved_ids"]) for entry in stations)
+        side_passed=sum(sum(sol["pose_index"] in side_pose_ids for sol in entry["solutions"]) for entry in stations)
+        progress("[ATX SIDE DIAGNOSTIC] scan totals: checked=%d passed=%d unresolved=%d; per-pose passed-stations min/median/max=%s"%
+                 (side_checked,side_passed,side_unresolved,
+                  np.array2string(np.asarray([len(passed[i]) for i in sorted(side_pose_ids)]).astype(int)
+                                  if side_pose_ids else np.zeros(0,dtype=int))))
     return dict(status="ATX_HOLE_IK_PROVISIONAL" if hole_ik_only else "ATX_POSE_FEASIBILITY_ONLY",
         **({"collision_validation":"DEFERRED_TO_AT2"} if hole_ik_only else {}),executable=False,best_zone_sampled_m=zone,
         poses=poses,world_x_m=grid.tolist(),reach_bound_counts=scores,stations=stations,
