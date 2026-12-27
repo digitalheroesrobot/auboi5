@@ -415,8 +415,18 @@ def build_standard_target_preview(vertices, faces, labels, allowed, selected, pr
 
         removed=~keep
         if removed.any():
-            removed_global=base_control+np.flatnonzero(removed)
-            owner[np.isin(owner,removed_global)]=-1
+            # Compact residual-control ownership as well as the point arrays.
+            # Otherwise a removed middle waypoint leaves stale owner indices
+            # beyond the shortened nozzle array and corrupts per-waypoint area.
+            old_count=len(keep)
+            old_local=np.arange(old_count)
+            new_local=np.full(old_count,-1,dtype=int)
+            new_local[keep]=np.arange(int(np.count_nonzero(keep)))
+            owned=(owner>=base_control)&(owner<base_control+old_count)
+            owner_local=owner[owned]-base_control
+            remapped=new_local[owner_local]
+            owner[owned]=np.where(remapped>=0,base_control+np.maximum(remapped,0),-1)
+
             chosen=chosen[keep]
             normal=normal[keep]
             surface=surface[keep]
