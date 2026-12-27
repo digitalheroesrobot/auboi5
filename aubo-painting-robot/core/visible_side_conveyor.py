@@ -67,7 +67,8 @@ def _connect_tracks(tracks,tri,ids,labels,normals,selected,view,surface,profile,
         if nodes and np.linalg.norm(nodes[-1][0]-run[0][0])>1e-4:
             turn=_turn(nodes[-1],run[0],tri,ids,view,normals,step,tol,cancel)
             if turn is None:
-                if links is None:links=SurfaceLinks(tri,ids,view,normals,tol,cancel)
+                if links is None:links=SurfaceLinks(tri,ids,view,normals,tol,cancel,
+                                                        require_visible=not preview)
                 turn=links.connect(nodes[-1],run[0],step)
             if turn is None:return None,"no camera-visible CAD turn between vertical strokes"
             nodes.extend(turn);phases.extend(["turn"]*len(turn))
