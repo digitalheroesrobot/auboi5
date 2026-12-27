@@ -175,7 +175,7 @@ def planar_circle_targets(vertices, faces, labels, target, cross, areas, points,
 
 def build_standard_target_preview(vertices, faces, labels, allowed, selected, profile,
                                   spacing, cancel_event, *, surface_groups,
-                                  progress_callback=lambda _:None, sample_budget=1_000_000,methods=None,hole_entry_views=None):
+                                  progress_callback=lambda _:None, sample_budget=1_000_000,methods=None,hole_entry_views=None,side_view=None):
     from core.fast_paint_coverage import _triangle_samples
     from core.standard_waypoints import validate_surface_groups,progress_event
     from core.compute_backend import get_backend
@@ -200,14 +200,14 @@ def build_standard_target_preview(vertices, faces, labels, allowed, selected, pr
     if not (all(map(math.isfinite,(d,cone,overlap,spacing))) and d>=50.
             and 0<cone<150 and 0<=overlap<100 and spacing>0):
         raise ValueError("Invalid nominal spray distance, angle, overlap or spacing.")
-    methods={int(k):value for k,value in (methods or {}).items()}
+    methods={int(k):("visible_side" if value=="side_surface" else value) for k,value in (methods or {}).items()}
     from core.standard_special_patterns import SPECIAL_METHODS,FLANGE_METHODS,design_special_guides,sample_special_coverage,flange_guide,_interpolate_checks,make_spray_check
     special_paths=[]; special_patches=set(); special_surface=None
     if any(methods.get(patch) in SPECIAL_METHODS for patch in selected):
         special_paths,special_patches,groups,special_surface=design_special_guides(
             v,f,labels,allowed,selected,methods,groups,profile,spacing,cancel_event,progress_callback,
-            hole_entry_views=hole_entry_views)
-        selected=sorted(set(selected)|special_patches)
+            hole_entry_views=hole_entry_views,side_view=side_view)
+        selected=sorted(groups)
         target=allowed & np.isin(labels,selected)
     radius=d*math.tan(math.radians(cone/2))
     pitch=2*radius*(1-overlap/100)
@@ -229,6 +229,20 @@ def build_standard_target_preview(vertices, faces, labels, allowed, selected, pr
         cross,norms=_mesh_geometry(v,f);areas=norms/2
         p=np.empty((0,3));ids=np.empty(0,int);weights=np.empty(0)
     if cancel_event.is_set():raise RuntimeError("Standard waypoint preview cancelled.")
+    side_ids={q for route in special_paths if route["kind"]=="visible_side" for q in route["surface_ids"]}
+    if side_ids:
+        from core.visible_side import CameraView
+        camera=CameraView(side_view,v,special_surface)
+        is_side=np.isin(labels[ids],list(side_ids))
+        keep=np.ones(len(ids),bool)
+        def stop():
+            if cancel_event.is_set():raise RuntimeError("Side surface preview cancelled.")
+        keep[is_side]=camera.mask(p[is_side],cross[ids[is_side]]/(2*areas[ids[is_side],None]),stop)
+        p,ids,weights=p[keep],ids[keep],weights[keep]
+        # A partly visible triangle contributes only its visible quadrature.
+        visible_cells=np.unique(ids[np.isin(labels[ids],list(side_ids))])
+        target=target & (~np.isin(labels,list(side_ids))|np.isin(np.arange(len(f)),visible_cells))
+        coverage_target=coverage_target & target
     witness_normal=cross[ids]/(2*areas[ids,None])
     tris=v[f]
     longest=np.max(np.stack([np.linalg.norm(tris[:,a]-tris[:,b],axis=1)
@@ -276,7 +290,9 @@ def build_standard_target_preview(vertices, faces, labels, allowed, selected, pr
                 actual=special_surface.first_hit(nozzle,nozzle+(d+.5)*direction) if active and not geometry_only else None
                 face=-1
                 target_point=nozzle+d*direction
-                if actual is not None and int(actual[1])>=0 and allowed[int(actual[1])] and labels[int(actual[1])] in route["surface_ids"]:
+                if route["kind"]=="visible_side":
+                    target_point,face=route["impact_mm"][i],int(route["impact_faces"][i])
+                elif actual is not None and int(actual[1])>=0 and allowed[int(actual[1])] and labels[int(actual[1])] in route["surface_ids"]:
                     target_point,face=np.asarray(actual[0]),int(actual[1])
                 special_controls.append(dict(nozzle_mm=nozzle,surface_mm=target_point,face=face,
                     normal=-direction,quat_xyzw=route["quat_xyzw"][i],
@@ -337,7 +353,7 @@ def build_standard_target_preview(vertices, faces, labels, allowed, selected, pr
     if not np.array_equal(np.unique(ids),expected):
         raise RuntimeError("Incomplete surface-target design; no preview accepted.")
     if cancel_event.is_set():raise RuntimeError("Standard waypoint preview cancelled.")
-    area=float(areas[target].sum())
+    area=float(weights.sum()+areas[target & np.isin(labels,list(nominal_patches))].sum())
     progress_event(progress_callback,"geometry",f"{len(p):,} coverage witnesses → {len(nozzle):,} nominal waypoints · {len(distinct):,}/{int(target.sum()):,} selected CAD faces represented (no IK checks).",done=1,total=1)
     progress_callback(f"[STANDARD PREVIEW COMPUTE] active={backend.name}; GPU batches={backend.gpu_calls-before}; {backend.device}")
     return dict(status="NOMINAL_TARGET_PREVIEW_NOT_EXECUTABLE",executable=False,

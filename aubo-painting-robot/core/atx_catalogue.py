@@ -96,7 +96,7 @@ def load_catalogue(path,vertices,faces,labels,allowed,profile,spacing,product,ro
     result.pop("_side_schedule",None)
     result.pop("_manual_side_source",None) # transient opt-in conversion, never trusted from JSON
     poses=result["poses"]; n=len(poses)
-    special=any(m in ("flange","flange_side","hole") for m in result.get("surface_methods",{}).values())
+    special=any(m in ("flange","flange_side","hole","visible_side") for m in result.get("surface_methods",{}).values())
     _require(n>0,"ATX contains no sparse poses")
     selected=result["selected_surface_ids"]
     hole=result.get("manual_controls") is True and selected==[-1] and all(p.get("hole_route") is True for p in poses)
@@ -114,7 +114,7 @@ def load_catalogue(path,vertices,faces,labels,allowed,profile,spacing,product,ro
         stop()
         _require(p["pose_id"]==i+1 and p["surface_id"] in selected and type(p["group_id"]) is int
             and p["group_id"]>0 and type(p["face"]) is int and ((hole and p["face"]==p["surface_id"]==-1)
-            or (special and p.get("special_kind") in ("flange","flange_side","hole") and p["face"]==-1)
+            or (special and p.get("special_kind") in ("flange","flange_side","hole","visible_side") and p["face"]==-1)
             or (not p.get("hole_route") and 0<=p["face"]<len(faces)
             and allowed[p["face"]] and labels[p["face"]]==p["surface_id"])) ,"ATX pose/face/group mismatch")
         _require(assignments.setdefault(p["surface_id"],p["group_id"])==p["group_id"],"Conflicting group assignments")
@@ -157,7 +157,7 @@ def load_catalogue(path,vertices,faces,labels,allowed,profile,spacing,product,ro
     from core.standard_spray_patterns import PREVIEW_METHOD_LABELS
     legacy_methods="surface_methods" not in result
     methods=result.get("surface_methods",{str(p):"auto" for p in selected})
-    _require(set(methods)=={str(p) for p in selected} and all(m in PREVIEW_METHOD_LABELS for m in methods.values()),
+    _require(set(methods)=={str(p) for p in selected} and all(m in PREVIEW_METHOD_LABELS or m=="visible_side" for m in methods.values()),
              "Missing or unknown ATX surface methods")
     result["surface_methods"]=methods
     counts=result["reach_bound_counts"]
@@ -233,7 +233,7 @@ def load_catalogue(path,vertices,faces,labels,allowed,profile,spacing,product,ro
             surface_groups=assignments,methods={int(k):v for k,v in methods.items()},tilt_deg=tilt_deg,
             stop=stop,progress_callback=progress_callback,geometry_callback=geometry.append,
             side_vertical=np.asarray(product)[:3,:3].T@[0.,0.,1.],
-            hole_entry_views={int(p):view for p,view in result.get("hole_entry_views",{}).items()})
+            hole_entry_views={int(p):view for p,view in result.get("hole_entry_views",{}).items()},side_view=result.get("side_view"))
         _require(len(regenerated)==n and all(_same_pose(a,b) for a,b in zip(poses,regenerated)),
                  "Side surface CAD guides changed; rerun ATX.")
         if special:

@@ -37,7 +37,7 @@ def recommendations(vertices, faces, labels, methods):
     return out
 
 
-def generate(vertices,faces,labels,allowed,selected,profile,spacing,groups,methods,views,stop,progress):
+def generate(vertices,faces,labels,allowed,selected,profile,spacing,groups,methods,views,stop,progress,side_view=None):
     from core.standard_target_preview import build_standard_target_preview
     from core.standard_special_patterns import SPECIAL_METHODS
     special=sorted(p for p in selected if methods[p] in SPECIAL_METHODS)
@@ -48,11 +48,16 @@ def generate(vertices,faces,labels,allowed,selected,profile,spacing,groups,metho
             return False
     result=build_standard_target_preview(vertices,faces,labels,allowed,special,profile,spacing,
         Cancellation(),surface_groups={p:groups[p] for p in special},
-        methods={p:methods[p] for p in special},hole_entry_views=views,progress_callback=progress)
+        methods={p:methods[p] for p in special},hole_entry_views=views,side_view=side_view,progress_callback=progress)
     groups=dict(groups);methods=dict(methods)
     guides=result["special_paths"]
+    for p in set(special)-set(result["selected_surface_ids"]):
+        groups.pop(p,None);methods.pop(p,None)
+    for guide in guides:
+        if guide["kind"]=="visible_side" and (not guide["all_samples_covered"] or not guide.get("continuous")):
+            raise ValueError(f"Visible Side Surface {guide['surface_ids']}: {guide['coverage_percent']:.2f}% sampled visible coverage; {guide['uncovered_samples']} uncovered witnesses. Review Generate Standard Waypoints; no incomplete or disconnected painting job exported.")
     consumed={p for g in guides for p in g["surface_ids"]}
-    used={groups[p] for p in selected if p not in consumed}
+    used={groups[p] for p in selected if p in groups and p not in consumed}
     reserved=set(groups.values())
     poses=[];offset=result["circle_control_count"]
     # Each integrated operation stays whole; unrelated paths sharing its
@@ -120,15 +125,26 @@ def materialize(route,rows,vertices,faces,labels,allowed,profile,factor,actor,co
         from core.fast_paint_coverage import VTKSurface
         surface=VTKSurface(vertices,faces,profile,1.,solid_gun=True)
     d=float(profile["standoff_mm"])
-    for p,a,q in zip(guide["nozzle_mm"],guide["direction"],guide["quat_xyzw"]):
+    if guide["kind"]=="visible_side":
+        from core.standard_special_patterns import _mesh_geometry
+        cross,norms=_mesh_geometry(np.asarray(vertices),np.asarray(faces))
+    for i,(p,a,q) in enumerate(zip(guide["nozzle_mm"],guide["direction"],guide["quat_xyzw"])):
         target=p+d*a;face=-1;patch=guide["surface_id"]
-        if surface is not None:
+        if guide["kind"]=="visible_side":
+            if not guide.get("all_samples_covered") or not guide.get("continuous"):raise ValueError("Incomplete camera-visible side coverage or disconnected guide.")
+            target,face=guide["impact_mm"][i],int(guide["impact_faces"][i])
+            if not allowed[face] or labels[face] not in guide["surface_ids"]:
+                raise ValueError("Visible Side Surface target ownership changed; regenerate.")
+            patch=int(labels[face])
+        elif surface is not None:
             hit=surface.first_hit(p,p+(d+.5)*a)
             if hit is not None and allowed[int(hit[1])] and labels[int(hit[1])] in guide["surface_ids"]:
                 target,face=hit[0],int(hit[1]);patch=int(labels[face])
         else:
             target=p # insertion-plane provenance, not an invented CAD impact
-        points.append(dict(nozzle=p,surface=target,normal=-a,quat=q,face=face,patch_id=patch))
+        point=dict(nozzle=p,surface=target,normal=-a,quat=q,face=face,patch_id=patch)
+        if guide["kind"]=="visible_side":point["surface_normal"]=cross[face]/norms[face]
+        points.append(point)
     stroke=dict(points=points,patch_id=guide["surface_id"],surface_group_id=route["group"],
                 recommended_world_x_m=start)
     confirm_strokes([stroke],{str(route["group"]):start})
@@ -144,6 +160,7 @@ def materialize(route,rows,vertices,faces,labels,allowed,profile,factor,actor,co
             r.update(zip(TIMING_FIELDS,(end,seconds,seconds)))
             r[CALCULATED_SPEED_FIELD]=True
             if route.get("explicit_window"):r[SELECTED_START_FIELD]=start
+        if guide["kind"]=="visible_side":r["surface_point_source"]="VISIBLE_SIDE_SURFACE"
         if guide["kind"]=="hole":
             r.update(_hole_route=True,surface_point_source="HOLE_INSERTION_PLANE")
         r["timestamp"]+=rows[0]["timestamp"];r["t_product_s"]+=rows[0]["t_product_s"]

@@ -328,7 +328,7 @@ def surface_sample_validator(node,targets,constraints,model,distance,hole_check=
         # these exact joints. Apply the identical joint, standoff, source-hit,
         # tilt and roll predicates without recomputing the same FK.
         if (not _valid_joint_distance(model,joints,d,c)
-                or _valid_surface_pose(p,r,d,hit,orientation,node.args.fixed_x_max_tilt_deg) is None
+                or _valid_surface_pose(p,r,d,hit,orientation,min(node.args.fixed_x_max_tilt_deg,.01) if "VISIBLE_SIDE_SURFACE" in (ca.source,cb.source) else node.args.fixed_x_max_tilt_deg) is None
                 or abs(axial_roll_deg(orientation,r))>node.args.orientation_limit_deg+1e-6):
             raise PlanRejected(f"Retimed spray geometry violates source surface on edge {i+1}")
     return check_surface

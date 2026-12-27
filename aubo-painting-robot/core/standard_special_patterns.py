@@ -12,7 +12,7 @@ from scipy.spatial.transform import Rotation
 from core.standard_spray_patterns import circular_pattern, circular_pass_levels
 from core.internal_bore import detect_bore
 
-SPECIAL_METHODS = frozenset(("flange", "flange_side", "hole"))
+SPECIAL_METHODS = frozenset(("flange", "flange_side", "hole", "visible_side"))
 FLANGE_METHODS = frozenset(("flange", "flange_side"))
 HOLE_DEPTH_MM = 25.
 HOLE_PREVIEW_TILT_FROM_AXIS_DEG = 5.
@@ -641,18 +641,25 @@ def hole_preview_guide(v,f,labels,allowed,patch,cross,norms,profile,spacing,even
     return best
 
 
-def design_special_guides(v,f,labels,allowed,selected,methods,groups,profile,spacing,event,progress,*,hole_entry_views=None):
+def design_special_guides(v,f,labels,allowed,selected,methods,groups,profile,spacing,event,progress,*,hole_entry_views=None,side_view=None):
     """Generate independent front, rim and hole operations."""
     from core.fast_paint_coverage import VTKSurface
     from core.standard_waypoints import progress_event
     cross,norms=_mesh_geometry(v,f)
-    surface=VTKSurface(v,f,profile,1.,solid_gun=True) if any(methods.get(q) in FLANGE_METHODS for q in selected) else None
+    surface=VTKSurface(v,f,profile,1.,solid_gun=True) if any(methods.get(q) in FLANGE_METHODS or methods.get(q)=="visible_side" for q in selected) else None
     d=float(profile["standoff_mm"])
     footprint=2*d*math.tan(math.radians(float(profile["spray_cone_angle_deg"])/2))
     pitch=footprint*(1-float(profile["overlap_percent"])/100)
     if not np.isfinite([d,footprint,pitch,spacing]).all() or d<50 or pitch<=0 or spacing<=0:
         raise ValueError("Invalid special-pattern spray settings.")
     routes=[]; consumed=set(); groups=dict(groups)
+    sides={p for p in selected if methods.get(p)=="visible_side"}
+    if sides:
+        from core.visible_side import design
+        side_routes,visible,_=design(v,f,labels,allowed,sides,groups,profile,spacing,side_view,surface,event,progress)
+        routes.extend(side_routes);consumed.update(sides)
+        for p in sides-visible:groups.pop(p,None)
+        progress_event(progress,"geometry",f"Camera scope: {len(visible)} visible selected side patches; {len(sides-visible)} hidden patches excluded.")
     for patch in sorted(selected):
         if patch in consumed:continue
         kind=methods.get(patch)

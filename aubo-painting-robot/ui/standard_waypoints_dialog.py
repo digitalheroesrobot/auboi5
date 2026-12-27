@@ -367,13 +367,36 @@ class StandardWaypointDialog(QDialog):
         return {patch for patch,item in self.items.items() if item.checkState()==Qt.Checked}
 
     def selected_methods(self):
-        return {patch:self.method_overrides.get(patch,self.default_method.currentData())
-                for patch in self.selected()}
+        methods={patch:self.method_overrides.get(patch,self.default_method.currentData()) for patch in self.selected()}
+        if self._allow_special_patterns:
+            methods={p:"visible_side" if m=="side_surface" else m for p,m in methods.items()}
+        return methods
 
     def current_entry_view(self):
         camera=self.plot.camera
         return product_local_entry_view(camera.GetPosition(),camera.GetDirectionOfProjection(),
                                         camera.GetParallelProjection(),self._entry_product)
+
+    def selected_camera(self):
+        c=self.plot.camera
+        return dict(position=c.GetPosition(),focal=c.GetFocalPoint(),up=c.GetViewUp(),
+                    parallel=c.GetParallelProjection(),parallel_scale=c.GetParallelScale(),angle=c.GetViewAngle())
+
+    def selected_side_view(self):
+        if "visible_side" not in self.selected_methods().values():return None
+        view=self.current_entry_view()
+        camera=self.plot.camera
+        rotation=self._entry_product[:3,:3]
+        translation=1000.*self._entry_product[:3,3]
+        view["vertical"]=rotation.T@np.array([0.,0.,1.])
+        # Capture the actual viewport frustum at confirmation, not at the
+        # first face click. Planes are inward-facing and product-local.
+        planes=[0.]*24
+        aspect=self.plot.renderer.GetTiledAspectRatio()
+        camera.GetFrustumPlanes(aspect,planes)
+        planes=np.asarray(planes,float).reshape(6,4)
+        view["planes"]=np.c_[planes[:,:3]@rotation,planes[:,3]+planes[:,:3]@translation]
+        return view
 
     def selected_hole_entry_views(self):
         return {p:self._hole_entry_views[p] for p,method in self.selected_methods().items()
@@ -487,6 +510,8 @@ class StandardWaypointDialog(QDialog):
         valid=bool(selected)
         if self._allow_special_patterns and any(m=="hole" for m in self.selected_methods().values()):
             message+=" · Hole entry locked to selection view"
+        if "visible_side" in self.selected_methods().values():
+            message+=" · Side targets limited to current camera view at confirmation"
         if self.geometry_group_mode:
             from core.painting_geometry import mixed_painting_groups
             self.select_group_button.setEnabled(highlighted)

@@ -520,7 +520,7 @@ class ATXPoseReport(QDialog):
                     cloud["direction"]=guide["direction"][idx]@matrix[:3,:3].T
                     self.route_plot.add_mesh(cloud.glyph(orient="direction",scale=False,
                         factor=20.,geom=pv.Arrow()),color=color,render=False)
-            name={"flange":"Circular Flange","flange_side":"Flange Side Surface","hole":"Hole"}[guide["kind"]]
+            name={"flange":"Circular Flange","flange_side":"Flange Side Surface","hole":"Hole","visible_side":"Visible Side Surface"}[guide["kind"]]
             if guide["kind"]=="hole":name+=f" · Ø{guide['diameter_mm']:.2f} mm"
             self.route_info.setText(self.route_info.text()+"\nExact "+name+
                 " guide · cyan spray-on / amber spray-off · unchanged nozzle orientations. Independent ATX poses only.")

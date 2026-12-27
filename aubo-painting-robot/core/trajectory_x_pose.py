@@ -57,16 +57,18 @@ def standard_controls(geometry,surface_groups):
 
 def generate_sparse_controls(vertices,faces,labels,allowed,selected,profile,spacing,*,
                              surface_groups,methods,tilt_deg,stop,progress_callback,
-                             geometry_callback=lambda _:None,legacy=False,side_vertical=None,hole_entry_views=None):
+                             geometry_callback=lambda _:None,legacy=False,side_vertical=None,hole_entry_views=None,side_view=None):
     if legacy:
         return _legacy_sparse_controls(vertices,faces,labels,allowed,selected,profile,spacing,
             surface_groups=surface_groups,methods=methods,tilt_deg=tilt_deg,stop=stop,
             progress_callback=progress_callback)
+    if side_view is not None:
+        methods={p:("visible_side" if m=="side_surface" else m) for p,m in methods.items()}
     from core.atx_special_guides import generate as generate_special
     special_poses,guides,groups,design_methods=generate_special(vertices,faces,labels,allowed,selected,
-        profile,spacing,surface_groups,methods,hole_entry_views,stop,progress_callback)
+        profile,spacing,surface_groups,methods,hole_entry_views,stop,progress_callback,side_view=side_view)
     consumed={p for g in guides for p in g["surface_ids"]}
-    regular=[p for p in selected if p not in consumed]
+    regular=[p for p in selected if p in groups and p not in consumed]
     geometry={"strokes":[],"rejected":{},"coverage":{"patches":{}}}
     if regular:
         geometry,*_=generate_standard_geometry(vertices,faces,labels,allowed,regular,profile,spacing,
@@ -245,11 +247,13 @@ def validate_manual_controls(poses,vertices,faces,labels,allowed,profile,spacing
 
 
 def generate_and_scan(vertices,faces,labels,allowed,selected,profile,spacing,product,robot,motion,
-                      cancel_event, *, directory,surface_groups,methods,tilt_deg,progress_callback,preview_callback=lambda _:None,manual_records=None,manual_factor=1.,side_speed_bounds=None,robot_name="robot1",hole_entry_views=None):
+                      cancel_event, *, directory,surface_groups,methods,tilt_deg,progress_callback,preview_callback=lambda _:None,manual_records=None,manual_factor=1.,side_speed_bounds=None,robot_name="robot1",hole_entry_views=None,side_view=None):
     def stop():
         if cancel_event.is_set(): raise RuntimeError("ATX cancelled")
     if robot_name not in ("robot1","robot2","robot3"): raise ValueError("Unsupported ATX robot")
     standard_geometry=[]
+    if side_view is not None and manual_records is None:
+        methods={p:("visible_side" if m=="side_surface" else m) for p,m in methods.items()}
     side_config=None
     if manual_records is None and "side_surface" in methods.values():
         from core.atx_side_surface import schedule_config,separate_side_assignments
@@ -265,7 +269,7 @@ def generate_and_scan(vertices,faces,labels,allowed,selected,profile,spacing,pro
         poses,rejected=generate_sparse_controls(vertices,faces,labels,allowed,selected,profile,spacing,
             surface_groups=surface_groups,methods=methods,tilt_deg=tilt_deg,stop=stop,progress_callback=progress_callback,
             geometry_callback=standard_geometry.append,side_vertical=np.asarray(product)[:3,:3].T@[0.,0.,1.],
-            hole_entry_views=hole_entry_views)
+            hole_entry_views=hole_entry_views,side_view=side_view)
         if standard_geometry and standard_geometry[0].get("special_guides"):
             surface_groups=standard_geometry[0]["effective_surface_groups"]
             methods=standard_geometry[0]["effective_surface_methods"]
@@ -370,7 +374,9 @@ def generate_and_scan(vertices,faces,labels,allowed,selected,profile,spacing,pro
         if standard_geometry[0].get("special_guides"):
             from core.atx_special_guides import views_json
             result["hole_entry_views"]=views_json(hole_entry_views)
-            result["control_generation"]="Exact integrated Flange/Hole and standard sparse control scan"
+            if side_view is not None:
+                result["side_view"]={k:(bool(v) if k=="parallel" else np.asarray(v).tolist()) for k,v in side_view.items()}
+            result["control_generation"]="Exact camera-visible side / Flange / Hole and standard sparse control scan"
         result["_standard_geometry"]=standard_geometry[0]
         result["standard_geometry_coverage"]={str(p):100.*v["covered_mm2"]/v["area_mm2"]
             for p,v in standard_geometry[0]["coverage"]["patches"].items() if v["area_mm2"]>0}

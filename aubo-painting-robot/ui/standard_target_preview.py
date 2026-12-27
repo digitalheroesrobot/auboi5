@@ -40,6 +40,9 @@ class StandardTargetPreview(QDialog):
                     desc=f"Circular Flange {route['surface_id']}: {route['face_passes']} front-face rings"
                 elif route["kind"]=="flange_side":
                     desc=f"Flange Side Surface {route['surface_id']}: {route['side_passes']} rim rings"
+                elif route["kind"]=="visible_side":
+                    desc=f"Visible Side Surface {route['surface_ids']}: {route['vertical_strokes']} vertical passes · {len(route['shared_transitions'])} checked dual-surface transitions"
+                    if route.get("preview_only"):desc+=" · "+route["generation_warning"]
                 else:
                     desc=f"Hole {route['surface_id']}: selected viewing-side entrance · {route['depth_mm']:g} mm depth, verified orbit Ø{route['diameter_mm']:.2f} mm (radius {route['radius_mm']:.2f} mm), {route['tilt_from_bore_axis_deg']:g}° from bore axis, toward inner wall, 10 mm in / up to 50 mm out"
                 if route.get("geometry_only") and route["entrance_depth_available_mm"]<route["depth_mm"]:
@@ -55,7 +58,7 @@ class StandardTargetPreview(QDialog):
         aubo=bool(getattr(parent,"aubo_simulation",False))
         if special:
             note.setText("Special guides use sampled full-gun CAD collision checks, including non-painting hole motions. "
-                         "Coverage is sampled geometry, not a film-thickness or robot safety certificate. "
+                         "Coverage is sampled geometry, not a film-thickness or robot safety certificate. Side coverage counts only the frozen camera-visible selected surface area. "
                          "Cyan = painting; amber = spray-off. ATX uses these same exact guides. AT2/AT4 motion validation is separate.")
         if nominal_holes:
             note.setText("Hole guides use full-gun CAD clearance checks along insertion, orbit and withdrawal; coating coverage and robot-arm motion are not certified. "
@@ -71,7 +74,7 @@ class StandardTargetPreview(QDialog):
         self.rays=QCheckBox("Nozzle direction arrows");self.rays.setChecked(True)
         self.footprints=QCheckBox("Nominal footprint rings");self.footprints.setChecked(False)
         self.witnesses=QCheckBox("All coverage samples");self.witnesses.setChecked(False)
-        self.circles=QCheckBox("Circular guides");self.circles.setChecked(True)
+        self.circles=QCheckBox("Trajectory guides");self.circles.setChecked(True)
         self.circles.setVisible(bool(result.get("circle_paths") or special))
         for checkbox in (self.tcp,self.targets,self.rays,self.footprints,self.witnesses,self.circles):controls.addWidget(checkbox)
         controls.addStretch();layout.addLayout(controls)
@@ -105,6 +108,7 @@ class StandardTargetPreview(QDialog):
             active=np.asarray(route["spray_on"],bool)
             for painting,color in ((True,"#24d5ee"),(False,"#ffb85c")):
                 edges=np.flatnonzero((active[1:]&active[:-1])==painting)
+                edges=edges[~np.isin(edges+1,route.get("break_before",[]))]
                 if len(edges):
                     lines=np.column_stack((np.full(len(edges),2),edges,edges+1)).ravel()
                     self.circle_actors.append(self.plot.add_mesh(pv.PolyData(xyz,lines=lines),

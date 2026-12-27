@@ -45,7 +45,7 @@ def constraints_from_rows(rows, bounds, explicit_nominal_mm=None):
             v = np.array([float(row[k]) for k in SURFACE_FIELDS])
             source = str(row.get("surface_point_source") or "RECORDED_OR_LEGACY_INFERRED")
             if source not in ("PICKED_SURFACE","INFERRED_FROM_IMPORTED_POSE",
-                              "RECORDED_OR_LEGACY_INFERRED","CIRCULAR_VOID_PLANE","INTERNAL_BORE_SURFACE","SIDE_SPRAY_ON_CONNECTOR"):
+                              "RECORDED_OR_LEGACY_INFERRED","CIRCULAR_VOID_PLANE","INTERNAL_BORE_SURFACE","SIDE_SPRAY_ON_CONNECTOR","VISIBLE_SIDE_SURFACE"):
                 raise ValueError(f"Unknown surface point provenance at row {i}")
         elif explicit_nominal_mm is not None and not row.get("working_distance_mm"):
             v = np.array([0., 0., float(explicit_nominal_mm) / 1000.])
@@ -74,7 +74,7 @@ def constraints_from_rows(rows, bounds, explicit_nominal_mm=None):
             raise ValueError(f"Invalid advancement cap at row {i}")
         # No retreat beyond the original recorded distance, and no reduction
         # below either the existing standoff policy or the absolute floor.
-        minimum = distance if source=="SIDE_SPRAY_ON_CONNECTOR" else max(MIN_WORKING_DISTANCE_MM/1000., distance-cap)
+        minimum = distance if source in ("SIDE_SPRAY_ON_CONNECTOR","VISIBLE_SIDE_SURFACE") else max(MIN_WORKING_DISTANCE_MM/1000., distance-cap)
         if source=="INTERNAL_BORE_SURFACE":
             # Geometry already has a sampled gun insertion/withdrawal witness.
             # Do not allow an alternative TCP or extra tilt to invalidate it;
@@ -121,7 +121,7 @@ def valid_replacement(model, joint_values, distance, surface, rotation, constrai
     if not _valid_joint_distance(model,joint_values,distance,constraint):
         return None
     p, r, _, _ = model.fk(joint_values)
-    return _valid_surface_pose(p,r,distance,surface,rotation,tilt_deg)
+    return _valid_surface_pose(p,r,distance,surface,rotation,min(tilt_deg,.01) if constraint.source=="VISIBLE_SIDE_SURFACE" else tilt_deg)
 
 
 def solve_replacement(model, target, constraint, seed, *, previous=None,
@@ -135,6 +135,7 @@ def solve_replacement(model, target, constraint, seed, *, previous=None,
     """
     if not (math.isfinite(tilt_deg) and 0. <= tilt_deg <= MAX_FIXED_X_TILT_DEG):
         raise ValueError("Alternative tilt exceeds supported 45-degree maximum")
+    if constraint.source=="VISIBLE_SIDE_SURFACE":tilt_deg=min(tilt_deg,.01)
     surface, original = pose_geometry(target, constraint)
     axis0 = original[:,2]
     cos_limit = math.cos(math.radians(tilt_deg))
@@ -299,7 +300,7 @@ def validate_alternative_path(model, targets, constraints, selected, stop=lambda
             ca.minimum_m*(1.-alpha)+cb.minimum_m*alpha,
             ca.maximum_m*(1.-alpha)+cb.maximum_m*alpha,"INTERPOLATED")
         return (_valid_joint_distance(model,np.asarray(q),distance,interpolated)
-                and _valid_surface_pose(p,r,distance,point,original,tilt_deg) is not None)
+                and _valid_surface_pose(p,r,distance,point,original,min(tilt_deg,.01) if "VISIBLE_SIDE_SURFACE" in (ca.source,cb.source) else tilt_deg) is not None)
 
     # Existing generic/test model interface remains supported. Only the real
     # AxialIK implementation can share its actual FK evaluations.

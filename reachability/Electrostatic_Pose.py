@@ -131,7 +131,7 @@ def propose_stroke(model,rows,transform,scale,mesh,cone,maximum,initial,backend,
     internal-bore arc-length contracts stay precision-only.
     """
     if len(rows)<2 or any(r.get("_hole_route") or r.get("surface_point_source") in
-        ("HOLE_INSERTION_PLANE","INTERNAL_BORE_SURFACE","SIDE_SPRAY_ON_CONNECTOR") for r in rows):
+        ("HOLE_INSERTION_PLANE","INTERNAL_BORE_SURFACE","SIDE_SPRAY_ON_CONNECTOR","VISIBLE_SIDE_SURFACE") for r in rows):
         return None
     rot=np.asarray(transform)[:3,:3];trans=np.asarray(transform)[:3,3]
     previous=np.asarray(initial,float);selected=[];changed=False

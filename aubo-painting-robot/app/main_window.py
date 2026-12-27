@@ -7106,9 +7106,11 @@ class MainWindow(QMainWindow):
                 surface_groups=dialog.selected_painting_groups()
                 methods=dialog.selected_methods()
                 hole_entry_views=dialog.selected_hole_entry_views()
+                side_view=dialog.selected_side_view()
+                if side_view is not None:camera=dialog.selected_camera()
                 self._persist_geometry_group_edits(dialog.geometry_group_edits())
             else:
-                selected=[];surface_groups={};methods={};hole_entry_views={}
+                selected=[];surface_groups={};methods={};hole_entry_views={};side_view=None
             profile=dict(self._get_current_spray_parameters()["sprayer_profile"])
             footprint=_calculate_spray_footprint(profile,float(profile["standoff_mm"]))
             profile["spray_cone_angle_deg"]=float(footprint["included_angle_deg"])
@@ -7130,7 +7132,7 @@ class MainWindow(QMainWindow):
             worker=OperationWorker(prepare_atx_report,generate_and_scan,context,vertices,faces,labels,allowed,selected,profile,
                 float(self.robot_settings["waypoint_spacing_mm"]),product,robot,motion,
                 self._atx_stop,directory=self.project_root.parent/"reachability",
-                surface_groups=surface_groups,methods=methods,hole_entry_views=hole_entry_views,
+                surface_groups=surface_groups,methods=methods,hole_entry_views=hole_entry_views,side_view=side_view,
                 tilt_deg=fixed_x_tilt_limit(self.robot_settings),
                 progress_callback=lambda line:self._worker.progress.emit(line),
                 preview_callback=lambda poses:worker.preview.emit(poses),
@@ -7716,13 +7718,15 @@ class MainWindow(QMainWindow):
                 parallel=main_camera.GetParallelProjection(),parallel_scale=main_camera.GetParallelScale(),
                 angle=main_camera.GetViewAngle()),actor,factor,product)
             dialog=StandardWaypointDialog(vertices*factor,faces,labels,allowed,self,
-                world_product=product,camera=camera,robot_bases=robots,robot=self.selected_robot,allow_special_patterns=True)
+                world_product=product,camera=camera,robot_bases=robots,robot=self.selected_robot,allow_side_surface=True,allow_special_patterns=True)
             if dialog.exec()!=QDialog.Accepted:
                 return
             selected=dialog.selected()
             methods=dialog.selected_methods()
             surface_groups=dialog.selected_painting_groups()
             hole_entry_views=dialog.selected_hole_entry_views()
+            side_view=dialog.selected_side_view()
+            if side_view is not None:camera=dialog.selected_camera()
             profile=dict(self._get_current_spray_parameters()["sprayer_profile"])
             footprint=_calculate_spray_footprint(profile,float(profile["standoff_mm"]))
             profile["spray_cone_angle_deg"]=float(footprint["included_angle_deg"])
@@ -7748,7 +7752,7 @@ class MainWindow(QMainWindow):
             self._standard_progress_dialog.show()
             worker=OperationWorker(build_standard_target_preview,context["vertices"],faces,labels,allowed,
                 selected,profile,context["spacing"],self._standard_cancel_event,
-                surface_groups=surface_groups,methods=methods,hole_entry_views=hole_entry_views,
+                surface_groups=surface_groups,methods=methods,hole_entry_views=hole_entry_views,side_view=side_view,
                 progress_callback=lambda line:self._worker.progress.emit(line))
             worker.progress.connect(self._standard_progress_dialog.update_progress)
             worker.succeeded.connect(self._standard_target_preview_completed)

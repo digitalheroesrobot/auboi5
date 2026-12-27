@@ -78,7 +78,7 @@ def surface_check(section, source, transform, scale, nominal_mm, tilt, model, st
         gap_connector=r.get("surface_point_source")=="SIDE_SPRAY_ON_CONNECTOR"
         if gap_connector and (not r.get("_atx_side_gap_connector") or r.get("_atx_side_source_group") is None):
             raise PlanRejected("Invalid side spray-on gap connector provenance")
-        cap = 0. if internal or gap_connector else max(0.,min(.4*nominal_mm/1000.,gap-max(.05,.6*nominal_mm/1000.)))
+        cap = 0. if internal or gap_connector or r.get("surface_point_source")=="VISIBLE_SIDE_SURFACE" else max(0.,min(.4*nominal_mm/1000.,gap-max(.05,.6*nominal_mm/1000.)))
         lo, hi = max(.05,gap-cap),max(.05,gap)
         axis = Rotation.from_quat(selected[3:]).as_matrix()[:,2]
         d = float(np.clip((hit-selected[:3])@axis,lo,hi))
