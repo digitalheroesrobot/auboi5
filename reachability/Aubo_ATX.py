@@ -237,8 +237,17 @@ class Scene:
         matrix=pose_matrix(obj.mesh_poses[0])
         if hasattr(obj,"pose"):matrix=pose_matrix(obj.pose)@matrix
         mesh=obj.meshes[0]
-        v=np.asarray([[p.x,p.y,p.z] for p in mesh.vertices],float)
-        f=np.asarray([list(t.vertex_indices) for t in mesh.triangles],int)
+        # Read every live coordinate/index. ROS MeshTriangle has exactly
+        # three indices. Avoid two nested Python lists per mesh read.
+        v=np.fromiter((c for p in mesh.vertices for c in (p.x,p.y,p.z)),
+                      dtype=float,count=3*len(mesh.vertices)).reshape(-1,3)
+        def triangle_indices():
+            for triangle in mesh.triangles:
+                a,b,c=triangle.vertex_indices
+                yield a
+                yield b
+                yield c
+        f=np.fromiter(triangle_indices(),dtype=int,count=3*len(mesh.triangles)).reshape(-1,3)
         actual=v@matrix[:3,:3].T+matrix[:3,3]
         expected=self.vertices@target[:3,:3].T+target[:3,3]
         if not geometry_matches(actual,f,expected,self.faces):
