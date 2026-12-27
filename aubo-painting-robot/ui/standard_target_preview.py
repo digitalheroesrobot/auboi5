@@ -41,7 +41,9 @@ class StandardTargetPreview(QDialog):
                 elif route["kind"]=="flange_side":
                     desc=f"Flange Side Surface {route['surface_id']}: {route['side_passes']} rim rings"
                 elif route["kind"]=="visible_side":
+                    from core.visible_side_conveyor import vertical_summary
                     desc=f"Visible Side Surface {route['surface_ids']}: {route['vertical_strokes']} vertical passes · {len(route['shared_transitions'])} checked dual-surface transitions"
+                    desc+=" · "+vertical_summary(route)
                     if route.get("conveyor_config"):
                         desc+=" · "+route["conveyor_status"]
                         if route.get("conveyor_ready"):
@@ -50,7 +52,7 @@ class StandardTargetPreview(QDialog):
                             desc+=f" · {route['conveyor_clock_s'][-1]:.2f}s · maximum X drift {np.max(abs(route['conveyor_drift_mm'])):.2f} mm"
                             if not route["conveyor_entry_is_left"]:desc+=" · Conveyor entry is screen-right; left edge retained as alignment reference."
                         elif route.get("conveyor_partial"):desc+=" · Independently timed fragments; no connected motion."
-                        else:desc+=" · Nominal path preview only; no moving feasibility."
+                        else:desc+=" · ATX reference preview only; no moving feasibility."
                     if route.get("preview_only"):desc+=" · "+route["generation_warning"]
                 else:
                     desc=f"Hole {route['surface_id']}: selected viewing-side entrance · {route['depth_mm']:g} mm depth, verified orbit Ø{route['diameter_mm']:.2f} mm (radius {route['radius_mm']:.2f} mm), {route['tilt_from_bore_axis_deg']:g}° from bore axis, toward inner wall, 10 mm in / up to 50 mm out"

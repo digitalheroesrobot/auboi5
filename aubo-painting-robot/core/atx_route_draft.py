@@ -328,6 +328,9 @@ def select_sampled_groups(catalogue, *, availability=None, selected_windows=None
         if guide.get("kind")=="visible_side" and not guide.get("continuous"):
             failed.append(dict(group=gid,reason="Disconnected camera-visible side guide; no checked continuous transfer."))
             continue
+        if guide.get("kind")=="visible_side" and not guide.get("vertical_full_range",True):
+            failed.append(dict(group=gid,reason="ATX side guide does not retain its original vertical range; reference preview retained."))
+            continue
         rows={i for i,p in enumerate(poses) if p["group_id"]==gid}
         sets=[stations.get(i,set())&rows for i in range(len(grid))]
         best=None; seen=set()
@@ -1153,6 +1156,8 @@ def report_metrics(route, conveyor_mm_s, *, start_x=None, end_x=None, edited=Fal
         result.update(length=paint,time=paint/speed if speed else None,speed=speed,
                       status=f"Exact {guide['kind'].title()} guide; {length:.3f} mm total TCP travel, {length-paint:.3f} mm spray-off. Timing is an arc-length estimate (in-place rotations not timed); AT2/AT4 required.")
         if guide.get("kind")=="visible_side":
+            from core.visible_side_conveyor import vertical_summary
+            result["status"]+=" "+vertical_summary(guide)
             level="full" if guide.get("all_samples_covered") else "partial"
             result["status"]+=f" Sampled visible coverage {guide['coverage_percent']:.2f}% ({level}; informational only); {guide['uncovered_samples']:,} uncovered witnesses."
             if not guide.get("continuous"):result["status"]+=" Disconnected geometry preview; no checked continuous transfer."

@@ -51,6 +51,10 @@ class ConveyorTests(unittest.TestCase):
     def test_flat_full_coverage_zero_world_x_drift_and_alternating(self):
         g=self.guide
         self.assertTrue(g["conveyor_ready"])
+        self.assertTrue(g["vertical_full_range"])
+        self.assertEqual(g["vertical_target_range_mm"],[0.,100.])
+        self.assertEqual(g["vertical_generated_range_mm"],[0.,100.])
+        self.assertAlmostEqual(g["vertical_generated_max_stroke_mm"],100.)
         self.assertTrue(g["all_samples_covered"])
         self.assertAlmostEqual(g["coverage_percent"],100.)
         x=g["nozzle_mm"][:,0]+30*g["conveyor_clock_s"]
@@ -66,6 +70,29 @@ class ConveyorTests(unittest.TestCase):
         self.assertAlmostEqual(g["conveyor_reference_mm"][0],min(self.v[:,0])+10,delta=12.)
         self.assertFalse(g["conveyor_entry_is_left"])
         self.assertTrue(all("conveyor_offset_m" in p for p in self.poses))
+
+    def test_standard_button_and_atx_use_identical_guide(self):
+        result=build_standard_target_preview(self.v,self.f,self.l,self.allowed,[1],PROFILE,5.,threading.Event(),
+            surface_groups={1:1},methods={1:"side_surface"},side_view=VIEW,side_conveyor=self.cfg)
+        guide=result["special_paths"][0]
+        self.assertEqual(guide["side_generator"],"ATX")
+        for key in ("nozzle_mm","impact_mm","quat_xyzw","control_indices","conveyor_clock_s",
+                    "vertical_target_range_mm","vertical_generated_range_mm"):
+            np.testing.assert_array_equal(guide[key],self.guide[key])
+        self.assertEqual(guide["phases"],self.guide["phases"])
+
+    def test_unequal_stroke_heights_do_not_crop_tall_edge(self):
+        v,f=panel()
+        # Tall edge at the left, shorter at the right. Original extent 150 mm.
+        v[3,2]=150.;v[2,2]=60.
+        g=build_standard_target_preview(v,f,self.l,self.allowed,[1],PROFILE,5.,threading.Event(),
+            surface_groups={1:1},methods={1:"visible_side"},side_view=VIEW,
+            side_conveyor=config(np.eye(4),dict(MOTION,workspace_conveyor_speed_mm_s=10.),BOUNDS))["special_paths"][0]
+        self.assertEqual(g["vertical_target_range_mm"],[0.,150.])
+        self.assertGreaterEqual(g["vertical_generated_range_mm"][1],150.-g["vertical_tolerance_mm"])
+        self.assertGreaterEqual(g["vertical_generated_max_stroke_mm"],g["vertical_reference_max_stroke_mm"]-g["vertical_tolerance_mm"])
+        if g["conveyor_ready"]:self.assertTrue(g["vertical_full_range"])
+        else:self.assertTrue(g["preview_only"])
 
     def test_selection_export_clock_and_partial_evidence(self):
         cat=self.catalogue()
@@ -126,7 +153,7 @@ class ConveyorTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"moving station mismatch"):load(MOTION)
 
     def test_incompatible_speed_keeps_nominal_preview_no_job(self):
-        cfg=config(np.eye(4),dict(MOTION,workspace_conveyor_speed_mm_s=300.),BOUNDS)
+        cfg=config(np.eye(4),dict(MOTION,workspace_conveyor_speed_mm_s=600.),BOUNDS)
         r=build_standard_target_preview(self.v,self.f,self.l,self.allowed,[1],PROFILE,5.,threading.Event(),
             surface_groups={1:1},methods={1:"side_surface"},side_view=VIEW,side_conveyor=cfg)
         g=r["special_paths"][0]

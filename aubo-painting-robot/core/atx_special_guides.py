@@ -113,6 +113,8 @@ def materialize(route,rows,vertices,faces,labels,allowed,profile,factor,actor,co
             raise ValueError("Special-guide control changed; regenerate ATX.")
     if guide["kind"]=="visible_side" and not guide.get("continuous"):
         raise ValueError("Disconnected camera-visible side guide; no checked continuous transfer.")
+    if guide["kind"]=="visible_side" and not guide.get("vertical_full_range",True):
+        raise ValueError("ATX side guide does not retain its original vertical range; regenerate.")
     length=guide_length(guide)
     start=float(route["start_x_m"]);end=float(route["end_x_m"])
     single=route.get("single_station",False)

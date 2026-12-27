@@ -1,13 +1,14 @@
 """Conveyor-synchronous camera-visible side paths, in product-local mm.
 
-The nominal serpentine defines target ownership and the left-edge reference.
-An oblique CAD section compensates the moving part: product-local X decreases
+One ATX geometry generator serves standard preview and ATX. The full visible
+vertical envelope is captured before conveyor alignment. An oblique CAD section
+compensates the moving part: product-local X decreases
 as world conveyor X increases. Never translate a TCP away from its CAD hit.
 """
 import math
 import numpy as np
 
-VERSION=1
+VERSION=2
 CORRIDOR_MM=20.
 
 def config(product,motion,bounds):
@@ -30,58 +31,182 @@ def _clock(route,axis,v,maximum):
     return t,drift
 
 
-def design(nominal,tri,labels,normals,view,surface,profile,spacing,event,cfg):
-    """Reproject the aligned nominal design as consecutive oblique mesh cuts."""
-    from core.visible_side import _sections,_sample,_runs,_guide
-    axis=np.asarray(cfg["axis"],float);vert=view.vertical
-    v=float(cfg["conveyor_mm_s"]);maximum=float(cfg["maximum"])
+def _section_runs(tri,ids,axis,level,tol,view,normals,step,cancel):
+    from core.visible_side import _sections,_sample,_runs
+    runs=[]
+    for chain in _sections(tri,ids,axis,level,tol,cancel):
+        for run in _runs(_sample(chain,step),view,normals,cancel):
+            z=np.asarray([p for p,_ in run])@view.vertical
+            if np.ptp(z)<=tol:continue
+            if z[-1]<z[0]:run=run[::-1]
+            runs.append(run)
+    return runs
+
+
+def _reference_tracks(scope,tri,view,normals,pitch,step,tol,cancel):
+    """Full-length CAD section references, independent of the conveyor clock."""
+    ids=scope["visible_face_ids"]
+    pts=scope["_visible_witnesses"][0]
+    lo,hi=float((pts@view.horizontal).min()),float((pts@view.horizontal).max())
+    count=max(1,math.ceil((hi-lo)/pitch))
+    if count>1000:raise ValueError("Visible side pass budget exceeded.")
+    tracks=[]
+    for level in lo+(np.arange(count)+.5)*(hi-lo)/count:
+        cancel()
+        runs=_section_runs(tri,ids,view.horizontal,level,tol,view,normals,step,cancel)
+        tracks.extend(sorted(runs,key=lambda r:float(r[0][0]@view.vertical)))
+    if not tracks:raise ValueError("No camera-visible vertical CAD section.")
+    return tracks
+
+
+def _connect_tracks(tracks,tri,ids,labels,normals,selected,view,surface,profile,step,tol,cancel):
+    """One connection/checking path for the ATX reference and moving cuts."""
+    from core.visible_side import _guide,_turn,SurfaceLinks
+    links=None;nodes=[];phases=[]
+    for i,run in enumerate(tracks):
+        if nodes and np.linalg.norm(nodes[-1][0]-run[0][0])>1e-4:
+            turn=_turn(nodes[-1],run[0],tri,ids,view,normals,step,tol,cancel)
+            if turn is None:
+                if links is None:links=SurfaceLinks(tri,ids,view,normals,tol,cancel)
+                turn=links.connect(nodes[-1],run[0],step)
+            if turn is None:return None,"no camera-visible CAD turn between vertical strokes"
+            nodes.extend(turn);phases.extend(["turn"]*len(turn))
+        nodes.extend(run);phases.extend([f"stroke_{i+1}"]*len(run))
+    return _guide(nodes,phases,tri,labels,normals,selected,view,surface,profile,step,cancel)
+
+
+def _reference_guide(tracks,tri,ids,labels,normals,selected,view,surface,profile,step,tol,cancel):
+    """ATX reference cuts, not a second trajectory-generation algorithm."""
+    from core.visible_side import _preview_fragments
+    for order in (tracks,tracks[::-1]):
+        for start_up in (True,False):
+            oriented=[run if (i%2==0)==start_up else run[::-1] for i,run in enumerate(order)]
+            route,_=_connect_tracks(oriented,tri,ids,labels,normals,selected,view,surface,profile,step,tol,cancel)
+            if route is not None:return route
+    return _preview_fragments(tracks,tri,labels,normals,selected,view,surface,profile,step,cancel)
+
+
+def generate(vertices,faces,labels,allowed,selected,groups,profile,spacing,view_config,surface,event,progress,cfg):
+    """Single standard/ATX side generator; no legacy trajectory generator."""
+    from core.visible_side import visible_components
+    from core.standard_waypoints import progress_event
+    scopes,visible,view=visible_components(vertices,faces,labels,allowed,selected,groups,
+        profile,spacing,view_config,surface,event)
+    tri=np.asarray(vertices)[np.asarray(faces)]
+    cross=np.cross(tri[:,1]-tri[:,0],tri[:,2]-tri[:,0])
+    normals=cross/np.maximum(np.linalg.norm(cross,axis=1)[:,None],1e-20)
+    routes=[]
+    for scope in scopes:
+        route=design(scope,tri,labels,normals,view,surface,profile,spacing,event,cfg)
+        routes.append(route)
+        progress_event(progress,"geometry",f"ATX Side Surface {scope['surface_ids']}: {route['vertical_strokes']} vertical passes; "
+            f"target vertical range {route['vertical_target_range_mm'][1]-route['vertical_target_range_mm'][0]:.2f} mm; "
+            f"generated {route['vertical_generated_range_mm'][1]-route['vertical_generated_range_mm'][0]:.2f} mm.")
+    return routes,visible
+
+
+def design(scope,tri,labels,normals,view,surface,profile,spacing,event,cfg):
+    """Generate conveyor-aligned ATX sections without reducing vertical extent."""
+    vert=view.vertical
     step=min(float(spacing),2.5)
     d=float(profile["standoff_mm"])
     pitch=2*d*math.tan(math.radians(float(profile["spray_cone_angle_deg"])/2))*(1-float(profile["overlap_percent"])/100)
     def cancel():
         if event.is_set():raise RuntimeError("Conveyor side generation cancelled.")
-    labels_phase=np.asarray(nominal["phases"])
-    starts=[int(np.flatnonzero(labels_phase==phase)[0]) for phase in dict.fromkeys(labels_phase) if phase.startswith("stroke_")]
-    reference=nominal["nozzle_mm"][min(starts,key=lambda i:float(nominal["impact_mm"][i]@view.horizontal)) if starts else 0].tolist()
-    def failure(reason):
-        nominal.update(conveyor_status=reason,conveyor_reference_mm=reference,
-                       conveyor_config=cfg,conveyor_ready=False)
-        return nominal
+    ids=np.asarray(scope["visible_face_ids"],int)
+    selected=set(scope["surface_ids"])
+    tol=max(np.linalg.norm(np.ptp(tri.reshape(-1,3),axis=0))*1e-9,1e-7)
+    tracks=_reference_tracks(scope,tri,view,normals,pitch,step,tol,cancel)
+    samples=scope["_visible_witnesses"][0]
+    points=np.asarray([q for run in tracks for q,_ in run])
+    # Include exact visible triangle extrema, not vertices on hidden surfaces.
+    vertices=tri[ids].reshape(-1,3)
+    faces=np.repeat(ids,3)
+    visible=view.mask(vertices,normals[faces],cancel)
+    witnesses=np.r_[samples,vertices[visible]]
+    zv=witnesses@vert
+    # Include a boundary reference slice when the regular spacing would miss
+    # a tall edge or a narrow high/low feature. Never fabricate a surface hit.
+    for ix in (int(zv.argmin()),int(zv.argmax())):
+        target=float(zv[ix]);present=points@vert
+        if np.min(abs(present-target))<=step+tol:continue
+        extra=_section_runs(tri,ids,view.horizontal,float(witnesses[ix]@view.horizontal),tol,view,normals,step,cancel)
+        if extra:
+            tracks.extend(extra)
+            points=np.asarray([q for run in tracks for q,_ in run])
+    tracks.sort(key=lambda r:float(r[0][0]@view.horizontal))
+    z=np.r_[points@vert,zv]
+    bottom,top=float(z.min()),float(z.max())
+    height=top-bottom
+    reference_point,reference_face=tracks[0][0]
+    reference=(reference_point+(d+.05)*normals[reference_face]).tolist()
+    max_length=max(float(np.ptp(np.asarray([q for q,_ in run])@vert)) for run in tracks)
+    def annotate(route):
+        actual=route["impact_mm"]@vert
+        phases=np.asarray(route["phases"])
+        spans=[]
+        for phase in dict.fromkeys(phases):
+            if not phase.startswith("stroke_"):continue
+            indices=np.flatnonzero(phases==phase)
+            # A deduplicated shared endpoint can belong to the previous phase.
+            if indices[0]>0 and indices[0] not in route.get("break_before",[]):
+                indices=np.r_[indices[0]-1,indices]
+            spans.append(float(np.ptp(actual[indices])))
+        generated_max=max(spans,default=0.)
+        route.update(visible_face_ids=ids,camera_scope=True,vertical_target_range_mm=[bottom,top],
+            vertical_generated_range_mm=[float(actual.min()),float(actual.max())],
+            vertical_reference_max_stroke_mm=max_length,vertical_generated_max_stroke_mm=generated_max,
+            vertical_tolerance_mm=step+tol,
+            vertical_full_range=bool(actual.min()<=bottom+step+tol and actual.max()>=top-step-tol
+                                     and generated_max>=max_length-step-tol),
+            side_generator="ATX")
+        return route
+    def failure(reason=None):
+        route=_reference_guide(tracks,tri,ids,labels,normals,selected,view,surface,profile,step,tol,cancel)
+        if route is None:raise ValueError(f"ATX Side Surface {sorted(selected)}: no checked vertical guide.")
+        if not route.get("continuous"):
+            route["generation_warning"]="Disconnected checked fragments only; no executable path."
+        if cfg is not None:
+            route.update(conveyor_status=reason,conveyor_reference_mm=reference,
+                       conveyor_config=cfg,conveyor_ready=False,preview_only=True)
+            route["generation_warning"]=reason+" ATX reference preview only; no moving motion job."
+        return annotate(route)
+    if cfg is None:return failure()
+    axis=np.asarray(cfg["axis"],float)
+    v=float(cfg["conveyor_mm_s"]);maximum=float(cfg["maximum"])
     if not np.isfinite(axis).all() or abs(np.linalg.norm(axis)-1)>1e-6 or abs(axis@vert)>1e-6:
         return failure("Conveyor axis must be horizontal in the product frame.")
     if abs(axis@view.horizontal)<.5:
         return failure("Camera must show the conveyor direction from the side; no aligned sweep.")
-    ids=np.asarray(nominal["visible_face_ids"],int)
-    xyz=tri[ids].reshape(-1,3)
-    x=xyz@axis;z=xyz@vert
-    lo,hi=float(x.min()),float(x.max());bottom,top=float(z.min()),float(z.max())
-    width=hi-lo;height=top-bottom
+    # Bound longitudinal cuts using the full visible geometry.
+    x=vertices@axis;lo,hi=float(x.min()),float(x.max());width=hi-lo
     if min(width,height)<1e-6:return failure("Visible region has no conveyor/vertical extent.")
     # Two consecutive alternating traversals can be separated by twice the
     # single-stroke conveyor travel at a given height.
     min_count=max(1,math.ceil(2*width/pitch-1e-9))
     max_count=int(math.floor(width*maximum/(v*height)+1e-9))
-    if min_count>max_count or min_count>1000:
-        return failure(f"Conveyor/footprint spacing needs at least {min_count} strokes, but speed permits at most {max_count}. Reduce conveyor speed or revise spray footprint.")
+    if max_count<1:
+        return failure("Reduce conveyor speed: no full-height vertical stroke fits the current speed limit.")
+    min_count=min(min_count,max_count,1000)
+    max_count=min(max_count,1000)
     preferred=max(min_count,min(max_count,round(width*cfg["preferred"]/(v*height))))
     counts=list(dict.fromkeys([preferred,min_count,min(max_count,max(min_count,round(preferred*1.25))),max_count]))
-    selected=set(nominal["surface_ids"]);tol=max(np.linalg.norm(np.ptp(tri.reshape(-1,3),axis=0))*1e-9,1e-7)
     # Try alternating from both vertical endpoints. Correct conveyor traversal
     # starts at MAX world-X on the product, independent of camera handedness.
     # Moving leftmost reference into the robot plane is one common translation,
     # not separate per-strip offsets. Start world X is chosen later by ATX.
     reason="No continuous conveyor-aligned CAD section sequence."
-    best=None;links=None;fallback=[];fallback_span=-1.
+    best=None;fallback=[];fallback_span=-1.
     from core.fast_paint_coverage import cone_hit_indices
     from scipy.spatial import cKDTree
-    pts,fids,weights=nominal["_visible_witnesses"]
+    pts,fids,weights=scope["_visible_witnesses"]
     tree=cKDTree(pts);tangent=math.tan(math.radians(float(profile["spray_cone_angle_deg"])/2))
     axial=d*math.sqrt(1+tangent*tangent)*1.15
     for count in counts:
         if not 1<=count<=1000:continue
         dx=width/count
         for first_up in (False,True):
-            nodes=[];phases=[];failed=False;tracks=[]
+            oriented=[];failed=False;tracks=[]
             for i in range(count):
                 cancel()
                 up=(i%2==0)==first_up
@@ -90,37 +215,28 @@ def design(nominal,tri,labels,normals,view,surface,profile,spacing,event,cfg):
                 raw=axis+slope*vert
                 level=(a+slope*(bottom if up else top))/np.linalg.norm(raw)
                 direction=raw/np.linalg.norm(raw)
-                runs=[]
-                for chain in _sections(tri,ids,direction,level,tol,cancel):
-                    for run in _runs(_sample(chain,step),view,normals,cancel):
-                        if (run[-1][0]@vert>run[0][0]@vert)!=up:run=run[::-1]
-                        if np.ptp(np.asarray([p for p,_ in run])@vert)>tol:runs.append(run)
+                runs=_section_runs(tri,ids,direction,level,tol,view,normals,step,cancel)
+                if not up:runs=[run[::-1] for run in runs]
                 if not runs:failed=True;continue
                 # Select only an actual connected sweep spanning its full
                 # intended conveyor strip, never jump across occluded gaps.
-                runs.sort(key=lambda r:abs(r[0][0]@axis-a)+abs(r[-1][0]@axis-b))
+                runs.sort(key=lambda r:(-np.ptp(np.asarray([q for q,_ in r])@vert),
+                    abs(r[0][0]@axis-a)+abs(r[-1][0]@axis-b)))
                 run=runs[0]
                 tracks.extend(runs)
-                # Irregular silhouettes shorten the cut; the next exact
-                # CAD connector must still be visible and the final swept
-                # footprint must cover every target witness.
+                # Do not trim a vertical sweep to fit alignment. Irregular
+                # silhouettes are evaluated at their actual checked extents.
 
-                if nodes and np.linalg.norm(nodes[-1][0]-run[0][0])>1e-4:
-                    # Cannot jump between different disconnected silhouette points.
-                    from core.visible_side import _turn
-                    turn=_turn(nodes[-1],run[0],tri,ids,view,normals,step,tol,cancel)
-                    if turn is None:
-                        from core.visible_side import SurfaceLinks
-                        if links is None:links=SurfaceLinks(tri,ids,view,normals,tol,cancel)
-                        turn=links.connect(nodes[-1],run[0],step)
-                    if turn is None:failed=True;continue
-                    nodes.extend(turn);phases.extend(["turn"]*len(turn))
-                nodes.extend(run);phases.extend([f"stroke_{i+1}"]*len(run))
+                oriented.append(run)
             span=sum(np.ptp(np.asarray([q for q,_ in run])@vert) for run in tracks)
             if span>fallback_span:fallback_span=span;fallback=tracks
             if failed:continue
-            route,why=_guide(nodes,phases,tri,labels,normals,selected,view,surface,profile,step,cancel)
+            route,why=_connect_tracks(oriented,tri,ids,labels,normals,selected,view,surface,profile,step,tol,cancel)
             if route is None:reason=why;continue
+            annotate(route)
+            if not route["vertical_full_range"]:
+                reason="Aligned path loses the original vertical extent; retaining full-range reference."
+                continue
             clock=_clock(route,axis,v,maximum)
             if clock is None:reason="Degenerate conveyor clock.";continue
             t,drift=clock
@@ -155,7 +271,10 @@ def design(nominal,tri,labels,normals,view,surface,profile,spacing,event,cfg):
             if best is None or score>best[0]:best=(score,route)
     if best is not None:return best[1]
     partial=_partial(fallback,tri,labels,normals,view,surface,profile,spacing,event,cfg,selected,reference,ids,reason)
-    return partial if partial is not None else failure(reason)
+    if partial is not None:
+        annotate(partial)
+        if partial["vertical_full_range"]:return partial
+    return failure(reason)
 
 
 def _partial(tracks,tri,labels,normals,view,surface,profile,spacing,event,cfg,selected,reference,ids,reason):
@@ -209,6 +328,13 @@ def _partial(tracks,tri,labels,normals,view,surface,profile,spacing,event,cfg,se
     return route
 
 
+def vertical_summary(guide):
+    target=guide["vertical_target_range_mm"];actual=guide["vertical_generated_range_mm"]
+    return (f"ATX vertical target {target[1]-target[0]:.2f} mm · generated {actual[1]-actual[0]:.2f} mm · "
+            f"longest stroke {guide['vertical_generated_max_stroke_mm']:.2f}/{guide['vertical_reference_max_stroke_mm']:.2f} mm "
+            f"(generated/reference) · {'full range within sampling resolution' if guide['vertical_full_range'] else 'partial vertical range; review required'}.")
+
+
 def diagnostics(guide,poses,passed,checked):
     """Independent geometry and moving-pose evidence; never motion authority."""
     strokes=[];motion_hits=[]
@@ -235,6 +361,7 @@ def diagnostics(guide,poses,passed,checked):
                 pose_checked_coverage_percent=candidate_coverage,
                 moving_geometry= moving,
                 all_samples_covered=bool(guide.get("all_samples_covered")),
+                vertical_status=vertical_summary(guide),
                 pose_percent=100.*ok/n if n else 0.,checked=len(checked),total=n,strokes=strokes,
                 actual_paintable_percent=None,continuous_motion_certified=False)
 
@@ -270,7 +397,7 @@ def select(catalogue,guide,poses,window):
                                     total=sum(a["surface_id"]==p for a in source)) for p in guide["surface_ids"]])
     # Footprint coverage is reported, not an admission criterion.
     full=(bool(eligible) and guide.get("conveyor_ready") and guide.get("continuous")
-          and passed==ids and bool(ids))
+          and guide.get("vertical_full_range",False) and passed==ids and bool(ids))
     if full:return route,None
     route["preview_only"]=True
     reason=summary(report)+(" · "+guide["conveyor_status"] if not guide.get("conveyor_ready") else "")
@@ -286,7 +413,7 @@ def summary(r):
     area=r.get("pose_checked_coverage_percent")
     area_text="not evaluated" if area is None else f"{area:.2f}% (sampled footprint of fully pose-checked phases; not motion-certified)"
     level="full" if r.get("all_samples_covered") else "partial"
-    return (f"{scope} coverage {geometry:.2f}% ({level}; informational only) · Spray geometry {spray_text} · "
+    return (f"{r.get('vertical_status','')} {scope} coverage {geometry:.2f}% ({level}; informational only) · Spray geometry {spray_text} · "
             f"Moving IK/collision controls {r['pose_percent']:.2f}% ({r['checked']}/{r['total']} tested) · "
             f"Pose-checked coverage {area_text} · Continuous robot motion and actual paintable coverage not certified (AT2/AT4 required).")
 

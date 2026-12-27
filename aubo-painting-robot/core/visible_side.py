@@ -302,10 +302,9 @@ def _guide(nodes,phases,tri,labels,normals,selected,view,surface,profile,step,ca
     return route,None
 
 
-def design(vertices,faces,labels,allowed,selected,groups,profile,spacing,view_config,surface,event,progress):
-    """Return exact guides for connected selected *visible* side regions only."""
+def visible_components(vertices,faces,labels,allowed,selected,groups,profile,spacing,view_config,surface,event):
+    """Discover frozen camera-visible CAD scope; do not generate trajectories."""
     from core.fast_paint_coverage import _triangle_samples
-    from core.standard_waypoints import progress_event
     v=np.asarray(vertices,float);f=np.asarray(faces,int);labels=np.asarray(labels,int)
     tri=v[f];cross=np.cross(tri[:,1]-tri[:,0],tri[:,2]-tri[:,0])
     norms=np.linalg.norm(cross,axis=1);normals=cross/np.maximum(norms[:,None],1e-20)
@@ -313,7 +312,6 @@ def design(vertices,faces,labels,allowed,selected,groups,profile,spacing,view_co
         if event.is_set():raise RuntimeError("Side surface generation cancelled.")
     view=CameraView(view_config,v,surface)
     d=float(profile["standoff_mm"]);pitch=2*d*math.tan(math.radians(float(profile["spray_cone_angle_deg"])/2))*(1-float(profile["overlap_percent"])/100)
-    step=min(float(spacing),2.5);tol=max(np.linalg.norm(np.ptp(v,axis=0))*1e-9,1e-7)
     original=allowed&np.isin(labels,list(selected))&(norms>0)
     view.target_faces=original
     p,fi,w,*_=_triangle_samples(v,f,original,min(spacing,min(d*math.tan(math.radians(float(profile["spray_cone_angle_deg"])/2)),pitch/math.sqrt(3.))/2),event,1_000_000)
@@ -342,79 +340,12 @@ def design(vertices,faces,labels,allowed,selected,groups,profile,spacing,view_co
             for q in adjacency[todo.pop()]&remaining:
                 component.add(q);remaining.remove(q);todo.append(q)
         components.append(component)
-    routes=[]
+    scopes=[]
     for component in components:
         ids=vis_faces[np.isin(labels[vis_faces],list(component))]
-        samples=p[visible&np.isin(labels[fi],list(component))]
-        lo,hi=float((samples@view.horizontal).min()),float((samples@view.horizontal).max())
-        if hi-lo<tol:raise ValueError("Visible side region has no horizontal extent.")
-        best=None;last_reason="no visible vertical strokes";fallback_tracks=[];links=None
-        # Try progressively finer pass spacing. At a curved silhouette the
-        # projected span compresses, so use dense outer alternatives.
-        for scale in (1.,.65,.4):
-            count=max(1,int(math.ceil((hi-lo)/(pitch*scale))))
-            if count>1000:raise ValueError("Visible side pass budget exceeded.")
-            levels=lo+(np.arange(count)+.5)*(hi-lo)/count
-            tracks=[]
-            for x in levels:
-                cancel()
-                runs=[]
-                for chain in _sections(tri,ids,view.horizontal,float(x),tol,cancel):
-                    for run in _runs(_sample(chain,step),view,normals,cancel):
-                        if run[-1][0]@view.vertical<run[0][0]@view.vertical:run=run[::-1]
-                        if np.ptp(np.asarray([q for q,_ in run])@view.vertical)>tol:runs.append(run)
-                # Do not bridge hidden gaps in a vertical slice.
-                runs.sort(key=lambda r:float(r[0][0]@view.vertical))
-                tracks.extend(runs)
-            if not tracks:continue
-            fallback_tracks=tracks
-            # Alternate direction in a single continuous serpentine. Try
-            # both starting ends and horizontal order, retain only exact CAD turns.
-            for order in (tracks,tracks[::-1]):
-                for start_up in (True,False):
-                    nodes=[];phases=[];failed=False
-                    for i,track in enumerate(order):
-                        run=track if (i%2==0)==start_up else track[::-1]
-                        if nodes:
-                            turn=_turn(nodes[-1],run[0],tri,ids,view,normals,step,tol,cancel)
-                            if turn is None:
-                                if links is None:links=SurfaceLinks(tri,ids,view,normals,tol,cancel)
-                                turn=links.connect(nodes[-1],run[0],step)
-                            if turn is None:failed=True;last_reason="no camera-visible CAD turn between vertical strokes";break
-                            nodes.extend(turn);phases.extend(["turn"]*len(turn))
-                        nodes.extend(run);phases.extend([f"stroke_{i+1}"]*len(run))
-                    if failed:continue
-                    route,reason=_guide(nodes,phases,tri,labels,normals,component,view,surface,profile,step,cancel)
-                    if route is None:last_reason=reason;continue
-                    from scipy.spatial import cKDTree
-                    from core.fast_paint_coverage import cone_hit_indices
-                    # Measure coverage on exactly the same camera-visible
-                    # surface quadrature; never credit the occluded back side.
-                    mask=visible&np.isin(labels[fi],list(component));pts=p[mask];fids=fi[mask]
-                    covered=np.zeros(len(pts),bool);tree=cKDTree(pts)
-                    tangent=math.tan(math.radians(float(profile["spray_cone_angle_deg"])/2))
-                    axial=d*math.sqrt(1+tangent*tangent)*1.15
-                    for nozzle,axis in zip(route["nozzle_mm"],route["direction"]):
-                        hit=cone_hit_indices(nozzle,axis,pts,fids,normals,tree,covered,tangent,axial,
-                            axial*math.sqrt(1+tangent*tangent),surface,cancel)
-                        covered[hit]=True
-                        if covered.all():break
-                    score=float(w[mask][covered].sum())
-                    if best is None or score>best[0]+1e-9:best=(score,route)
-                    if covered.all():break
-                if best is not None and best[0]>=float(w[visible&np.isin(labels[fi],list(component))].sum())-1e-8:break
-            if best is not None and best[0]>=float(w[visible&np.isin(labels[fi],list(component))].sum())-1e-8:break
-        if best is None:
-            route=_preview_fragments(fallback_tracks,tri,labels,normals,component,view,surface,profile,step,cancel)
-            if route is None:raise ValueError(f"Visible Side Surface {sorted(component)}: {last_reason}; no feasible vertical guide. Change view or select a smaller visible region.")
-            route["generation_warning"]=last_reason+"; disconnected checked fragments only, no executable path."
-        else:route=best[1]
-        route["visible_face_ids"]=vis_faces[np.isin(labels[vis_faces],list(component))]
         scope=visible&np.isin(labels[fi],list(component))
-        route["_visible_witnesses"]=(p[scope],fi[scope],w[scope])
-        route["camera_scope"]=True
+        scopes.append(dict(surface_ids=sorted(component),visible_face_ids=ids,
+                           _visible_witnesses=(p[scope],fi[scope],w[scope])))
         gid=groups[min(component)]
         for q in component:groups[q]=gid
-        routes.append(route)
-        progress_event(progress,"geometry",f"Visible Side Surface {sorted(component)}: {route['vertical_strokes']} vertical passes, {len(route['shared_transitions'])} checked shared-edge transitions.")
-    return routes,visible_patches,view
+    return scopes,visible_patches,view
