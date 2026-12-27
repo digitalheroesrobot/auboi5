@@ -345,6 +345,9 @@ def build_standard_target_preview(vertices, faces, labels, allowed, selected, pr
                 elif actual is not None and int(actual[1])>=0 and allowed[int(actual[1])] and labels[int(actual[1])] in route["surface_ids"]:
                     target_point,face=np.asarray(actual[0]),int(actual[1])
                 special_controls.append(dict(nozzle_mm=nozzle,surface_mm=target_point,face=face,
+                    # Geometry-only bore samples and unobstructed flange openings
+                    # define motion without claiming a direct CAD impact.
+                    motion_only=geometry_only or (route["kind"] in FLANGE_METHODS and actual is None),
                     normal=-direction,quat_xyzw=route["quat_xyzw"][i],
                     surface_id=int(labels[face]) if face>=0 else route["surface_id"],spray_on=active))
             # Ownership is bookkeeping by nearest active control; the actual
@@ -469,7 +472,7 @@ def build_standard_target_preview(vertices, faces, labels, allowed, selected, pr
         special_keep = np.asarray([
             _spray_ray_reaches_target(
                 ray_surface, control["nozzle_mm"], control["surface_mm"],
-                control["face"], labels, active=control["spray_on"])
+                control["face"], labels, active=control["spray_on"] and not control["motion_only"])
             for control in special_controls
         ], dtype=bool)
 

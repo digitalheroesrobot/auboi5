@@ -55,6 +55,10 @@ def generate(vertices,faces,labels,allowed,selected,profile,spacing,groups,metho
         connect_side_paths=bool(side_ids),standard_side_pattern=side_pattern if side_ids else None)
     groups=dict(groups);methods=dict(methods)
     guides=list(result["special_paths"])
+    # A compacted preview cannot be paired positionally with a dense guide.
+    # Never silently shift pose ownership across a blocked ray or group.
+    if sum(len(g["control_indices"]) for g in guides)!=result["special_control_count"]:
+        raise ValueError("ATX guide contains blocked spray rays. Review Standard Waypoints before applying.")
     if side_ids:
         from core.atx_cyclic_side import guide_from_preview
         guides.append(guide_from_preview(result,vertices,faces,labels,side_ids,side_view,side_conveyor,profile,spacing,stop))

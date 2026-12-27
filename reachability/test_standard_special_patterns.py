@@ -34,6 +34,16 @@ PROFILE=dict(standoff_mm=50.,spray_cone_angle_deg=65.,overlap_percent=40.,
              gun_body_diameter_mm=20.,gun_body_length_mm=100.,nozzle_length_mm=20.)
 
 class SpecialPatterns(unittest.TestCase):
+    def test_compacted_guides_never_shift_atx_ownership(self):
+        from core.atx_special_guides import generate
+        for kind,n in (("hole",9),("flange",11)):
+            preview=dict(special_paths=[dict(control_indices=np.arange(n+1))],
+                         special_control_count=n)
+            with self.subTest(kind=kind), patch(
+                    "core.standard_target_preview.build_standard_target_preview",return_value=preview):
+                with self.assertRaisesRegex(ValueError,"blocked spray rays"):
+                    generate(None,None,None,None,[1],PROFILE,5.,{1:4},{1:kind},{},lambda:None,print)
+
     def test_flange_front_only_continuous_paint(self):
         v,f,labels=flange_mesh()
         result=build_standard_target_preview(v,f,labels,labels==1,[1],PROFILE,5.,
@@ -43,6 +53,7 @@ class SpecialPatterns(unittest.TestCase):
         self.assertEqual(result["surface_groups"],{1:4})
         self.assertEqual(len(result["special_paths"]),1)
         route=result["special_paths"][0]
+        self.assertEqual(result["special_control_count"],len(route["control_indices"]))
         self.assertEqual(route["kind"],"flange")
         self.assertTrue(route["spray_on"].all())
         self.assertEqual(result["footprint_control_count"],0)
@@ -78,6 +89,7 @@ class SpecialPatterns(unittest.TestCase):
             result=build_standard_target_preview(v,f,labels,np.ones(len(f),bool),[1],PROFILE,5.,
                 threading.Event(),surface_groups={1:4},methods={1:"hole"},hole_entry_views={1:entry_view})
         route=result["special_paths"][0]
+        self.assertEqual(result["special_control_count"],len(route["control_indices"]))
         self.assertTrue(route["geometry_only"])
         self.assertTrue(route["gun_checked"])
         self.assertTrue(route["radius_verified"])
