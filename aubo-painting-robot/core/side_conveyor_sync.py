@@ -14,8 +14,9 @@ from core.side_adaptive_nozzle import periodic_quaternions
 MAX_SAMPLES=30000
 
 
-def sweep_clock(xmin,xmax,zmin,zmax,speed,pitch,margin,step,upper,phase=0):
-    left,right=xmin-margin,xmax+margin
+def sweep_clock(xmin,xmax,zmin,zmax,speed,pitch,margin,step,upper,phase=0,*,longitudinal_margin=None):
+    longitudinal_margin=margin if longitudinal_margin is None else longitudinal_margin
+    left,right=xmin-longitudinal_margin,xmax+longitudinal_margin
     duration=(right-left)/speed
     strokes=max(1,math.ceil((right-left)/pitch))
     amplitude=(zmax-zmin)/2+margin
@@ -37,6 +38,65 @@ def depth_field(x,z,p,axis,vertical,outward,standoff,dt,*,tree=None,depths=None)
     if depths is None:depths=p@outward
     y=np.sum(w*depths[ids],axis=1)/w.sum(axis=1)
     return .75*gaussian_filter1d(y,max(1.,.20/dt),mode="nearest")+.25*np.quantile(depths,.85)+standoff
+
+
+def guided_pose_field(x,z,p,normals,axis,vertical,outward,depth,dt,tree):
+    """Smooth bounded aim toward nearby selected witnesses, not a CAD certificate."""
+    k=min(8,len(p))
+    dist,ids=tree.query(np.c_[x,z],k=k)
+    dist,ids=dist.reshape(len(x),k),ids.reshape(len(x),k)
+    w=1/np.maximum(dist,5.)**2
+    w/=w.sum(axis=1,keepdims=True)
+    targets=np.einsum("ij,ijk->ik",w,p[ids])
+    mean_normal=unit(np.einsum("ij,ijk->ik",w,normals[ids]))
+    origin=x[:,None]*axis+z[:,None]*vertical+depth[:,None]*outward
+    to_target=unit(targets-origin)
+    desired=unit(.8*to_target-.2*mean_normal)
+    denom=np.maximum(.25,-desired@outward)
+    lateral=np.c_[desired@axis,desired@vertical]/denom[:,None]
+    bound=math.tan(math.radians(35.))
+    lateral*=np.minimum(1.,bound/np.maximum(np.linalg.norm(lateral,axis=1),1e-12))[:,None]
+    lateral=gaussian_filter1d(lateral,max(1.,.15/dt),axis=0,mode="nearest")
+    return unit(-outward+lateral[:,0,None]*axis+lateral[:,1,None]*vertical)
+
+
+def ray_depth_field(x,z,axis,vertical,outward,mesh_max,d,clearance,dt,surface,cancel):
+    """Sample the full CAD front envelope locally, then smoothly retract.
+    This is only a proposal: every returned pose still receives CAD checks.
+    """
+    n=len(x)
+    stride=max(1,int(.04/dt))
+    ids=np.unique(np.r_[np.arange(0,n,stride),n-1])
+    heights=np.full(len(ids),np.nan)
+    front=mesh_max+d+clearance
+    # Bound the search by the actual CAD bounding box, not an arbitrary depth.
+    bounds=surface.mesh.GetBounds()
+    corners=np.array([[a,b,c] for a in bounds[:2] for b in bounds[2:4] for c in bounds[4:6]])
+    back=float(np.min(corners@outward))-max(1.,4*surface.tol)
+    for j,i in enumerate(ids):
+        if j%32==0:cancel()
+        q=x[i]*axis+z[i]*vertical
+        hit=surface.first_hit(q+front*outward,q+back*outward)
+        if hit is not None:heights[j]=hit[0]@outward+d+15.+clearance
+    good=np.isfinite(heights)
+    if not good.any():return np.full(n,front)
+    # Interpolate empty sections; at most the full-CAD retraction.
+    depth=np.interp(np.arange(n),ids[good],heights[good])
+    depth=gaussian_filter1d(depth,max(1.,.12/dt),mode="nearest")
+    # Correct local clearance using exact closest-point queries at sparse
+    # anchors, with a smooth nonnegative correction. Final checks remain exact.
+    for _ in range(2):
+        extra=np.zeros(len(ids))
+        for j,i in enumerate(ids):
+            if j%32==0:cancel()
+            q=x[i]*axis+z[i]*vertical+depth[i]*outward
+            gap=surface.closest_point(q)[2]
+            extra[j]=max(0.,d+clearance-gap)
+        if not np.any(extra>0):break
+        correction=np.interp(np.arange(n),ids,extra)
+        smooth=gaussian_filter1d(correction,max(1.,.08/dt),mode="nearest")
+        depth+=np.maximum(correction,smooth)*1.5
+    return depth
 
 
 def dose_proxy(p,normals,weights,local,aim,t,active,profile,cancel):
@@ -113,67 +173,79 @@ def generate(result,regional,v,f,p,fi,weights,mask,axis,vertical,outward,
     candidates=[];best=None;tried=0;seen=set();plane_count=0
     checked_count=0;spray_count=0
     stage_seconds=dict(mechanical=0.,spray=0.,coverage=0.,dose=0.,final=0.)
-    for factor in (1.,1.5,2.,3.):
-        for phase in (0,1):
+    # Preserve the original search. If coverage is partial, test a bounded
+    # recovery bank with enough longitudinal margin for the widest spray cone.
+    extended=max(margin,(d+100.)*math.tan(math.radians(float(profile["spray_cone_angle_deg"])/2)))
+    bank=[(factor,phase,margin,False) for factor in (1.,1.5,2.,3.) for phase in (0,1)]
+    bank += [(factor,phase,extended,True) for factor in (1.,1.5,2.) for phase in (0,1)]
+    for factor,phase,xmargin,recovery in bank:
+        if recovery and best is not None and best[0]:break
+        cancel()
+        proposal=sweep_clock(xmin,xmax,zmin,zmax,speed,pitch*factor,margin,step,upper,phase,
+                             longitudinal_margin=xmargin)
+        if proposal is None:continue
+        t,x,z,strokes,actual_pitch=proposal
+        key=(strokes,phase,xmargin,recovery)
+        if key in seen:continue
+        seen.add(key)
+        entry=center-x[0]
+        fields=("ray-depth guided","envelope guided") if recovery else ("adaptive","full-CAD envelope")
+        for field in fields:
             cancel()
-            proposal=sweep_clock(xmin,xmax,zmin,zmax,speed,pitch*factor,margin,step,upper,phase)
-            if proposal is None:continue
-            t,x,z,strokes,actual_pitch=proposal
-            if (strokes,phase) in seen:continue
-            seen.add((strokes,phase))
-            entry=center-x[0]
             aim=np.broadcast_to(-outward,(len(t),3)).copy()
-            for field in ("adaptive","full-CAD envelope"):
-                cancel()
-                if field=="adaptive":
-                    depth=depth_field(x,z,p,axis,vertical,outward,d+50.+clearance,float(t[1]-t[0]),
-                                      tree=depth_tree,depths=depths)
-                else:
-                    depth=np.full(len(t),mesh_max+d+clearance)
-                local=x[:,None]*axis+z[:,None]*vertical+depth[:,None]*outward
-                station=local+(entry+speed*t)[:,None]*axis
-                distances=np.linalg.norm(np.diff(station,axis=0),axis=1)
-                rates=distances/np.diff(t)
-                if np.max(rates)>upper+1e-8:continue
-                tried+=1
-                progress_event(progress,"geometry",f"C candidate {tried}: {strokes} strokes, {field}; {len(t):,} samples.")
+            if field=="ray-depth guided":
+                depth=ray_depth_field(x,z,axis,vertical,outward,mesh_max,d,clearance,float(t[1]-t[0]),surface,cancel)
+            elif field=="adaptive":
+                depth=depth_field(x,z,p,axis,vertical,outward,d+50.+clearance,float(t[1]-t[0]),
+                                  tree=depth_tree,depths=depths)
+            else:
+                depth=np.full(len(t),mesh_max+d+clearance)
+            if recovery:
+                aim=guided_pose_field(x,z,p,normals[fi],axis,vertical,outward,depth,float(t[1]-t[0]),depth_tree)
+            local=x[:,None]*axis+z[:,None]*vertical+depth[:,None]*outward
+            station=local+(entry+speed*t)[:,None]*axis
+            distances=np.linalg.norm(np.diff(station,axis=0),axis=1)
+            rates=distances/np.diff(t)
+            if np.max(rates)>upper+1e-8:continue
+            tried+=1
+            progress_event(progress,"geometry",f"C candidate {tried}: {strokes} strokes, {field}; {len(t):,} samples.")
+            begin=time.perf_counter()
+            mechanical=separated_rows(local,aim,outward,mesh_max,d,surface,profile)
+            plane_count+=int(mechanical.sum())
+            rows=np.flatnonzero(~mechanical)
+            checked_count+=len(rows)
+            if len(rows):
+                ok,_,_,_=check(local[rows],aim[rows],False,d,surface,camera,allowed,normals,cancel)
+                mechanical[rows]=ok
+            stage_seconds["mechanical"]+=time.perf_counter()-begin
+            if not mechanical.all():continue
+            fast=np.r_[rates[0],np.minimum(rates[:-1],rates[1:]),rates[-1]]>=lower-1e-8
+            eligible=np.flatnonzero(fast)
+            active=np.zeros(len(t),bool);hit_distance=np.full(len(t),np.nan)
+            if len(eligible):
                 begin=time.perf_counter()
-                mechanical=separated_rows(local,aim,outward,mesh_max,d,surface,profile)
-                plane_count+=int(mechanical.sum())
-                rows=np.flatnonzero(~mechanical)
-                checked_count+=len(rows)
-                if len(rows):
-                    ok,_,_,_=check(local[rows],aim[rows],False,d,surface,camera,allowed,normals,cancel)
-                    mechanical[rows]=ok
-                stage_seconds["mechanical"]+=time.perf_counter()-begin
-                if not mechanical.all():continue
-                fast=np.r_[rates[0],np.minimum(rates[:-1],rates[1:]),rates[-1]]>=lower-1e-8
-                eligible=np.flatnonzero(fast)
-                active=np.zeros(len(t),bool);hit_distance=np.full(len(t),np.nan)
-                if len(eligible):
-                    begin=time.perf_counter()
-                    spray_count+=len(eligible)
-                    # Same exact rows already passed the mechanical stage.
-                    ok,hits,_,_=check(local[eligible],aim[eligible],True,d,surface,camera,allowed,normals,cancel,
-                                     mechanical_checked=True)
-                    rows=eligible[ok];active[rows]=True
-                    hit_distance[rows]=np.linalg.norm(hits[ok]-local[rows],axis=1)
-                    stage_seconds["spray"]+=time.perf_counter()-begin
-                active[0]=False;active[-1]=False
-                if not active.any():continue
-                begin=time.perf_counter()
-                covered,coverage=_coverage(dict(nozzle_mm=local,direction=aim,spray_on=active),
-                    p,fi,weights,normals,surface,profile,cancel,tree=coverage_tree)
-                stage_seconds["coverage"]+=time.perf_counter()-begin
-                # If exact coverage is already worse, dose cannot change its
-                # rank. Retain every viable candidate for fail-closed fallback.
-                rank0=(bool(covered.all()),round(coverage,8))
-                candidates.append((rank0,t,local,station,aim,active,covered,coverage,hit_distance,
-                                   distances,rates,entry,strokes,actual_pitch,field,phase,mechanical))
-                if best is None or rank0>best:
-                    best=rank0
-                    progress_event(progress,"geometry",f"Conveyor sync: {coverage:.3f}% sampled coverage; "
-                        f"{int((~covered).sum())} uncovered; {tried} CAD candidates.")
+                spray_count+=len(eligible)
+                # Same exact rows already passed the mechanical stage.
+                ok,hits,_,_=check(local[eligible],aim[eligible],True,d,surface,camera,allowed,normals,cancel,
+                                 mechanical_checked=True)
+                rows=eligible[ok];active[rows]=True
+                hit_distance[rows]=np.linalg.norm(hits[ok]-local[rows],axis=1)
+                stage_seconds["spray"]+=time.perf_counter()-begin
+            active[0]=False;active[-1]=False
+            if not active.any():continue
+            begin=time.perf_counter()
+            covered,coverage=_coverage(dict(nozzle_mm=local,direction=aim,spray_on=active),
+                p,fi,weights,normals,surface,profile,cancel,tree=coverage_tree)
+            stage_seconds["coverage"]+=time.perf_counter()-begin
+            # If exact coverage is already worse, dose cannot change its
+            # rank. Retain every viable candidate for fail-closed fallback.
+            rank0=(bool(covered.all()),round(coverage,8))
+            candidates.append((rank0,t,local,station,aim,active,covered,coverage,hit_distance,
+                               distances,rates,entry,strokes,actual_pitch,field,phase,mechanical))
+            if best is None or rank0>best:
+                best=rank0
+                progress_event(progress,"geometry",f"Conveyor sync: {coverage:.3f}% sampled coverage; "
+                    f"{int((~covered).sum())} uncovered; {tried} CAD candidates.")
     # Evaluate dose only for candidates tied at the highest exact coverage.
     # If the final original full-resolution mechanical check rejects all of
     # those, fall back to the next exact-coverage tier, never waive the check.
@@ -236,5 +308,6 @@ def generate(result,regional,v,f,p,fi,weights,mask,axis,vertical,outward,
         relative_dose_mean=mean,peak_tcp_speed_mm_s=float(rates.max()),spray_time_s=spray_seconds,
         generation_elapsed_s=elapsed,generation_stage_seconds=stage_seconds,
         candidate_plane_rows=plane_count,full_mechanical_rows=checked_count,
-        passage_margin_mm=margin,message="Product-synchronised fixed-X preview; not periodic or executable. "
+        passage_margin_mm=margin,longitudinal_margin_mm=max(0.,(speed*duration-(xmax-xmin))/2),
+        message="Product-synchronised fixed-X preview; not periodic or executable. "
         "Arrival synchronisation, spray timing, robot IK, collisions, dynamics and return-to-start require separate validation.")

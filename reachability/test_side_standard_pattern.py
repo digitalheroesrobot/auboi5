@@ -75,6 +75,22 @@ class StandardPatternTests(unittest.TestCase):
         self.assertLessEqual(np.max(np.abs(np.diff(z)/np.diff(t))),350.)
         self.assertIsNone(sweep_clock(-60.,60.,0.,100.,30.,1.,25.,2.5,350.))
 
+    def test_c_recovery_margin_and_guided_aim(self):
+        from scipy.spatial import cKDTree
+        from core.side_conveyor_sync import sweep_clock,guided_pose_field
+        e=np.eye(3)
+        base=sweep_clock(-60.,60.,0.,100.,30.,55.,25.,2.5,350.)
+        ext=sweep_clock(-60.,60.,0.,100.,30.,55.,25.,2.5,350.,longitudinal_margin=80.)
+        self.assertGreater(ext[0][-1],base[0][-1])
+        np.testing.assert_allclose(ext[1]+30.*ext[0],ext[1][0],atol=1e-10)
+        p=np.array([[0.,0.,0.],[20.,0.,20.]])
+        outward=-e[1]
+        aim=guided_pose_field(np.array([-50.,50.]),np.array([0.,20.]),p,
+            np.tile(outward,(2,1)),e[0],e[2],outward,np.full(2,60.),.1,
+            cKDTree(p[:,[0,2]]))
+        np.testing.assert_allclose(np.linalg.norm(aim,axis=1),1.)
+        self.assertTrue(np.all(aim@(-outward)>=np.cos(np.deg2rad(35.))-1e-10))
+
     def test_c_standard_preview_and_exact_moving_transform(self):
         v,f=panel();l=np.ones(len(f),int);cfg=config(np.eye(4),MOTION,BOUNDS)
         r=build_standard_target_preview(v,f,l,l>0,[1],PROFILE,5.,threading.Event(),

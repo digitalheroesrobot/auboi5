@@ -402,6 +402,15 @@ def scan(model, poses, product, robot, lo, hi, step, scene, *,
                     if len(records.get(i,{}).get("checked_ids",()))<scores[i]]
                 if not pending:return
                 unknown=[i for i in pending if i not in ranked]
+                promising=[i for i in pending if i in ranked and scores[i]==len(poses)
+                    and records[i]["checked_ids"] and len(records[i]["solutions"])==len(records[i]["checked_ids"])]
+                if promising:
+                    focus=max(promising,key=lambda i:(len(records[i]["checked_ids"]),-abs(i-reference),-i))
+                    # Finish promising positions in bounded chunks, while still
+                    # returning to gap exploration each round.
+                    for _ in range(4):
+                        if len(records[focus]["checked_ids"])>=scores[focus] or records[focus]["unresolved_ids"]:break
+                        yield focus,False
                 if unknown:
                     known=np.array(sorted(ranked),dtype=int)
                     if len(known):

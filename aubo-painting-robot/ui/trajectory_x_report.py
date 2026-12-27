@@ -560,13 +560,15 @@ class ATXPoseReport(QDialog):
                     self.route_plot.add_mesh(cloud.glyph(orient="aim",scale=False,factor=9.,geom=pv.Arrow()),color="#29dbea",render=False)
                     self.route_plot.add_mesh(cloud.glyph(orient="motion",scale=False,factor=5.,geom=pv.Arrow()),color="#ffd05a",render=False)
                 by_id={p["pose_id"]:p["special_point_index"] for p in route["source_poses"]}
-                for ids,color in ((route["covered_pose_ids"],"#38d87a"),(route["uncovered_pose_ids"],"#ff766e")):
+                unresolved=route.get("unresolved_pose_ids",[])
+                unknown=route.get("untested_pose_ids",route["uncovered_pose_ids"])
+                for ids,color in ((route["covered_pose_ids"],"#38d87a"),(unresolved,"#efad45"),(unknown,"#9ca3af")):
                     rows=[by_id[i] for i in ids if i in by_id]
                     if rows:self.route_plot.add_points(line[rows],color=color,point_size=5,render_points_as_spheres=True,render=False)
                 self.side_waypoint_details.setPlainText(display["details"])
                 from core.atx_cyclic_side import metrics
                 self.route_info.setText(self.route_info.text()+"\n"+metrics(guide)["status"]+
-                    "\nColored lines = repeated spray-on passes; grey = spray off; red = invalid/unverified. Cyan arrows = nozzle aim; amber = motion. "+
+                    "\nColored lines = sampled spray-on path; grey lines = spray off; red lines = CAD-invalid. Green dots = passed, amber = unresolved, grey = unchecked. Cyan arrows = nozzle aim; amber arrows = motion. "+
                     ("Fixed station; CAD at passage start." if self.side_motion_view.isChecked() else "Product-relative repeated passes."))
             else:
                 active=np.asarray(guide["spray_on"],bool)
@@ -632,8 +634,8 @@ class ATXPoseReport(QDialog):
         mesh=pv.PolyData(points,np.c_[np.full(len(self.faces),3),self.faces].ravel())
         self.plot.add_mesh(mesh,color="#8796a5",opacity=.65,render=False)
         nozzle=preview_world_points([p["nozzle_mm"] for p in self.result["poses"]],matrix)
-        for j,p in enumerate(self.result["poses"]):
-            nozzle[j,0]+=1000.*float(p.get("conveyor_offset_m",0.))
+        if any("conveyor_offset_m" in p for p in self.result["poses"]):
+            self.info.setText(self.info.text()+" · Product-relative view (each pose aligned with its own CAD arrival). Actual station motion: route preview.")
         for ids,color in ((passed,"#70a5ff" if self.provisional else "#26d97b"),(attempted-passed,"#efad45"),
                           (set(range(len(nozzle)))-attempted,"#9ca3af")):
             if ids:

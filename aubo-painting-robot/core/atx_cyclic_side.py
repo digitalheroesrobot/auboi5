@@ -123,6 +123,16 @@ def select(catalogue,guide,poses,window):
         surface_methods={str(p):"visible_side" for p in guide["surface_ids"]},_special_guide=guide,
         surface_pose_coverage=[dict(surface_id=patch,retained=sum(p["surface_id"]==patch and p["pose_id"] in passed for p in source),
                                     total=sum(p["surface_id"]==patch for p in source)) for patch in guide["surface_ids"]])
-    reason=metrics(guide)["status"]+f" Moving sparse controls: {len(passed)}/{len(ids)} passed."
+    station=stations.get(i,{})
+    attempted={poses[j]["pose_id"] for j in station.get("checked_ids",[]) if j in indices}
+    route["checked_pose_ids"]=sorted(attempted)
+    route["unresolved_pose_ids"]=sorted(attempted-passed)
+    route["untested_pose_ids"]=sorted(ids-attempted)
+    full=bool(ids and passed==ids and eligible)
+    route["all_independent_poses_passed"]=full
+    reason=metrics(guide)["status"]+f" Moving sparse controls: {len(passed)}/{len(ids)} passed; {len(attempted-passed)} unresolved; {len(ids-attempted)} not checked."
+    if full:reason+=" All independent poses passed; continuous motion not validated."
+    if guide["pattern"].get("mode")=="conveyor_sync" and not guide["pattern"].get("all_selected_witnesses_covered",False):
+        reason+=" Partial sampled coating coverage — not a complete coating job."
     if not eligible:reason+=" Full product passage does not fit selected X window."
     return dict(group=guide["group_id"],reason=reason,preview_route=route)
