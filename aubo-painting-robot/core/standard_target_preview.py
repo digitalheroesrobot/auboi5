@@ -576,7 +576,7 @@ def build_standard_target_preview(vertices, faces, labels, allowed, selected, pr
         from core.side_zigzag_connection import connect
         if side_conveyor is None:
             raise ValueError("Side-surface connection requires conveyor settings.")
-        if standard_side_pattern=="conveyor_sync":
+        if standard_side_pattern in ("conveyor_sync","robot_sync"):
             # C builds its own timed path from the complete frozen witnesses.
             # The regional path is neither consumed nor painted by C.
             # Preserve the original control rows for display bookkeeping.

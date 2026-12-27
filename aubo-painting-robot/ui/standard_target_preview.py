@@ -94,10 +94,10 @@ class StandardTargetPreview(QDialog):
         if final_pattern:
             display_coverage=pattern["sampled_swept_coverage_percent"]
             if not pattern["all_selected_witnesses_covered"]:display_coverage=min(99.99,display_coverage)
-            if pattern.get("mode")=="conveyor_sync":
+            if pattern.get("mode") in ("conveyor_sync","robot_sync"):
                 cv=pattern.get("relative_dose_cv_percent")
                 cv_text=f"{cv:.2f}%" if cv is not None else "unavailable"
-                stats.setText(stats.text()+f"\nC — Adaptive conveyor-synchronized: {pattern['stroke_count']} strokes · "
+                stats.setText(stats.text()+f"\n{'D — Robot-aware sweep' if pattern['mode']=='robot_sync' else 'C — Adaptive conveyor-synchronized'}: {pattern['stroke_count']} strokes · "
                     f"{pattern['station_x_span_mm']:.3f} mm station X span · {pattern['pass_time_s']:.2f}s passage · "
                     f"{pattern['peak_tcp_speed_mm_s']:.1f} mm/s peak TCP · {pattern['path_length_mm']:.1f} mm TCP travel\n"
                     f"{display_coverage:.2f}% sampled moving coverage · {pattern['uncovered_witness_count']:,} uncovered · "
@@ -113,7 +113,7 @@ class StandardTargetPreview(QDialog):
                 f"entry phase {pattern['entry_phase_s']:.2f}s (identical phase-locked products only)")
             coverage_text=("ALL sampled witnesses covered" if pattern["all_selected_witnesses_covered"]
                            else "PARTIAL — uncovered selected witnesses remain")
-            if pattern.get("mode")=="conveyor_sync":
+            if pattern.get("mode") in ("conveyor_sync","robot_sync"):
                 stats.setText(stats.text()+f"\n{coverage_text} · {pattern['selected_pose_field']} · "
                     f"{pattern['pose_candidates_checked']} CAD candidates · {pattern['station_depth_range_mm']:.1f} mm depth movement")
             else:
@@ -129,7 +129,7 @@ class StandardTargetPreview(QDialog):
             if not pattern["sampled_gun_clearance_passed"]:
                 stats.setText(stats.text()+" · CLEARANCE FAILED — do not execute")
             if pattern["nominal_recurrence_ok"] is False:
-                stats.setText(stats.text()+(" · actual longitudinal pitch exceeds nominal; inspect coverage" if pattern.get("mode")=="conveyor_sync" else " · nominal recurrence exceeds configured speed bound"))
+                stats.setText(stats.text()+(" · actual longitudinal pitch exceeds nominal; inspect coverage" if pattern.get("mode") in ("conveyor_sync","robot_sync") else " · nominal recurrence exceeds configured speed bound"))
         elif pattern is not None:
             stats.setText(stats.text()+"\nStandard cycle unavailable: "+pattern["message"])
         stats.setWordWrap(True);layout.addWidget(stats)
@@ -156,8 +156,8 @@ class StandardTargetPreview(QDialog):
             note.setText("Fixed station pattern: gold = regular proposed strokes; amber = spray-off turns. "
                          "Green arrows show motion; cyan arrows show nozzle aim. Enable Repeated spray passes and Coverage map to inspect the entire product passage. "
                          "IK, walls, other robots, hooks, continuous collision and dynamics still require validation. Not executable.")
-        if final_pattern and pattern.get("mode")=="conveyor_sync":
-            note.setText("C: bounded conveyor-axis tracking, local-height smooth strokes and adaptive depth. "
+        if final_pattern and pattern.get("mode") in ("conveyor_sync","robot_sync"):
+            note.setText(("D: bounded X turns. Robot reach is evaluated during ATX. " if pattern["mode"]=="robot_sync" else "C: bounded conveyor-axis tracking, local-height smooth strokes and adaptive depth. ")+
                          "Coverage map uses all selected visible CAD witnesses; relative dose is only an uncalibrated geometric proxy. "
                          "Product-frame spray path shows the actual relative path. Non-periodic preview; no robot execution authority.")
         if result["degenerate_face_count"]:
@@ -169,7 +169,7 @@ class StandardTargetPreview(QDialog):
         self.rays=QCheckBox("Nozzle direction arrows");self.rays.setChecked(True)
         self.footprints=QCheckBox("Nominal footprint rings");self.footprints.setChecked(False)
         self.witnesses=QCheckBox("Coverage map" if final_pattern else "All coverage samples");self.witnesses.setChecked(False)
-        self.repeats=QCheckBox("Product-frame spray path" if final_pattern and pattern.get("mode")=="conveyor_sync" else "Repeated spray passes");self.repeats.setVisible(final_pattern);self.repeats.setChecked(False)
+        self.repeats=QCheckBox("Product-frame spray path" if final_pattern and pattern.get("mode") in ("conveyor_sync","robot_sync") else "Repeated spray passes");self.repeats.setVisible(final_pattern);self.repeats.setChecked(False)
         self.circles=QCheckBox("Trajectory guides");self.circles.setChecked(True)
         self.circles.setVisible(bool(final_pattern or result.get("circle_paths") or special or (connected and "nozzle_mm" in connected)))
         for checkbox in (self.tcp,self.targets,self.rays,self.footprints,self.witnesses,self.circles,self.repeats):controls.addWidget(checkbox)

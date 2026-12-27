@@ -236,9 +236,12 @@ def load_catalogue(path,vertices,faces,labels,allowed,profile,spacing,product,ro
             raise ValueError("Historical stationary side catalogue: regenerate ATX for conveyor-synchronized strokes.")
         if "visible_side" in methods.values() and "side_conveyor" in result:
             from core.visible_side_conveyor import config
-            _require(result.get("side_pattern") in ("vertical","horizontal","conveyor_sync"),
+            _require(result.get("side_pattern") in ("vertical","horizontal","conveyor_sync","robot_sync"),
                      "Historical side generator changed; rerun ATX.")
             side_conveyor=config(product,motion,side_speed_bounds)
+            if result.get("side_pattern")=="robot_sync":
+                side_conveyor.update(robot_base=np.asarray(robot).tolist(),product_frame=np.asarray(product).tolist(),
+                                     workspace=[float(motion["workspace_x_min_m"]),float(motion["workspace_x_max_m"])])
             _require(side_conveyor==result["side_conveyor"],"Conveyor speed, pose or painting speed changed; rerun ATX.")
         regenerated,_=generate_sparse_controls(vertices,faces,labels,allowed,selected,profile,spacing,
             surface_groups=assignments,methods={int(k):v for k,v in methods.items()},tilt_deg=tilt_deg,

@@ -47,7 +47,7 @@ def generate(vertices,faces,labels,allowed,selected,profile,spacing,groups,metho
             stop()
             return False
     side_ids={p for p in special if methods[p]=="visible_side"}
-    if side_ids and (side_view is None or side_conveyor is None or side_pattern not in ("vertical","horizontal","conveyor_sync")):
+    if side_ids and (side_view is None or side_conveyor is None or side_pattern not in ("vertical","horizontal","conveyor_sync","robot_sync")):
         raise ValueError("ATX Side Surface requires a camera view, conveyor settings and a standard side pattern.")
     result=build_standard_target_preview(vertices,faces,labels,allowed,special,profile,spacing,
         Cancellation(),surface_groups={p:groups[p] for p in special},

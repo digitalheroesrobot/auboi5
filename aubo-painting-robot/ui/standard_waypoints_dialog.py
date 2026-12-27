@@ -189,6 +189,7 @@ class StandardWaypointDialog(QDialog):
         self.side_pattern=QComboBox()
         self.side_pattern.setAccessibleName("Side surface pattern")
         self.side_pattern.addItem("C — Adaptive conveyor-synchronized", "conveyor_sync")
+        self.side_pattern.addItem("D — Robot-aware conveyor sweep", "robot_sync")
         self.side_pattern.addItem("Vertical repeating zigzag", "vertical")
         self.side_pattern.addItem("Horizontal repeating zigzag", "horizontal")
         self.side_pattern.addItem("Regional sweep only", None)

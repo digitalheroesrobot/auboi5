@@ -263,7 +263,7 @@ class ATXPoseReport(QDialog):
                 f"{'Selected' if gid in self._selected_windows else 'Recommended'} area: "
                 f"{route['start_x_m']:.6f}–{route['end_x_m']:.6f} m · "
                 f"{len(route['covered_pose_ids'])}/{route['total']} available controls." +
-                (" C PARTIAL: only this verified spray-on segment will be applied." if route.get("c_partial") else "")+
+                (" PARTIAL: only this verified spray-on segment will be applied." if route.get("c_partial") else "")+
                 (f" · {len(route['side_partials'])} painting runs." if route.get("side_partials") else "")+
                 (f" PARTIAL: {len(route['uncovered_pose_ids'])} original controls remain pending "
                  f"({len(route['uncovered_reachable_pose_ids'])} reachable); approval required."

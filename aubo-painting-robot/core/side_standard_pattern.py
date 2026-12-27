@@ -56,8 +56,8 @@ def standardize(result, regional, vertices, faces, labels, side_ids, view, confi
         if event.is_set():raise RuntimeError("Standard pattern cancelled.")
     def unavailable(msg):
         return dict(status="STANDARD_PATTERN_UNAVAILABLE", executable=False, mode=mode,message=msg)
-    if mode not in ("vertical","horizontal","conveyor_sync"):raise ValueError("Unknown standard pattern")
-    if mode!="conveyor_sync" and "nozzle_mm" not in regional:return unavailable("No regional sweep proposal; original targets retained.")
+    if mode not in ("vertical","horizontal","conveyor_sync","robot_sync"):raise ValueError("Unknown standard pattern")
+    if mode not in ("conveyor_sync","robot_sync") and "nozzle_mm" not in regional:return unavailable("No regional sweep proposal; original targets retained.")
     v=np.asarray(vertices,float);f=np.asarray(faces,int)
     fi=np.asarray(result["coverage_face_ids"],int)
     mask=np.isin(np.asarray(labels)[fi],list(side_ids))
@@ -85,7 +85,7 @@ def standardize(result, regional, vertices, faces, labels, side_ids, view, confi
     anchors=(np.asarray(regional["nozzle_mm"])[np.asarray(regional["spray_on"],bool)]
              if "nozzle_mm" in regional else np.empty((0,3)))
     center=float(np.clip(np.median(anchors@axis),xmin,xmax)) if len(anchors) else (xmin+xmax)/2
-    if mode=="conveyor_sync":
+    if mode in ("conveyor_sync","robot_sync"):
         # Station position is a reference translation only; the local path
         # and ATX start-X sweep are independent of the obsolete regional path.
         center=(xmin+xmax)/2
@@ -94,7 +94,7 @@ def standardize(result, regional, vertices, faces, labels, side_ids, view, confi
         def regional_factory():
             return connect(result,v,f,labels,side_ids,view,config,surface,profile,spacing,event,progress,conveyor_order=True)
         return generate(result,regional,v,f,p,fi,weights,mask,axis,z,outward,camera,
-                        surface,profile,config,center,step,cancel,progress,regional_factory=regional_factory)
+                        surface,profile,config,center,step,cancel,progress,regional_factory=regional_factory if mode=="conveyor_sync" else None,mode=mode)
     # A fixed plane outboard of the entire CAD is conservative. Inaccessible
     # recesses are reported, never filled by inventing nozzle poses.
     depth=float(np.max(v@outward))+d+max(.05,4*surface.tol)

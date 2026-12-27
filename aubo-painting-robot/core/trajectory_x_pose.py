@@ -259,6 +259,9 @@ def generate_and_scan(vertices,faces,labels,allowed,selected,profile,spacing,pro
     if manual_records is None and "visible_side" in methods.values():
         from core.visible_side_conveyor import config
         side_conveyor=config(product,motion,side_speed_bounds)
+        if side_pattern=="robot_sync":
+            side_conveyor.update(robot_base=np.asarray(robot).tolist(),product_frame=np.asarray(product).tolist(),
+                                 workspace=[float(motion["workspace_x_min_m"]),float(motion["workspace_x_max_m"])])
     if manual_records is None and "side_surface" in methods.values():
         from core.atx_side_surface import schedule_config,separate_side_assignments
         side_config=schedule_config(motion,side_speed_bounds)

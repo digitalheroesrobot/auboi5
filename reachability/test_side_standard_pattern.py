@@ -11,6 +11,20 @@ from test_standard_special_patterns import PROFILE
 from test_visible_side_conveyor import MOTION, BOUNDS
 
 class StandardPatternTests(unittest.TestCase):
+    def test_d_continuous_spray(self):
+        from core.atx_cyclic_side import guide_from_preview
+        v,f=panel();l=np.ones(len(f),int);cfg=config(np.eye(4),MOTION,BOUNDS)
+        r=build_standard_target_preview(v,f,l,l>0,[1],PROFILE,5.,threading.Event(),
+            surface_groups={1:1},methods={1:"visible_side"},side_view=VIEW,side_conveyor=cfg,
+            connect_side_paths=True,standard_side_pattern="robot_sync")
+        q=r["standard_side_pattern"]
+        self.assertTrue(q["pass_spray_on"].all() and q["spray_on"].all())
+        self.assertAlmostEqual(q["spray_time_s"],q["pass_time_s"])
+        guide=guide_from_preview(r,v,f,l,[1],VIEW,cfg,PROFILE,5.,lambda:None)
+        self.assertTrue(guide["spray_on"].all())
+        self.assertTrue(np.any(guide["impact_faces"]<0))
+        np.testing.assert_array_equal(guide["impact_faces"]>=0,q["pass_verified_hit"])
+
     def test_atx_c_pass(self):
         from core.trajectory_x_pose import generate_sparse_controls
         from core.atx_route_draft import select_sampled_groups
