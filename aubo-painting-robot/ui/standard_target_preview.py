@@ -138,7 +138,7 @@ class StandardTargetPreview(QDialog):
                     cloud["direction"]=directions
                     arrow=pv.Arrow(tip_length=.42,tip_radius=.16,shaft_radius=.045,
                                    tip_resolution=12,shaft_resolution=8,scale=1.)
-                    glyphs=cloud.glyph(orient="direction",scale=False,factor=self.arrow_length*.9,geom=arrow)
+                    glyphs=cloud.glyph(orient="direction",scale=False,factor=min(30.,max(10.,.45*float(result["standoff_mm"])))*.9,geom=arrow)
                     self.circle_actors.append(self.plot.add_mesh(glyphs,color="#f5c96a",
                         lighting=False,render=False))
         self.circles.toggled.connect(self._circles)
