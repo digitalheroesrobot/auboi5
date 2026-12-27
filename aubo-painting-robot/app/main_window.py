@@ -7099,7 +7099,8 @@ class MainWindow(QMainWindow):
                     unresolved_patches=set(group_assignments)-set(recommendations))
                 dialog.setWindowTitle("Analyse Trajectory X — select surfaces and groups")
                 # ATX uses the final shared cyclic generator, never the regional-only preview.
-                dialog.side_pattern.removeItem(2)
+                regional_only=dialog.side_pattern.findText("Regional sweep only")
+                if regional_only>=0:dialog.side_pattern.removeItem(regional_only)
                 if dialog.exec()!=QDialog.Accepted:
                     return
                 selected=dialog.selected()

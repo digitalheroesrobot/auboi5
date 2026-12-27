@@ -236,7 +236,7 @@ def load_catalogue(path,vertices,faces,labels,allowed,profile,spacing,product,ro
             raise ValueError("Historical stationary side catalogue: regenerate ATX for conveyor-synchronized strokes.")
         if "visible_side" in methods.values() and "side_conveyor" in result:
             from core.visible_side_conveyor import config
-            _require(result.get("side_pattern") in ("vertical","horizontal"),
+            _require(result.get("side_pattern") in ("vertical","horizontal","conveyor_sync"),
                      "Historical side generator changed; rerun ATX.")
             side_conveyor=config(product,motion,side_speed_bounds)
             _require(side_conveyor==result["side_conveyor"],"Conveyor speed, pose or painting speed changed; rerun ATX.")

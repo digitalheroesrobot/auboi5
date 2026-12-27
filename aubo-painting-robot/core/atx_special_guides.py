@@ -47,8 +47,8 @@ def generate(vertices,faces,labels,allowed,selected,profile,spacing,groups,metho
             stop()
             return False
     side_ids={p for p in special if methods[p]=="visible_side"}
-    if side_ids and (side_view is None or side_conveyor is None or side_pattern not in ("vertical","horizontal")):
-        raise ValueError("ATX Side Surface requires a camera view, conveyor settings and repeating zigzag pattern.")
+    if side_ids and (side_view is None or side_conveyor is None or side_pattern not in ("vertical","horizontal","conveyor_sync")):
+        raise ValueError("ATX Side Surface requires a camera view, conveyor settings and a standard side pattern.")
     result=build_standard_target_preview(vertices,faces,labels,allowed,special,profile,spacing,
         Cancellation(),surface_groups={p:groups[p] for p in special},
         methods={p:methods[p] for p in special},hole_entry_views=views,side_view=side_view,side_conveyor=side_conveyor,progress_callback=progress,
@@ -76,7 +76,7 @@ def generate(vertices,faces,labels,allowed,selected,profile,spacing,groups,metho
             reserved.add(gid)
         used.add(gid)
         if g.get("cyclic_preview"):
-            progress(f"[ATX] Camera-visible side surfaces {g['surface_ids']} share one repeating zigzag preview (group {gid}).")
+            progress(f"[ATX] Camera-visible side surfaces {g['surface_ids']} share one {side_pattern} side preview (group {gid}).")
         for p in g["surface_ids"]:
             groups[p]=gid;methods[p]=g["kind"]
         g["group_id"]=gid

@@ -67,6 +67,31 @@ class StandardPatternTests(unittest.TestCase):
         np.testing.assert_allclose(faster["nozzle_mm"],vertical["nozzle_mm"])
         self.assertAlmostEqual(faster["required_vertical_speed_mm_s"],2*vertical["required_vertical_speed_mm_s"])
 
+    def test_c_fixed_x_clock_and_speed_limit(self):
+        from core.side_conveyor_sync import sweep_clock
+        t,x,z,n,pitch=sweep_clock(-60.,60.,0.,100.,30.,55.,25.,2.5,350.)
+        np.testing.assert_allclose(x+30.*t,x[0],atol=1e-10)
+        self.assertTrue(np.all(np.diff(t)>0))
+        self.assertLessEqual(np.max(np.abs(np.diff(z)/np.diff(t))),350.)
+        self.assertIsNone(sweep_clock(-60.,60.,0.,100.,30.,1.,25.,2.5,350.))
+
+    def test_c_standard_preview_and_exact_moving_transform(self):
+        v,f=panel();l=np.ones(len(f),int);cfg=config(np.eye(4),MOTION,BOUNDS)
+        r=build_standard_target_preview(v,f,l,l>0,[1],PROFILE,5.,threading.Event(),
+            surface_groups={1:1},methods={1:"visible_side"},side_view=VIEW,side_conveyor=cfg,
+            connect_side_paths=True,standard_side_pattern="conveyor_sync")
+        q=r["standard_side_pattern"]
+        self.assertEqual(q["status"],"STANDARD_PATTERN_PREVIEW")
+        self.assertFalse(q["executable"]);self.assertFalse(q["periodic"])
+        self.assertLess(q["station_x_span_mm"],1e-8)
+        self.assertLessEqual(q["peak_tcp_speed_mm_s"],cfg["maximum"]+1e-8)
+        self.assertTrue(q["sampled_gun_clearance_passed"])
+        self.assertEqual(len(q["coverage_witness_passed"]),len(r["coverage_surface_mm"]))
+        np.testing.assert_allclose(q["pass_station_mm"]-q["pass_product_local_mm"],
+            q["pass_conveyor_offset_mm"][:,None]*np.asarray(cfg["axis"])[None,:],atol=1e-8)
+        self.assertFalse(np.any(q["pass_spray_on"]&~q["pass_mechanical_valid"]))
+        self.assertFalse(q["pass_spray_on"][0]);self.assertFalse(q["pass_spray_on"][-1])
+
     def test_unavailable_and_cancelled_remain_non_executable(self):
         out=standardize({}, {}, None,None,None,None,None,None,None,None,None,threading.Event())
         self.assertFalse(out["executable"])

@@ -75,6 +75,16 @@ def metrics(guide):
     on=p["pass_spray_on"][:-1]&p["pass_spray_on"][1:]
     length=float(ds[on].sum())
     seconds=float(np.diff(p["pass_clock_s"])[on].sum())
+    if p.get("mode")=="conveyor_sync":
+        cv=p.get("relative_dose_cv_percent")
+        cv_text=f"{cv:.2f}%" if cv is not None else "unavailable"
+        return dict(length=length,time=seconds,window=p["pass_time_s"],speed=length/seconds if seconds>0 else None,
+            status=(f"C adaptive conveyor-synchronized · {p['stroke_count']} strokes · "
+                    f"{p['station_x_span_mm']:.3f} mm fixed-X span · "
+                    f"{p['sampled_swept_coverage_percent']:.2f}% sampled selected visible coverage; "
+                    f"{p['uncovered_witness_count']:,} uncovered witnesses · "
+                    f"relative geometric dose CV {cv_text} · "
+                    f"Total TCP travel {ds.sum():.1f} mm; preview only, continuous motion and spray timing not certified."))
     return dict(length=length,time=seconds,window=p["pass_time_s"],speed=length/seconds if seconds>0 else None,
         status=(f"Adaptive {p['mode']} repeating zigzag · {p['complete_cycles']} full + {p['partial_cycles']} partial cycles "
                 f"({p['spray_active_cycles']} spray-active) · {p['cycle_time_s']:.3f} s/cycle · "
