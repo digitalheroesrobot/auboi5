@@ -11,6 +11,65 @@ from test_standard_special_patterns import PROFILE
 from test_visible_side_conveyor import MOTION, BOUNDS
 
 class StandardPatternTests(unittest.TestCase):
+    def test_atx_c_pass(self):
+        from core.trajectory_x_pose import generate_sparse_controls
+        from core.atx_route_draft import select_sampled_groups
+        from ATX_Pose_Feasibility import scan
+        from Compute_Backend import ComputeBackend
+        from test_atx_pose import SimModel,Scene
+        v,f=panel()
+        labels=np.ones(len(f),int)
+        cfg=config(np.eye(4),MOTION,BOUNDS)
+        geometry=[]
+        poses,_=generate_sparse_controls(v,f,labels,labels>0,[1],PROFILE,5.,
+            surface_groups={1:1},methods={1:"side_surface"},tilt_deg=45.,stop=lambda:None,
+            progress_callback=lambda _:None,geometry_callback=geometry.append,side_view=VIEW,
+            side_conveyor=cfg,side_pattern="conveyor_sync")
+        guide=geometry[0]["special_guides"][0]
+        pattern=guide["pattern"]
+        self.assertEqual(pattern["mode"],"conveyor_sync")
+        np.testing.assert_array_equal([p["spray_on"] for p in poses],pattern["pass_spray_on"])
+        np.testing.assert_array_equal([p["nozzle_mm"] for p in poses],pattern["pass_product_local_mm"])
+        np.testing.assert_array_equal([p["quat_xyzw"] for p in poses],pattern["quat_xyzw"])
+        np.testing.assert_allclose([p["conveyor_offset_m"] for p in poses],
+                                   pattern["pass_clock_s"]*cfg["conveyor_mm_s"]/1000.)
+        # The stock SimModel has a fixed +Z nozzle. Use a Cartesian
+        # position + rotation vector fixture for the side-facing scan.
+        from scipy.spatial.transform import Rotation
+        class CartesianFixture(SimModel):
+            lower=np.full(7,-4.)
+            upper=np.full(7,4.)
+            def fk(self,q):
+                return q[:3],Rotation.from_rotvec(q[3:6]).as_matrix(),None,None
+            def solve(self,p,r,seed):
+                return np.r_[p,Rotation.from_matrix(r).as_rotvec(),0.],0.,0.,0.
+        report=scan(CartesianFixture(),poses,np.eye(4),np.eye(4),0.,.5,.25,Scene(),
+            workers=1,backend=ComputeBackend("cpu",log=lambda _:None),envelope=False,
+            progress=lambda _:None)
+        self.assertTrue(report["complete"])
+        self.assertFalse(report["executable"])
+        report.update(poses=poses,_standard_geometry=geometry[0],surface_methods={"1":"visible_side"})
+        result=select_sampled_groups(report,availability={guide["group_id"]:{}},selected_windows={})
+        self.assertFalse(result["groups"])
+        failure=result["failed_groups"][0]
+        route=failure["preview_route"]
+        self.assertTrue(route["preview_only"])
+        self.assertEqual(route["total"],len(poses))
+        self.assertTrue(route["all_independent_poses_passed"])
+        self.assertTrue(route["all_selected_witnesses_covered"])
+        # A partial coating remains partial even with every pose accepted.
+        from core.atx_cyclic_side import select
+        partial=dict(pattern,all_selected_witnesses_covered=False,
+                     uncovered_witness_count=4292,sampled_swept_coverage_percent=94.26)
+        failure=select(report,dict(guide,pattern=partial),poses,None)
+        route=failure["preview_route"]
+        self.assertTrue(route["preview_only"])
+        self.assertTrue(route["all_independent_poses_passed"])
+        self.assertFalse(route["all_selected_witnesses_covered"])
+        self.assertEqual(route["uncovered_witness_count"],4292)
+        self.assertEqual(route["sampled_swept_coverage_percent"],94.26)
+        self.assertIn("Partial sampled coating",failure["reason"])
+
     def test_sparse_first_coverage_matches_full_query_with_occlusion(self):
         from core.side_regional_sweep import _coverage
         class Surface:
