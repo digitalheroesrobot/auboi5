@@ -143,6 +143,10 @@ class ATXPoseReport(QDialog):
             for route in self._preview_routes():
                 self.route_choice.addItem(f"Group {route['group']} — X={route['start_x_m']:.6f} m"+(" — unscheduled" if route.get("preview_only") else ""))
             route_layout.addWidget(self.route_choice)
+            self.c_runs=QComboBox()
+            self.c_runs.setToolTip("Select one independently checked partial spray run. Gaps are not connected.")
+            self.c_runs.activated.connect(self._choose_c_run)
+            route_layout.addWidget(self.c_runs)
             if self._side_groups and self._optimize_side:
                 self.baseline_preview=QCheckBox("Show conveyor-compensated vertical baseline")
                 self.baseline_preview.setChecked(True)
@@ -225,6 +229,7 @@ class ATXPoseReport(QDialog):
 
     def window_edited(self,*_):
         self._window_dirty=True
+        if hasattr(self,"c_runs"):self.c_runs.hide()
         self.refresh_timing(edited=True)
         self.window_info.setText("X area changed — click Use selected X area to check every sampled station.")
         for name in ("save_button","finish_button"):
@@ -235,6 +240,13 @@ class ATXPoseReport(QDialog):
         gid=self.graph.groups.currentData()
         route=next((r for r in self.routes if r["group"]==gid),None)
         grid=self.result["world_x_m"]
+        if hasattr(self,"c_runs"):
+            self.c_runs.clear()
+            options=(route or {}).get("c_options",[])
+            for i,(key,label) in enumerate(options):
+                self.c_runs.addItem(label)
+                if key==route["c_choice"]:self.c_runs.setCurrentIndex(i)
+            self.c_runs.setVisible(bool(options))
         deferred=gid in self._side_groups and not self._optimize_side
         excluded=gid in self._excluded_groups
         chosen=self._selected_windows.get(gid,(0,len(grid)-1))
@@ -286,6 +298,27 @@ class ATXPoseReport(QDialog):
 
     def _preview_routes(self):
         return self.routes+[r["preview_route"] for r in self.failed_groups if "preview_route" in r]
+
+    def _choose_c_run(self,index):
+        if self._window_dirty or index<0:return
+        row=self.route_choice.currentIndex()
+        if not 0<=row<len(self.routes):return
+        old=self.routes[row]
+        if not old.get("c_partial"):return
+        from core.atx_cyclic_side import confirmed_run
+        gid=old["group"]
+        guide=next(g for g in self.result["_standard_geometry"]["special_guides"] if g["group_id"]==gid)
+        route=confirmed_run(self.result,guide,self.result["poses"],self._selected_windows.get(gid),
+                            choice=old["c_options"][index][0])
+        if route is None:
+            QMessageBox.warning(self,"ATX","Run no longer available. Regenerate ATX.")
+            self.sync_window()
+            return
+        self.routes[row]=route
+        self.route_choice.setItemText(row,f"Group {gid} — X={route['start_x_m']:.6f}–{route['end_x_m']:.6f} m")
+        self._route_drawn=None
+        self.sync_window()
+        self.draw_route()
 
     def _route_group_changed(self,index):
         previews=self._preview_routes()
