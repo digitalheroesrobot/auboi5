@@ -14,7 +14,7 @@ class GroupPlot(QWidget):
         super().__init__(parent)
         self.rows=[]; self.grid=np.array([]); self.selected=0; self.provisional=False
         self.selected_window=None
-        self.setMinimumHeight(240)
+        self.setMinimumHeight(300)
         self.setMouseTracking(True)
 
     def set_rows(self,rows):
@@ -31,7 +31,8 @@ class GroupPlot(QWidget):
         self.update()
 
     def plot_rect(self):
-        return QRectF(57,20,max(1,self.width()-80),max(1,self.height()-63))
+        h=max(18,self.fontMetrics().height()+4)
+        return QRectF(72,h,max(1,self.width()-122),max(1,self.height()-3*h-12))
 
     def xy(self,x,percent):
         rect=self.plot_rect()
@@ -48,16 +49,17 @@ class GroupPlot(QWidget):
             p.drawText(self.rect(),Qt.AlignmentFlag.AlignCenter,"No sparse poses in this group")
             return
         rect=self.plot_rect()
+        h=max(18,self.fontMetrics().height()+4)
         for y in (0,25,50,75,100):
             pt=self.xy(self.grid[0],y)
             p.setPen(QPen(QColor("#64748b"),1,Qt.PenStyle.DotLine))
             p.drawLine(QPointF(rect.left(),pt.y()),QPointF(rect.right(),pt.y()))
             p.setPen(fg)
-            p.drawText(QRectF(0,pt.y()-9,50,18),Qt.AlignmentFlag.AlignRight|Qt.AlignmentFlag.AlignVCenter,f"{y}%")
+            p.drawText(QRectF(0,pt.y()-h/2,65,h),Qt.AlignmentFlag.AlignRight|Qt.AlignmentFlag.AlignVCenter,f"{y}%")
         for x in np.linspace(self.grid[0],self.grid[-1],5) if len(self.grid)>1 else self.grid:
             pt=self.xy(x,0)
-            p.drawText(QRectF(pt.x()-35,rect.bottom()+5,70,18),Qt.AlignmentFlag.AlignHCenter,f"{x:.3f}")
-        p.drawText(QRectF(rect.left(),rect.bottom()+23,rect.width(),18),
+            p.drawText(QRectF(pt.x()-48,rect.bottom()+5,96,h),Qt.AlignmentFlag.AlignHCenter,f"{x:.3f}")
+        p.drawText(QRectF(rect.left(),rect.bottom()+5+h,rect.width(),h),
                    Qt.AlignmentFlag.AlignHCenter,"Product World X (m)")
         p.save(); p.setClipRect(rect.adjusted(-5,-5,5,5))
         if self.selected_window:
@@ -145,7 +147,7 @@ class ATXGroupGraph(QWidget):
                 item=QTableWidgetItem(value)
                 item.setToolTip(value)
                 self.overview.setItem(row,col,item)
-        layout.addWidget(self.overview)
+        self.overview.setMinimumHeight(min(155,52+30*len(self.data)))
         layout.addWidget(self.groups)
         self.summary=QLabel(); self.summary.setWordWrap(True); layout.addWidget(self.summary)
         legend=QLabel("Confirmed sparse poses / all generated poses in this group. "
@@ -156,7 +158,7 @@ class ATXGroupGraph(QWidget):
             legend.setText("PROVISIONAL IK-only availability — collision checks deferred to AT2. "
                 "Blue: all candidate poses accounted for. Amber: partial scan. Blank: untested. "
                 "No continuous motion or collision safety certified.")
-        legend.setWordWrap(True); layout.addWidget(legend)
+        legend.setWordWrap(True); self.legend=legend
         self.plot=GroupPlot(); self.plot.provisional=self.provisional; layout.addWidget(self.plot,1)
         self.detail=QLabel(); self.detail.setWordWrap(True)
         controls=QHBoxLayout(); controls.addWidget(self.detail,1)
@@ -172,7 +174,7 @@ class ATXGroupGraph(QWidget):
         if not info: return
         self.plot.set_rows(info["rows"])
         missing=info.get("surfaces_without_sparse_controls",[])
-        warning=("\nSelected surfaces without sparse controls (uncovered): "
+        warning=("\nNo direct controls (coverage evaluated separately): "
                  +", ".join(map(str,missing))) if missing else ""
         if not info["total"]:
             self.summary.setText(f"Group {self.groups.currentData()}: no geometry-checked sparse poses generated."+warning)

@@ -221,6 +221,33 @@ def confirmed_run(catalogue,guide,poses,window,*,choice=None):
         options.append((k,a,b))
     if choice is not None and choice not in options:return None
     k,a,b=options[0] if choice is None else choice
+    # Explain the chosen passage independently of the full scan and coating.
+    station_record=next(s for s in catalogue["stations"] if s["index"]==k)
+    checked=set(station_record["checked_ids"])-set(station_record.get("unresolved_ids",[]))
+    verified=np.zeros(n,bool)
+    for sol in station_record["solutions"]:
+        i=sol["pose_index"]
+        if i in checked and i in by_index:
+            j=by_index[i]
+            verified[j]=abs(sol.get("actual_world_x_m",np.inf)-grid[k]-offset[j])<=1e-9
+    reasons={
+        "No verified selected-face hit":guide["impact_faces"]<0,
+        "Spray off":~np.asarray(guide["spray_on"],bool),
+        "Invalid CAD sample":~np.asarray(guide["cad_knot_valid"],bool),
+        "Missing pose confirmation":~verified,
+        "Outside selected X window":grid[k]+offset>grid[hi]+1e-9,
+        "Other control mismatch":~active & (guide["impact_faces"]>=0) & guide["cad_knot_valid"] & guide["spray_on"]}
+    edge_reasons={"CAD segment invalid":~np.asarray(guide["cad_segment_valid"],bool),
+        "Zero length":ds<=1e-5,
+        "Product-relative speed outside bounds":(speed<cfg["minimum"])|(speed>cfg["maximum"]+1e-9),
+        "World TCP speed outside bounds":(tcp<cfg["minimum"])|(tcp>cfg["maximum"]+1e-9)}
+    lines=[f"{label} · Passage X {grid[k]:.5f} m · {verified.sum()}/{n} independent poses passed",
+           f"Selected rows {a+1}–{b+1} · {len(options)} selectable runs · {n-(b-a+1)} controls retained outside draft",
+           f"Run limits: 4–2048 rows, {cfg['corridor_mm']:.2f} mm X span, {cfg['minimum']:g}–{cfg['maximum']:g} mm/s in both frames.",
+           "Break counts may overlap. Other valid runs remain separate."]
+    for kind,checks in (("rows",reasons),("edges",edge_reasons)):
+        for name,mask in checks.items():
+            if mask.any():lines.append(f"{name}: {mask.sum()} {kind} (first at {np.flatnonzero(mask)[0]+1})")
     part=slice(a,b+1)
     clock=t[part]-t[a]
     start=float(grid[k]+offset[a])
@@ -242,7 +269,7 @@ def confirmed_run(catalogue,guide,poses,window,*,choice=None):
                f"{t[j]-t[i]:.3f} s · X {grid[h]+offset[i]:.5f}–{grid[h]+offset[j]:.5f} m")
           for key in options for h,i,j in [key]]
     return dict(group=gid,start_x_m=start,end_x_m=end,passage_index=k,c_partial=True,side_pattern=guide["pattern"]["mode"],
-                c_options=menu,c_choice=(k,a,b),
+                c_options=menu,c_choice=(k,a,b),run_analysis="\n".join(lines),
                 explicit_window=window is not None,total=n,poses=selected,source_poses=selected,
                 remaining_controls=[p for p in source if p["pose_id"] not in kept],
                 covered_pose_ids=sorted(kept),uncovered_pose_ids=[p["pose_id"] for p in source if p["pose_id"] not in kept],

@@ -39,6 +39,11 @@ class ATXPoseReport(QDialog):
         self.setWindowTitle(result.get("robot_name","robot1").upper()+" — Analyse Trajectory X ("+("Hole IK only — PROVISIONAL" if self.provisional else "independent poses")+")")
         self.resize(1100,780)
         layout=QVBoxLayout(self)
+        details=QWidget()
+        detail_layout=QVBoxLayout(details)
+        scroll=QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(details)
         grid=result["world_x_m"]
         best=result["best_x_m"]
         headline=QLabel(f"World X {grid[0]:.3f}–{grid[-1]:.3f} m · {len(result['poses'])} sparse controls · "
@@ -51,7 +56,7 @@ class ATXPoseReport(QDialog):
         zones=result.get("best_zone_sampled_m",[])
         zone=QLabel("High-count sampled X bands (at least 80% of best fully checked station): "
             + (", ".join(f"{a:.4f}–{b:.4f} m" for a,b in zones) if zones else "None fully checked"))
-        zone.setWordWrap(True); layout.addWidget(zone)
+        zone.setWordWrap(True); detail_layout.addWidget(zone)
         note=QLabel("Green: pose + live collision check passed. Orange: attempted, unresolved. "
             "Grey: not checked or outside conservative reach bound. No connecting lines, motion, acceleration, "
             "painting speed or coating coverage certification. This report cannot be executed.")
@@ -69,14 +74,16 @@ class ATXPoseReport(QDialog):
         if missing:
             note.setText(note.text()+"\nNo direct sparse controls on surfaces: "
                 +", ".join(map(str,missing))+". Pose percentages exclude these surfaces; neighboring spray coverage is separate.")
-        note.setWordWrap(True); layout.addWidget(note)
+        note.setWordWrap(True); detail_layout.addWidget(note)
         self.station=QComboBox()
         self.stations={s["index"]:s for s in result["stations"]}
         for i,x in enumerate(grid):
             s=self.stations.get(i)
             desc=f"{len(s['solutions'])}/{len(result['poses'])} {self.pass_label}" if s else "untested"
             self.station.addItem(f"X={x:.5f} m · {desc}",i)
-        layout.addWidget(self.station)
+        if self.provisional or result.get("loaded_from_file"):
+            layout.addWidget(QLabel("Historical or provisional results — live validation required before motion."))
+        layout.addWidget(QLabel("Independent poses only · See Timing & diagnostics for coating and motion limits."))
         timing_box=QGroupBox("Selected group — painting timing")
         timing_layout=QGridLayout(timing_box)
         self.timing_values={}
@@ -95,10 +102,15 @@ class ATXPoseReport(QDialog):
         self.stroke_results.setMaximumHeight(100)
         self.stroke_results.setVisible(False)
         timing_layout.addWidget(self.stroke_results,3,0,1,5)
-        layout.addWidget(timing_box)
+        detail_layout.addWidget(timing_box)
         self.tabs=QTabWidget(self); layout.addWidget(self.tabs,1)
         self.graph=ATXGroupGraph(result,self,availability=availability)
-        self.tabs.addTab(self.graph,"Group availability vs X")
+        graph_scroll=QScrollArea()
+        graph_scroll.setWidgetResizable(True)
+        graph_scroll.setWidget(self.graph)
+        self.tabs.addTab(graph_scroll,"Group availability vs X")
+        detail_layout.addWidget(self.graph.overview)
+        detail_layout.addWidget(self.graph.legend)
         # Range selectors operate on the exact sampled station indices,
         # rather than inferring feasibility between arbitrary coordinates.
         window_controls=QHBoxLayout()
@@ -119,6 +131,7 @@ class ATXPoseReport(QDialog):
         self.window_start.currentIndexChanged.connect(self.window_edited)
         self.window_end.currentIndexChanged.connect(self.window_edited)
         view=QWidget(self); view_layout=QVBoxLayout(view)
+        view_layout.addWidget(self.station)
         self.info=QLabel(); view_layout.addWidget(self.info)
         self.station_view=view; self.station_layout=view_layout
         self.tabs.addTab(view,"3D waypoints")
@@ -136,7 +149,7 @@ class ATXPoseReport(QDialog):
             if self.failed_groups:
                 summary.setText(summary.text()+"\n"+"\n".join(
                     f"Group {r['group']}: {r['reason']}" for r in self.failed_groups))
-            summary.setWordWrap(True); layout.addWidget(summary)
+            summary.setWordWrap(True); detail_layout.addWidget(summary)
         if prepared is not None:
             route_view=QWidget(self); route_layout=QVBoxLayout(route_view)
             self.route_choice=QComboBox()
@@ -157,7 +170,7 @@ class ATXPoseReport(QDialog):
                 self.virtual_preview.toggled.connect(self._baseline_preview_changed)
                 route_layout.addWidget(self.virtual_preview)
             self.route_info=QLabel(); self.route_info.setWordWrap(True); route_layout.addWidget(self.route_info)
-            self.side_motion_view=QCheckBox("Show actual conveyor-compensated robot motion")
+            self.side_motion_view=QCheckBox("Show conveyor-compensated TCP proposal")
             self.side_motion_view.setChecked(False)
             self.side_motion_view.setVisible(False)
             self.side_motion_view.toggled.connect(self._baseline_preview_changed)
@@ -168,9 +181,15 @@ class ATXPoseReport(QDialog):
             self.side_waypoint_details.setVisible(False)
             route_layout.addWidget(self.side_waypoint_details)
             self.route_view=route_view; self.route_layout=route_layout
-            self.tabs.addTab(route_view,"Provisional sparse groups" if self.provisional else "Available sparse groups")
+            self.tabs.addTab(route_view,"Provisional sparse groups" if self.provisional else "Routes & runs")
             self.route_choice.currentIndexChanged.connect(self.draw_route)
             self.route_choice.currentIndexChanged.connect(self._route_group_changed)
+        self.run_analysis=QPlainTextEdit()
+        self.run_analysis.setReadOnly(True)
+        self.run_analysis.setMinimumHeight(175)
+        detail_layout.addWidget(self.run_analysis)
+        detail_layout.addStretch()
+        self.tabs.addTab(scroll,"Timing & diagnostics")
         controls=QHBoxLayout()
         if prepared is not None:
             self.save_button=QPushButton("Apply selected ATX group")
@@ -247,6 +266,10 @@ class ATXPoseReport(QDialog):
                 self.c_runs.addItem(label)
                 if key==route["c_choice"]:self.c_runs.setCurrentIndex(i)
             self.c_runs.setVisible(bool(options))
+        if hasattr(self,"run_analysis"):
+            reason=(route or {}).get("run_analysis","")
+            self.run_analysis.setPlainText(reason)
+            self.run_analysis.setVisible(bool(reason))
         deferred=gid in self._side_groups and not self._optimize_side
         excluded=gid in self._excluded_groups
         chosen=self._selected_windows.get(gid,(0,len(grid)-1))
@@ -270,7 +293,17 @@ class ATXPoseReport(QDialog):
                  if route.get("side_partials") and route.get("uncovered_pose_ids") else "")+
                 (f" · Planned baseline envelope ±{route['side_baseline']['corridor_mm']:.1f} mm (coverage first)."
                  if route.get("side_baseline",{}).get("fixed_baseline") else ""))
-            self.graph.plot.set_window(route["start_x_m"],route["end_x_m"])
+            if route.get("c_partial"):
+                origin=route["passage_index"]
+                self.station.setCurrentIndex(origin)
+                self.graph.set_station(origin)
+                self.graph.plot.set_window(grid[origin],grid[origin])
+                self.window_info.setText(
+                    f"Passage start {grid[origin]:.4f} m · Draft {len(route['poses'])}/{route['total']} controls · "
+                    f"arrival X {route['start_x_m']:.5f}–{route['end_x_m']:.5f} m. "
+                    "Only this run applies. See Timing & diagnostics for breaks.")
+            else:
+                self.graph.plot.set_window(route["start_x_m"],route["end_x_m"])
             if hasattr(self,"route_choice"):
                 index=next(i for i,r in enumerate(self.routes) if r["group"]==gid)
                 self.route_choice.setCurrentIndex(index)
@@ -400,7 +433,7 @@ class ATXPoseReport(QDialog):
     def _draw_visible_tab(self,index):
         if index==1:
             QTimer.singleShot(0,self.draw)
-        elif index==2:
+        elif index==2 and hasattr(self,"route_choice"):
             QTimer.singleShot(0,self.draw_route)
 
     def confirm_partial(self,routes):
@@ -416,7 +449,7 @@ class ATXPoseReport(QDialog):
 
     def save_group(self):
         if self._window_dirty:return
-        gid=(self._preview_routes()[self.route_choice.currentIndex()]["group"] if self.tabs.currentIndex()==2 and self.route_choice.currentIndex()>=0
+        gid=(self._preview_routes()[self.route_choice.currentIndex()]["group"] if hasattr(self,"route_choice") and self.tabs.currentIndex()==2 and self.route_choice.currentIndex()>=0
              else self.graph.groups.currentData())
         routes=[r for r in self.routes if r["group"]==gid]
         if routes and self.confirm_partial(routes):
