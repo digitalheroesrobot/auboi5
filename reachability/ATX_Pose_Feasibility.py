@@ -421,7 +421,7 @@ def scan(model, poses, product, robot, lo, hi, step, scene, *,
                 seeds=[hints.get(int(i),scene.arm) for i in chunk]
                 analytical=[None]*len(chunk)
                 cached_indices=[]
-                if engine=="v2" and side_pose_ids:
+                if engine=="v2" and side_pose_ids and not hole_ik_only:
                     for j,pose_index in enumerate(chunk):
                         pose_index=int(pose_index)
                         if pose_index not in side_pose_ids:continue
