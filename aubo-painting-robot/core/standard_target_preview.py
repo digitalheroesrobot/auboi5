@@ -382,7 +382,6 @@ def build_standard_target_preview(vertices, faces, labels, allowed, selected, pr
         from core.fast_paint_coverage import VTKSurface
         gun_collision_surface=side_collision_surface or VTKSurface(v,f,profile,1.,solid_gun=True)
         keep=np.ones(len(chosen),dtype=bool)
-        epsilon=max(4*gun_collision_surface.tol,1e-4)
         base_control=len(circle_controls)+len(special_controls)
 
         for local_index in range(len(chosen)):
