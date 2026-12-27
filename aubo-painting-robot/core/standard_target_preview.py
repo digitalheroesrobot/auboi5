@@ -175,7 +175,7 @@ def planar_circle_targets(vertices, faces, labels, target, cross, areas, points,
 
 def build_standard_target_preview(vertices, faces, labels, allowed, selected, profile,
                                   spacing, cancel_event, *, surface_groups,
-                                  progress_callback=lambda _:None, sample_budget=1_000_000,methods=None,hole_entry_views=None,side_view=None):
+                                  progress_callback=lambda _:None, sample_budget=1_000_000,methods=None,hole_entry_views=None,side_view=None,side_conveyor=None):
     from core.fast_paint_coverage import _triangle_samples
     from core.standard_waypoints import validate_surface_groups,progress_event
     from core.compute_backend import get_backend
@@ -206,7 +206,7 @@ def build_standard_target_preview(vertices, faces, labels, allowed, selected, pr
     if any(methods.get(patch) in SPECIAL_METHODS for patch in selected):
         special_paths,special_patches,groups,special_surface=design_special_guides(
             v,f,labels,allowed,selected,methods,groups,profile,spacing,cancel_event,progress_callback,
-            hole_entry_views=hole_entry_views,side_view=side_view)
+            hole_entry_views=hole_entry_views,side_view=side_view,side_conveyor=side_conveyor)
         selected=sorted(groups)
         target=allowed & np.isin(labels,selected)
     radius=d*math.tan(math.radians(cone/2))
@@ -281,6 +281,19 @@ def build_standard_target_preview(vertices, faces, labels, allowed, selected, pr
             route["all_samples_covered"]=not geometry_only and len(hit)==len(eligible)
             route["coverage_samples"]=None if geometry_only else len(eligible)
             route["uncovered_samples"]=None if geometry_only else len(eligible)-len(hit)
+            if route.get("conveyor_ready") or route.get("conveyor_partial"):
+                # Reuse the exact CAD cone test per stroke/transition. This
+                # gives union coverage of fully pose-checked phases, not an
+                # inferred area from the number of IK poses that pass.
+                phases=np.asarray(route["phases"])
+                phase_hits={}
+                for phase in dict.fromkeys(phases):
+                    inds=np.flatnonzero(phases==phase)
+                    local=dict(route,**{k:route[k][inds] for k in ("nozzle_mm","direction","spray_on")})
+                    phase_hits[phase]=sample_special_coverage(local,special_surface,p,ids,cross,norms,labels,profile,cancel_event,backend)
+                route["_conveyor_phase_hits"]=phase_hits
+                route["_conveyor_witness_weights"]=weights
+                route["_conveyor_target_area"]=float(weights[eligible].sum())
             indices=route["control_indices"]
             base=len(circle_controls)+len(special_controls)
             # Real hits only: spray-off and true void controls have face -1.

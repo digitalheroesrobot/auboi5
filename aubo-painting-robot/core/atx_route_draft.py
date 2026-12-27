@@ -318,6 +318,13 @@ def select_sampled_groups(catalogue, *, availability=None, selected_windows=None
     side_ids=side_group_ids(catalogue) if "side_surface" in catalogue.get("surface_methods",{}).values() else set()
     for gid,info in (group_availability(catalogue) if availability is None else availability).items():
         if gid in side_ids:continue
+        guide=special_by_group.get(gid,{})
+        if guide.get("conveyor_config") is not None:
+            from core.visible_side_conveyor import select
+            route,failure=select(catalogue,guide,poses,selected_windows.get(gid))
+            if route is not None:ready.append(route)
+            if failure is not None:failed.append(failure)
+            continue
         rows={i for i,p in enumerate(poses) if p["group_id"]==gid}
         sets=[stations.get(i,set())&rows for i in range(len(grid))]
         best=None; seen=set()
@@ -399,6 +406,8 @@ def select_sampled_groups(catalogue, *, availability=None, selected_windows=None
     for failure in failed:
         gid=failure["group"]
         if gid not in special_by_group:continue
+        if failure.get("preview_route",{}).get("conveyor_side_report") is not None:
+            previews.append(failure["preview_route"]);continue
         guide=special_by_group[gid]
         source=[p for p in poses if p["group_id"]==gid]
         lo,hi=selected_windows.get(gid,(0,len(grid)-1))
@@ -1119,6 +1128,18 @@ def report_metrics(route, conveyor_mm_s, *, start_x=None, end_x=None, edited=Fal
         return result
     guide=route.get("_special_guide")
     if guide is not None:
+        if guide.get("conveyor_config") is not None:
+            from core.visible_side_conveyor import summary
+            report=route.get("conveyor_side_report")
+            result["status"]=summary(report) if report else guide["conveyor_status"]
+            if guide.get("conveyor_ready"):
+                from core.atx_special_guides import guide_length
+                t=float(guide["conveyor_clock_s"][-1])
+                result.update(length=guide_length(guide),time=t,window=t,speed=guide["conveyor_speed_mm_s"])
+                pitch=guide["conveyor_actual_start_spacing_mm"]
+                if len(pitch):result["status"]+=f" Actual conveyor travel between stroke starts {np.min(pitch):.2f}–{np.max(pitch):.2f} mm."
+                result["status"]+=f" Maximum TCP X drift {np.max(abs(guide['conveyor_drift_mm'])):.2f} mm."
+            return result
         from core.atx_special_guides import guide_length
         length=guide_length(guide)
         segment=np.linalg.norm(np.diff(guide["nozzle_mm"],axis=0),axis=1)

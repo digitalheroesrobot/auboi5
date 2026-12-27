@@ -410,6 +410,8 @@ def design(vertices,faces,labels,allowed,selected,groups,profile,spacing,view_co
             route["generation_warning"]=last_reason+"; disconnected checked fragments only, no executable path."
         else:route=best[1]
         route["visible_face_ids"]=vis_faces[np.isin(labels[vis_faces],list(component))]
+        scope=visible&np.isin(labels[fi],list(component))
+        route["_visible_witnesses"]=(p[scope],fi[scope],w[scope])
         route["camera_scope"]=True
         gid=groups[min(component)]
         for q in component:groups[q]=gid

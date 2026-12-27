@@ -310,6 +310,9 @@ def scan(model, poses, product, robot, lo, hi, step, scene, *,
     rotations = inv[:3,:3] @ product[:3,:3] @ Rotation.from_quat([p["quat_xyzw"] for p in poses]).as_matrix()
     origin = local @ (inv[:3,:3]@product[:3,:3]).T + inv[:3,:3]@product[:3,3]+inv[:3,3]
     axis = inv[:3,0]
+    offsets=np.asarray([p.get("conveyor_offset_m",0.) for p in poses],float)
+    if not np.isfinite(offsets).all() or np.any(offsets<0):raise ValueError("Invalid conveyor pose offsets")
+    moving=np.array(["conveyor_offset_m" in p for p in poses],bool)
     if envelope:
         center, radius, axial = hand_reach_bound(model)
         radius+=1e-5+abs(axial)*1e-4
@@ -323,6 +326,8 @@ def scan(model, poses, product, robot, lo, hi, step, scene, *,
         eligible = (perp<=radius**2+1e-9)
     else:
         lower=np.full(len(poses),lo); upper=np.full(len(poses),hi); eligible=np.ones(len(poses),bool)
+    lower=lower-offsets;upper=np.where(moving,np.minimum(upper-offsets,hi-offsets),upper)
+    eligible &= np.array([not p.get("conveyor_unplanned") for p in poses],bool)
     def mask(x):
         return eligible & (x>=lower-1e-8) & (x<=upper+1e-8)
     scores = [int(mask(x).sum()) for x in grid]
@@ -335,7 +340,7 @@ def scan(model, poses, product, robot, lo, hi, step, scene, *,
     remaining=set(eligible_stations)
     ranked={}
     def station_order():
-        for i in coarse_order: yield i,True
+        for j,i in enumerate(coarse_order): yield i,not (moving.any() and j==0)
         while remaining:
             if ranked:
                 known=np.array(sorted(ranked))
@@ -388,16 +393,25 @@ def scan(model, poses, product, robot, lo, hi, step, scene, *,
             already=set(entry["checked_ids"])
             ids=np.array([i for i in ids if int(i) not in already],dtype=int)
             if not len(ids): continue
-            transform = product.copy(); transform[0,3]=x
-            if not hole_ik_only:scene.place(inv@transform)
             # Work in bounded chunks: CPU workers never access ROS; all scene
             # checks happen in the parent under the same verified placement.
             chunk_size=(128 if backend.cp is not None else max(16,workers*4)) if engine=="v2" else max(8,workers*2)
-            for offset in range(0,len(ids),chunk_size):
+            # Group the exact product stations, never round a moving pose to
+            # a nearby sampled X. Ordinary poses retain their original batch.
+            chunks=[]
+            for displacement in np.unique(offsets[ids]):
+                same=ids[offsets[ids]==displacement]
+                chunks.extend((float(displacement),same[j:j+chunk_size]) for j in range(0,len(same),chunk_size))
+            placed=None
+            for displacement,chunk in chunks:
                 stop()
                 if time.monotonic()-start >= budget_s: break
-                chunk=ids[offset:offset+chunk_size]
-                positions=origin[chunk]+(x-product[0,3])*axis
+                actual_x=x+displacement
+                if placed!=actual_x and not hole_ik_only:
+                    if placed is not None:scene.verify()
+                    transform=product.copy();transform[0,3]=actual_x
+                    scene.place(inv@transform);placed=actual_x
+                positions=origin[chunk]+(actual_x-product[0,3])*axis
                 rs=rotations[chunk]
                 seeds=[hints.get(int(i),scene.arm) for i in chunk]
                 analytical=(_analytic_fast_pass(model,[(p,r,[seed]) for p,r,seed in zip(positions,rs,seeds)],
@@ -440,7 +454,7 @@ def scan(model, poses, product, robot, lo, hi, step, scene, *,
                             if value is None:
                                 entry["unresolved_ids"].append(i)
                             else:
-                                entry["solutions"].append(dict(pose_index=i,**value))
+                                entry["solutions"].append(dict(pose_index=i,**value,**({"actual_world_x_m":actual_x} if moving[i] else {})))
                                 passed[i].append(idx)
                                 hints[i]=np.asarray(value["joints_rad"])
                     continue
@@ -453,7 +467,7 @@ def scan(model, poses, product, robot, lo, hi, step, scene, *,
                     for candidate in candidates:
                         verified=_checked(model,candidate["joints_rad"],p,r)
                         if verified is not None and _wall_clear(scene,verified["joints_rad"]) and ((hole_ik_only and not getattr(scene,"workplace_id",None)) or scene.valid(verified["joints_rad"])):
-                            entry["solutions"].append(dict(pose_index=i,**verified))
+                            entry["solutions"].append(dict(pose_index=i,**verified,**({"actual_world_x_m":actual_x} if moving[i] else {})))
                             passed[i].append(idx); hints[i]=np.asarray(verified["joints_rad"])
                             return True
                     return False
@@ -509,7 +523,7 @@ def scan(model, poses, product, robot, lo, hi, step, scene, *,
         pose_mode="adaptive" if electrostatic is not None else "precision",
         elapsed_s=time.monotonic()-start,joint_names=JOINTS if joint_names is None else list(joint_names),
         note=(("Provisional independent axial IK, joint bounds and fixed workplace checks; CAD collision validation deferred to AT2. " if getattr(scene,"workplace_id",None) else "Provisional independent axial IK and joint bounds only; collision validation deferred to AT2. ")
-              if hole_ik_only else "Independent axial pose and collision checks only. ")+
+              if hole_ik_only else "Independent axial pose and collision checks only; conveyor offsets use exact moving product stations. ")+
              "Unresolved is not proof of infeasibility. No motion or coating coverage certified.")
 
 

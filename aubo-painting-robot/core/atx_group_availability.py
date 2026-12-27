@@ -60,6 +60,7 @@ def group_availability(result):
     for gid,indices in sorted(groups.items()):
         empty_surfaces=[s for s in missing if surface_groups.get(str(s))==gid]
         total=len(indices); rows=[]
+        unplanned=sum(bool(poses[j].get("conveyor_unplanned")) for j in indices)
         if not total:
             output[gid]=dict(total=0,rows=[],best_pass_count=0,best_x_m=[],
                 fully_available_x_m=[],complete_positions=0,surfaces_without_sparse_controls=empty_surfaces)
@@ -76,6 +77,7 @@ def group_availability(result):
             else:
                 outside=0
             # A positive result never comes from the reach bound itself.
+            outside=max(0,outside-unplanned)
             unknown=max(0,total-tested-outside)
             rows.append(dict(x_m=float(x),passed=passed,tested=tested,outside_bound=outside,
                 unknown=unknown,unresolved=tested-passed,total=total,
@@ -138,6 +140,8 @@ def export_windows(result, windows, groups, routes=()):
         if gid in groups and gid not in out and not route.get("preview_only"):
             lo=next((i for i,x in enumerate(grid) if abs(x-route["start_x_m"])<=1e-9),None)
             hi=next((i for i,x in enumerate(grid) if abs(x-route["end_x_m"])<=1e-9),None)
+            if route.get("conveyor_side_report") is not None:
+                hi=min(len(grid)-1,int(np.searchsorted(grid,route["end_x_m"]-1e-9)))
             if lo is not None and hi is not None and lo<=hi:out[gid]=(lo,hi)
     return out
 

@@ -349,7 +349,7 @@ def search(records, product_transform, source_unit, reachability_dir, *,
                                 and r.get("_atx_calculated_speed") is True
                                 and r.get("spray_on",True) and int(r.get("_repeat_count",1))==1
                                 and not r.get("_hole_route") and r.get("surface_point_source") in
-                                ("PICKED_SURFACE","SIDE_SPRAY_ON_CONNECTOR") for r in rows)
+                                ("PICKED_SURFACE","SIDE_SPRAY_ON_CONNECTOR","VISIBLE_SIDE_SURFACE") for r in rows)
                         and len({(r.get("group_id"),r.get("stroke_id")) for r in rows})==1):
                     from core.trajectory_reachability import _unit_scale_to_meters
                     from core.trajectory_4 import at4_source_records

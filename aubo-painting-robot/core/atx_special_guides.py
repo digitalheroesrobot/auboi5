@@ -37,7 +37,7 @@ def recommendations(vertices, faces, labels, methods):
     return out
 
 
-def generate(vertices,faces,labels,allowed,selected,profile,spacing,groups,methods,views,stop,progress,side_view=None):
+def generate(vertices,faces,labels,allowed,selected,profile,spacing,groups,methods,views,stop,progress,side_view=None,side_conveyor=None):
     from core.standard_target_preview import build_standard_target_preview
     from core.standard_special_patterns import SPECIAL_METHODS
     special=sorted(p for p in selected if methods[p] in SPECIAL_METHODS)
@@ -48,13 +48,13 @@ def generate(vertices,faces,labels,allowed,selected,profile,spacing,groups,metho
             return False
     result=build_standard_target_preview(vertices,faces,labels,allowed,special,profile,spacing,
         Cancellation(),surface_groups={p:groups[p] for p in special},
-        methods={p:methods[p] for p in special},hole_entry_views=views,side_view=side_view,progress_callback=progress)
+        methods={p:methods[p] for p in special},hole_entry_views=views,side_view=side_view,side_conveyor=side_conveyor,progress_callback=progress)
     groups=dict(groups);methods=dict(methods)
     guides=result["special_paths"]
     for p in set(special)-set(result["selected_surface_ids"]):
         groups.pop(p,None);methods.pop(p,None)
     for guide in guides:
-        if guide["kind"]=="visible_side" and (not guide["all_samples_covered"] or not guide.get("continuous")):
+        if side_conveyor is None and guide["kind"]=="visible_side" and (not guide["all_samples_covered"] or not guide.get("continuous")):
             raise ValueError(f"Visible Side Surface {guide['surface_ids']}: {guide['coverage_percent']:.2f}% sampled visible coverage; {guide['uncovered_samples']} uncovered witnesses. Review Generate Standard Waypoints; no incomplete or disconnected painting job exported.")
     consumed={p for g in guides for p in g["surface_ids"]}
     used={groups[p] for p in selected if p in groups and p not in consumed}
@@ -79,6 +79,10 @@ def generate(vertices,faces,labels,allowed,selected,profile,spacing,groups,metho
                 surface_mm=result["surface_mm"][j].tolist(),quat_xyzw=result["quat_xyzw"][j].tolist(),
                 special_guide_index=gi,special_point_index=int(i),special_phase=g["phases"][i],
                 special_kind=g["kind"],spray_on=bool(g["spray_on"][i])))
+            if g.get("conveyor_ready") or g.get("conveyor_partial"):
+                poses[-1]["conveyor_offset_m"]=float(g["conveyor_clock_s"][i]*g["conveyor_config"]["conveyor_mm_s"]/1000.)
+            elif g.get("conveyor_config") is not None:
+                poses[-1]["conveyor_unplanned"]=True
     return poses,guides,groups,methods
 
 
@@ -111,7 +115,18 @@ def materialize(route,rows,vertices,faces,labels,allowed,profile,factor,actor,co
     length=guide_length(guide)
     start=float(route["start_x_m"]);end=float(route["end_x_m"])
     single=route.get("single_station",False)
-    if single:
+    moving=guide.get("conveyor_config") is not None
+    if moving:
+        if not guide.get("conveyor_ready"):raise ValueError("No checked conveyor-aligned trajectory.")
+        cfg=guide["conveyor_config"];clock=np.asarray(guide["conveyor_clock_s"])
+        if not math.isclose(conveyor,cfg["conveyor_mm_s"]/1000.,abs_tol=1e-10,rel_tol=0):
+            raise ValueError("Conveyor speed changed; rerun ATX.")
+        seconds=float(clock[-1]);speed=length/seconds
+        if speed<minimum-1e-8 or np.any(np.linalg.norm(np.diff(guide["nozzle_mm"],axis=0),axis=1)/np.diff(clock)>maximum+1e-8):
+            raise ValueError("Conveyor source clock exceeds current painting speed settings; rerun ATX.")
+        if not math.isclose(start+conveyor*seconds,end,abs_tol=1e-9,rel_tol=0):
+            raise ValueError("Immutable conveyor cycle changed; rerun ATX.")
+    elif single:
         speed=float(minimum);seconds=length/speed;end=start+conveyor*seconds
     else:
         seconds=(end-start)/conveyor
@@ -161,6 +176,13 @@ def materialize(route,rows,vertices,faces,labels,allowed,profile,factor,actor,co
             r[CALCULATED_SPEED_FIELD]=True
             if route.get("explicit_window"):r[SELECTED_START_FIELD]=start
         if guide["kind"]=="visible_side":r["surface_point_source"]="VISIBLE_SIDE_SURFACE"
+        if moving:
+            r.update(timestamp=float(clock[i]),t_product_s=float(clock[i]),
+                _atx_side_source_group=route["group"],_atx_side_baseline_first=True,_atx_side_fixed_baseline=True,
+                _atx_side_baseline_world_x_m=start+float(guide["nozzle_mm"][0]@np.asarray(cfg["axis"]))/1000.,
+                _atx_side_corridor_mm=cfg["corridor_mm"],_atx_side_area_start_x_m=start,_atx_side_area_end_x_m=end,
+                _atx_side_conveyor_clock=True,_atx_side_source_time_s=float(clock[i]),
+                _atx_side_baseline_status="CAMERA_VISIBLE_CONVEYOR_GEOMETRY")
         if guide["kind"]=="hole":
             r.update(_hole_route=True,surface_point_source="HOLE_INSERTION_PLANE")
         r["timestamp"]+=rows[0]["timestamp"];r["t_product_s"]+=rows[0]["t_product_s"]

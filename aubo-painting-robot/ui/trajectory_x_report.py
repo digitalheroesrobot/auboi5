@@ -6,7 +6,7 @@ import pyvista as pv
 from pyvistaqt import QtInteractor
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import (QDialog,QVBoxLayout,QHBoxLayout,QLabel,QComboBox,
-    QPushButton,QFileDialog,QMessageBox,QTabWidget,QWidget,QCheckBox,QGridLayout,QGroupBox,QDialogButtonBox,QScrollArea)
+    QPushButton,QFileDialog,QMessageBox,QTabWidget,QWidget,QCheckBox,QGridLayout,QGroupBox,QDialogButtonBox,QScrollArea,QPlainTextEdit)
 from core.standard_waypoints import preview_world_points
 from ui.standard_waypoints_dialog import _apply_camera
 from ui.atx_group_graph import ATXGroupGraph
@@ -55,6 +55,8 @@ class ATXPoseReport(QDialog):
         note=QLabel("Green: pose + live collision check passed. Orange: attempted, unresolved. "
             "Grey: not checked or outside conservative reach bound. No connecting lines, motion, acceleration, "
             "painting speed or coating coverage certification. This report cannot be executed.")
+        if result.get("side_conveyor"):
+            note.setText(note.text()+" Side Surface X values are cycle START positions; each control is checked at its own conveyor arrival. Other methods retain stationary X.")
         if self.provisional:
             note.setText("PROVISIONAL HOLE MODE — Blue: IK/FK and joint bounds passed only. "
                 "Robot collision checking was NOT performed. AT2 must validate the entire route. "
@@ -88,6 +90,11 @@ class ATXPoseReport(QDialog):
             self.timing_values[key]=value
         self.timing_status=QLabel();self.timing_status.setWordWrap(True)
         timing_layout.addWidget(self.timing_status,2,0,1,5)
+        self.stroke_results=QPlainTextEdit()
+        self.stroke_results.setReadOnly(True)
+        self.stroke_results.setMaximumHeight(100)
+        self.stroke_results.setVisible(False)
+        timing_layout.addWidget(self.stroke_results,3,0,1,5)
         layout.addWidget(timing_box)
         self.tabs=QTabWidget(self); layout.addWidget(self.tabs,1)
         self.graph=ATXGroupGraph(result,self,availability=availability)
@@ -200,6 +207,11 @@ class ATXPoseReport(QDialog):
                 if abs(a-b)>1e-9:label=f"{a:.3f}–{b:.3f} {unit}"
             self.timing_values[key].setText(label)
         self.timing_status.setText(m["status"])
+        report=(route or {}).get("conveyor_side_report")
+        self.stroke_results.setVisible(bool(report) and not edited)
+        if report:
+            from core.visible_side_conveyor import stroke_details
+            self.stroke_results.setPlainText(stroke_details(report))
 
     def window_edited(self,*_):
         self._window_dirty=True
@@ -220,7 +232,7 @@ class ATXPoseReport(QDialog):
         self.window_start.blockSignals(True);self.window_end.blockSignals(True)
         try:
             self.window_start.setCurrentIndex(chosen[0] if gid in self._selected_windows or not route else grid.index(route["start_x_m"]))
-            self.window_end.setCurrentIndex(chosen[1] if gid in self._selected_windows or not route else grid.index(route["end_x_m"]))
+            self.window_end.setCurrentIndex(chosen[1] if gid in self._selected_windows or not route else min(len(grid)-1,int(np.searchsorted(grid,route["end_x_m"]-1e-9))))
         finally:
             self.window_start.blockSignals(False);self.window_end.blockSignals(False)
         self._window_dirty=False
@@ -510,6 +522,7 @@ class ATXPoseReport(QDialog):
             active=np.asarray(guide["spray_on"],bool)
             for on,color in ((True,"#32dce2"),(False,"#ffbf55")):
                 edges=np.flatnonzero((active[:-1]&active[1:])==on)
+                edges=edges[~np.isin(edges+1,guide.get("break_before",[]))]
                 if len(edges):
                     segments=pv.PolyData(xyz)
                     segments.lines=np.c_[np.full(len(edges),2),edges,edges+1].ravel()
@@ -520,6 +533,15 @@ class ATXPoseReport(QDialog):
                     cloud["direction"]=guide["direction"][idx]@matrix[:3,:3].T
                     self.route_plot.add_mesh(cloud.glyph(orient="direction",scale=False,
                         factor=20.,geom=pv.Arrow()),color=color,render=False)
+            if "conveyor_clock_s" in guide:
+                moving=xyz.copy()
+                moving[:,0]+=guide["conveyor_clock_s"]*guide["conveyor_config"]["conveyor_mm_s"]
+                edges=np.arange(len(moving)-1)
+                edges=edges[~np.isin(edges+1,guide.get("break_before",[]))]
+                if len(edges):
+                    line=pv.PolyData(moving);line.lines=np.c_[np.full(len(edges),2),edges,edges+1].ravel()
+                    self.route_plot.add_mesh(line,color="#e5e7eb",line_width=2,render=False)
+                self.route_info.setText(self.route_info.text()+"\nWhite = conveyor-compensated TCP at its own arrival; CAD is shown at cycle start. No missing transfers are drawn.")
             name={"flange":"Circular Flange","flange_side":"Flange Side Surface","hole":"Hole","visible_side":"Visible Side Surface"}[guide["kind"]]
             if guide["kind"]=="hole":name+=f" · Ø{guide['diameter_mm']:.2f} mm"
             self.route_info.setText(self.route_info.text()+"\nExact "+name+
@@ -637,6 +659,6 @@ class ATXPoseReport(QDialog):
                     *self.result["joint_names"],"special_kind","special_phase","special_point_index","spray_on"])
                 for station,p,row in chain((first,),rows):
                     writer.writerow(["ATX_HOLE_IK_PROVISIONAL_NOT_EXECUTABLE" if self.provisional else "ATX_INDEPENDENT_POSE_NOT_EXECUTABLE",p["pose_id"],p["surface_id"],p["group_id"],
-                            station["x_m"],*p["nozzle_mm"],*row["tcp_robot_m"],*row["quaternion_robot_xyzw"],*row["joints_rad"],p.get("special_kind",""),p.get("special_phase",""),p.get("special_point_index",""),p.get("spray_on","")])
+                            row.get("actual_world_x_m",station["x_m"]),*p["nozzle_mm"],*row["tcp_robot_m"],*row["quaternion_robot_xyzw"],*row["joints_rad"],p.get("special_kind",""),p.get("special_phase",""),p.get("special_point_index",""),p.get("spray_on","")])
         except Exception as exc: QMessageBox.warning(self,"ATX export",str(exc))
 

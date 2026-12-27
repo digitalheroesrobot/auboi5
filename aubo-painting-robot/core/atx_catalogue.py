@@ -183,6 +183,8 @@ def load_catalogue(path,vertices,faces,labels,allowed,profile,spacing,product,ro
         _require(passed|unresolved==checked and not passed&unresolved and len(checked)<=counts[i],
                  "Inconsistent ATX checked/pass counts")
         for r in station["solutions"]:
+            if "conveyor_offset_m" in poses[r["pose_index"]]:
+                _require(np.isclose(float(r.get("actual_world_x_m",float("nan"))),grid[i]+float(poses[r["pose_index"]]["conveyor_offset_m"]),atol=1e-9,rtol=0),"ATX moving station mismatch")
             _vector(r["joints_rad"],len(expected));_vector(r["tcp_robot_m"],3)
             _require(abs(np.linalg.norm(_vector(r["quaternion_robot_xyzw"],4))-1)<1e-5,"Invalid solved quaternion")
         if best is None or len(passed)>len(best["solutions"]):best=station
@@ -229,15 +231,22 @@ def load_catalogue(path,vertices,faces,labels,allowed,profile,spacing,product,ro
         from core.trajectory_x_pose import generate_sparse_controls
         # Private CAD guides are rebuilt, never trusted from imported JSON.
         geometry=[]
+        side_conveyor=None
+        if "visible_side" in methods.values() and side_speed_bounds is not None and "side_conveyor" not in result:
+            raise ValueError("Historical stationary side catalogue: regenerate ATX for conveyor-synchronized strokes.")
+        if "visible_side" in methods.values() and "side_conveyor" in result:
+            from core.visible_side_conveyor import config
+            side_conveyor=config(product,motion,side_speed_bounds)
+            _require(side_conveyor==result["side_conveyor"],"Conveyor speed, pose or painting speed changed; rerun ATX.")
         regenerated,_=generate_sparse_controls(vertices,faces,labels,allowed,selected,profile,spacing,
             surface_groups=assignments,methods={int(k):v for k,v in methods.items()},tilt_deg=tilt_deg,
             stop=stop,progress_callback=progress_callback,geometry_callback=geometry.append,
             side_vertical=np.asarray(product)[:3,:3].T@[0.,0.,1.],
-            hole_entry_views={int(p):view for p,view in result.get("hole_entry_views",{}).items()},side_view=result.get("side_view"))
+            hole_entry_views={int(p):view for p,view in result.get("hole_entry_views",{}).items()},side_view=result.get("side_view"),side_conveyor=side_conveyor)
         _require(len(regenerated)==n and all(_same_pose(a,b) for a,b in zip(poses,regenerated)),
                  "Side surface CAD guides changed; rerun ATX.")
         if special:
-            fields=("special_kind","special_guide_index","special_point_index","special_phase","spray_on")
+            fields=("special_kind","special_guide_index","special_point_index","special_phase","spray_on","conveyor_offset_m","conveyor_unplanned")
             _require(all(all(a.get(k)==b.get(k) for k in fields) for a,b in zip(poses,regenerated)),
                 "Saved special-guide order or spray phase changed; rerun ATX.")
             _require(geometry[0].get("effective_surface_groups")==assignments,

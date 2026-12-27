@@ -528,6 +528,8 @@ def paint_candidate(ref, poses, check, model, limits, offset, velocity, stop, ik
         with progress.stage("Candidate joint dynamics validation"):
             check_bounds(spline,model,limits)
         if source_times is None: source_times=ref.get("_at4_ordered_source_times")
+        if ref.get("_at4_immutable_conveyor_clock") and (np.shape(source_times)!=np.shape(ref["_at4_ordered_source_times"]) or not np.allclose(source_times,ref["_at4_ordered_source_times"],atol=1e-9,rtol=0)):
+            raise PlanRejected("Camera-visible conveyor source clock changed")
         plan=dict(ref,spline=spline,times=spline.x,positions=spline(spline.x),
                   _at4_source_times=np.unique(np.r_[ts,[] if source_times is None else source_times]))
         if source_times is not None:
@@ -1097,7 +1099,8 @@ def moving_side_reference(section,source,transform,x,settings,model,timing,stop)
         cruise_speed=timing["speed"],ramp=0.,speed_profile=SIDE_ADAPTIVE_PROFILE,
         side_max_speed=min(SIDE_MAX_SPEED_M_S,settings["paint_speed"]),
         _at4_reference_fk=list(zip(poses[:,:3],rotations)),_at4_pose_proposal=True,
-        _at4_ordered_source_times=clock,_at4_moving_side=True)
+        _at4_ordered_source_times=clock,_at4_moving_side=True,
+        _at4_immutable_conveyor_clock=all(r.get("_atx_side_conveyor_clock") is True for r in source))
 
 
 def prepare(groups, model, limits, settings, stop, log=lambda _:None, *, footprint_mesh=None):

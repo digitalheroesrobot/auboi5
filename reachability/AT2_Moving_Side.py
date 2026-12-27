@@ -24,8 +24,8 @@ def source_clock(poses,window,speed,*,rows=None,maximum_speed=.350):
     if (not np.isfinite([window,speed]).all() or min(window,speed)<=0
             or np.any(ds<=1e-8) or not np.isclose(ds.sum()/window,speed,rtol=1e-6,atol=1e-8)):
         raise PlanRejected("Moving side source length does not match immutable ATX timing")
-    if rows is not None and any("_atx_side_robot_first" in r or "_atx_side_source_time_s" in r or "_atx_side_robot_first_seed_rad" in r for r in rows):
-        if len(rows)!=len(p) or not all(r.get("_atx_side_robot_first") is True for r in rows):
+    if rows is not None and any("_atx_side_robot_first" in r or "_atx_side_conveyor_clock" in r or "_atx_side_source_time_s" in r or "_atx_side_robot_first_seed_rad" in r for r in rows):
+        if len(rows)!=len(p) or not (all(r.get("_atx_side_robot_first") is True for r in rows) or all(r.get("_atx_side_conveyor_clock") is True for r in rows)):
             raise PlanRejected("Incomplete robot-first side clock provenance")
         try:
             t=np.asarray([r["_atx_side_source_time_s"] for r in rows],float)
@@ -46,7 +46,7 @@ def eligible(rows):
                 and r.get("_atx_calculated_speed") is True
                 and r.get("spray_on",True) and int(r.get("_repeat_count",1))==1
                 and not r.get("_hole_route") and r.get("surface_point_source") in
-                ("PICKED_SURFACE","SIDE_SPRAY_ON_CONNECTOR")
+                ("PICKED_SURFACE","SIDE_SPRAY_ON_CONNECTOR","VISIBLE_SIDE_SURFACE")
                 for r in rows)
         and len({(r.get("group_id"),r.get("stroke_id")) for r in rows})==1)
 

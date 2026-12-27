@@ -7750,9 +7750,16 @@ class MainWindow(QMainWindow):
             self._standard_progress_dialog=StandardProgressDialog(self._cancel_standard_waypoints,self)
             self._standard_progress_dialog.setWindowTitle("Generating all nominal targets — "+self.selected_robot.upper())
             self._standard_progress_dialog.show()
+            side_conveyor=None
+            if "visible_side" in methods.values():
+                from core.visible_side_conveyor import config
+                side_conveyor=config(product,context["motion"],
+                    (float(self.robot_settings["at2_min_paint_speed_mm_s"]),
+                     float(self.robot_settings["painting_speed_mm_s"]),
+                     float(self.robot_settings["at2_max_paint_speed_mm_s"])))
             worker=OperationWorker(build_standard_target_preview,context["vertices"],faces,labels,allowed,
                 selected,profile,context["spacing"],self._standard_cancel_event,
-                surface_groups=surface_groups,methods=methods,hole_entry_views=hole_entry_views,side_view=side_view,
+                surface_groups=surface_groups,methods=methods,hole_entry_views=hole_entry_views,side_view=side_view,side_conveyor=side_conveyor,
                 progress_callback=lambda line:self._worker.progress.emit(line))
             worker.progress.connect(self._standard_progress_dialog.update_progress)
             worker.succeeded.connect(self._standard_target_preview_completed)

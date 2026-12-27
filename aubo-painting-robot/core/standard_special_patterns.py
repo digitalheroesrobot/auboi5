@@ -641,7 +641,7 @@ def hole_preview_guide(v,f,labels,allowed,patch,cross,norms,profile,spacing,even
     return best
 
 
-def design_special_guides(v,f,labels,allowed,selected,methods,groups,profile,spacing,event,progress,*,hole_entry_views=None,side_view=None):
+def design_special_guides(v,f,labels,allowed,selected,methods,groups,profile,spacing,event,progress,*,hole_entry_views=None,side_view=None,side_conveyor=None):
     """Generate independent front, rim and hole operations."""
     from core.fast_paint_coverage import VTKSurface
     from core.standard_waypoints import progress_event
@@ -656,7 +656,12 @@ def design_special_guides(v,f,labels,allowed,selected,methods,groups,profile,spa
     sides={p for p in selected if methods.get(p)=="visible_side"}
     if sides:
         from core.visible_side import design
-        side_routes,visible,_=design(v,f,labels,allowed,sides,groups,profile,spacing,side_view,surface,event,progress)
+        side_routes,visible,view=design(v,f,labels,allowed,sides,groups,profile,spacing,side_view,surface,event,progress)
+        if side_conveyor is not None:
+            from core.visible_side_conveyor import design as moving_design
+            tri=v[f];normal=cross/np.maximum(norms[:,None],1e-20)
+            side_routes=[moving_design(g,tri,labels,normal,view,surface,profile,spacing,event,side_conveyor) for g in side_routes]
+        for g in side_routes:g.pop("_visible_witnesses",None)
         routes.extend(side_routes);consumed.update(sides)
         for p in sides-visible:groups.pop(p,None)
         progress_event(progress,"geometry",f"Camera scope: {len(visible)} visible selected side patches; {len(sides-visible)} hidden patches excluded.")
