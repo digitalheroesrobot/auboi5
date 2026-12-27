@@ -11,6 +11,26 @@ from test_standard_special_patterns import PROFILE
 from test_visible_side_conveyor import MOTION, BOUNDS
 
 class StandardPatternTests(unittest.TestCase):
+    def test_sparse_first_coverage_matches_full_query_with_occlusion(self):
+        from core.side_regional_sweep import _coverage
+        class Surface:
+            def visible(self,origin,targets):
+                return targets[:,0] < 180.
+        x=np.linspace(-100.,200.,1501)
+        p=np.column_stack((x,np.zeros((len(x),2))))
+        weights=np.linspace(1.,3.,len(p))
+        origins=np.zeros((35,3))
+        origins[:,0]=np.linspace(-90.,190.,35)
+        origins[:,2]=50.
+        active=np.ones(35,bool)
+        active[10:14]=False
+        route=dict(nozzle_mm=origins,direction=np.tile([0.,0.,-1.],(35,1)),spray_on=active)
+        mask,percent=_coverage(route,p,np.zeros(len(x),int),weights,np.array([[0.,0.,1.]]),
+            Surface(),dict(standoff_mm=50.,spray_cone_angle_deg=30.),lambda:None)
+        expected=(x<180.) & (np.min(abs(x[:,None]-origins[active,0]),axis=1)<=50.*np.tan(np.pi/12))
+        np.testing.assert_array_equal(mask,expected)
+        self.assertAlmostEqual(percent,100.*weights[expected].sum()/weights.sum())
+
     def test_closed_regular_raster_and_round_turns(self):
         e=np.eye(3)
         xyz,paint,starts,controls=cycle(e[2],e[0],-e[1],50.,0.,100.,[0.,20.,40.,60.],.4)
