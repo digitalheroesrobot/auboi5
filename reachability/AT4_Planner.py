@@ -1255,10 +1255,11 @@ def prepare(groups, model, limits, settings, stop, log=lambda _:None, *, footpri
             exterior_adaptive=side_timing.get("profile")==EXTERIOR_ADAPTIVE_PROFILE
             side_clock=None;side_cap=None
             if exterior_adaptive:
+                from Flange_Clock import flange_rows
                 if (len(sections)!=1 or corridor is not None or baseline_first or section.get("internal_bore",False)
-                        or not all(r.get("_atx_curvature_surface") is True and r.get("_atx_calculated_speed") is True
+                        or not (flange_rows(source) or all(r.get("_atx_curvature_surface") is True and r.get("_atx_calculated_speed") is True
                             and r.get("surface_point_source")=="PICKED_SURFACE" and not r.get("_hole_route")
-                            and r.get("_atx_side_source_group") is None for r in source)):
+                            and r.get("_atx_side_source_group") is None for r in source))):
                     raise PlanRejected("Adaptive exterior requires one explicitly tagged calculated exterior stroke")
                 try:
                     side_clock=np.asarray(side_timing["side_source_times_s"],float)

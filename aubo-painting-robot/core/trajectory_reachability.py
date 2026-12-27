@@ -343,6 +343,10 @@ def analyze_interactive_trajectory(
         input_rows = []
         recorded_distances = []
         hole_count = 0
+        flange=False
+        if fixed_x_filter and exterior_adaptive_cap_mm_s is not None:
+            from Flange_Clock import flange_rows
+            flange=flange_rows(records)
         surface_fields = ("surface_tool_x_m", "surface_tool_y_m", "surface_tool_z_m", "surface_point_source", "route_method")
         for index, record in enumerate(records):
             point = np.asarray(record.get("nozzle_point_product"), dtype=np.float64)
@@ -386,13 +390,13 @@ def analyze_interactive_trajectory(
                          and record.get("_atx_curvature_surface") is True
                          and record.get("surface_point_source")=="PICKED_SURFACE")
             surface_metadata = {"route_method": "HOLE" if hole else ("SIDE_SURFACE" if side else
-                                "CURVATURE_SURFACE" if curvature else "SURFACE")}
+                                "FLANGE_FACE" if flange else "CURVATURE_SURFACE" if curvature else "SURFACE")}
             if side:
                 # Internal analysis metadata only; the controller export is unchanged.
                 window = record.get("_atx_window_s")
                 if window is not None and np.isfinite(float(window)) and float(window)>0:
                     surface_metadata["side_window_s"] = f"{float(window):.12f}"
-            if curvature and record.get("_atx_calculated_speed") is True and exterior_adaptive_cap_mm_s is not None:
+            if (curvature or flange) and record.get("_atx_calculated_speed") is True and exterior_adaptive_cap_mm_s is not None:
                 duration=float(record["_atx_painting_time_s"])
                 window=float(record["_atx_window_s"])
                 cap=float(exterior_adaptive_cap_mm_s)

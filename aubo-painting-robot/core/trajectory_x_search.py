@@ -305,6 +305,11 @@ def search(records, product_transform, source_unit, reachability_dir, *,
                 if atx_bounds is not None:
                     low,high=atx_bounds
                     group_kwargs.update(fixed_x_min_paint_speed_mm_s=low,fixed_x_paint_speed_mm_s=high)
+                    if adaptive and confirmed_only and np.isclose(low,high,atol=1e-9,rtol=0):
+                        from Flange_Clock import flange_rows
+                        if flange_rows(rows):
+                            group_kwargs["exterior_adaptive_cap_mm_s"]=min(350.,float(kwargs.get("fixed_x_paint_speed_mm_s") or 350.))
+                            log("[AT2] Flange face: fixed ATX duration, adaptive speed available within configured cap.")
                     if confirmed_only and np.isclose(low,high,atol=1e-9,rtol=0) and all(
                             r.get("_atx_curvature_surface") is True and r.get("_atx_calculated_speed") is True
                             and r.get("surface_point_source")=="PICKED_SURFACE"

@@ -1010,7 +1010,7 @@ def main():
                                        if method=="CURVATURE_SURFACE"}
         node.fixed_x_exterior_windows = {i:(float(row["exterior_window_s"]),float(row["exterior_cap_mm_s"])/1000.)
                                          for i,row in enumerate(rows,1)
-                                         if row.get("route_method")=="CURVATURE_SURFACE" and row.get("exterior_window_s")}
+                                         if row.get("route_method") in ("CURVATURE_SURFACE","FLANGE_FACE") and row.get("exterior_window_s")}
         node.fixed_x_side_windows = {i:float(row["side_window_s"])
                                      for i,row in enumerate(rows,1)
                                      if row.get("route_method")=="SIDE_SURFACE" and row.get("side_window_s")}

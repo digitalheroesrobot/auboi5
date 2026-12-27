@@ -140,7 +140,11 @@ def _curvature_surface_enabled(model,node,rows):
 def _exterior_adaptive_window(model,node,rows,speed):
     """A complete tagged calculated ATX stroke, not a global speed-policy change."""
     windows=getattr(node,"fixed_x_exterior_windows",{})
-    if (not _curvature_surface_enabled(model,node,rows) or len(rows)<2
+    flange=(_exterior_surface_arc(model,node,rows) and exact_stationary_tcp()
+            and all(getattr(node,"fixed_x_route_methods",{}).get(i)=="FLANGE_FACE"
+                    and node.alternative_constraints[i].source in ("PICKED_SURFACE","CIRCULAR_VOID_PLANE")
+                    for i in rows))
+    if (not (flange or _curvature_surface_enabled(model,node,rows)) or len(rows)<2
             or len(rows)!=len(set(rows)) or set(rows)!=set(windows)):
         return None
     values=np.asarray([windows[i] for i in rows],float)
@@ -627,6 +631,24 @@ def _certify_at_speed(node,start,targets,result,method=None,*,optimize=True):
             exact=recover_exact_side(node,start,targets,limits=limits)
             if exact is not None:return exact,exact[3],None
             raise
+        rows=[t.row_index for t in targets]
+        if rows and getattr(node,"fixed_x_route_methods",{}).get(rows[0])=="FLANGE_FACE":
+            slot=_exterior_adaptive_window(model,node,rows,speed)
+            if slot is not None:
+                from Flange_Clock import exact_branch,propose_clock
+                ref=np.asarray(section["poses"],float)
+                q=exact_branch(model,ref,seeds,node.check_stop)
+                if q is not None:
+                    clock=propose_clock(q,ref[:,:3],v,a,*slot,node.check_stop)
+                    if clock is not None:
+                        distances=np.array([np.linalg.norm(constraints[i].tool_offset_m) for i in rows])
+                        try:
+                            candidate=_live_smoothed_candidate(node,start,targets,ref,q,ref,distances,
+                                np.zeros(len(q)),limits,speed,hole=False,strict_bore=False,exterior_clock=clock)
+                            node.get_logger().info("[AT2] Exact flange knots certified with adaptive timing")
+                            return candidate,candidate[3],None
+                        except PlanRejected as exc:
+                            node.get_logger().info(f"[AT2] Flange clock rejected: {exc}")
         exact=recover_exact_side(node,start,targets,seeds,limits)
         if exact is not None:return exact,exact[3],None
         reference=np.asarray(section["poses"],float)
