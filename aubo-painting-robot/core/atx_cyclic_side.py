@@ -45,7 +45,11 @@ def guide_from_preview(result, vertices, faces, labels, side_ids, view, cfg, pro
     z = np.asarray(view["vertical"],float)
     z = z-axis*(z@axis)
     z /= np.linalg.norm(z)
-    quat = periodic_quaternions(aim,z)
+    # Preserve the exact preview tool roll, including rotation-minimizing
+    # regional frames near vertical normals. Recomputing fixed vertical
+    # roll here would silently change the C tool orientation.
+    quat = (np.asarray(pattern["quat_xyzw"],float).copy() if pattern.get("mode")=="conveyor_sync"
+            else periodic_quaternions(aim,z))
     # Stage 1 sends every generated cyclic waypoint to ATX in its original
     # order. Do not thin, resample, or sort this sequence.
     idx = np.arange(len(xyz), dtype=int)

@@ -90,8 +90,11 @@ def standardize(result, regional, vertices, faces, labels, side_ids, view, confi
         # and ATX start-X sweep are independent of the obsolete regional path.
         center=(xmin+xmax)/2
         from core.side_conveyor_sync import generate
+        from core.side_regional_sweep import connect
+        def regional_factory():
+            return connect(result,v,f,labels,side_ids,view,config,surface,profile,spacing,event,progress)
         return generate(result,regional,v,f,p,fi,weights,mask,axis,z,outward,camera,
-                        surface,profile,config,center,step,cancel,progress)
+                        surface,profile,config,center,step,cancel,progress,regional_factory=regional_factory)
     # A fixed plane outboard of the entire CAD is conservative. Inaccessible
     # recesses are reported, never filled by inventing nozzle poses.
     depth=float(np.max(v@outward))+d+max(.05,4*surface.tol)

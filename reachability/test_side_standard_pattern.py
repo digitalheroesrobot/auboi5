@@ -75,6 +75,25 @@ class StandardPatternTests(unittest.TestCase):
         self.assertLessEqual(np.max(np.abs(np.diff(z)/np.diff(t))),350.)
         self.assertIsNone(sweep_clock(-60.,60.,0.,100.,30.,1.,25.,2.5,350.))
 
+    def test_c_retime_regional_world_velocity_and_no_disconnected_route(self):
+        from core.side_conveyor_sync import retime_regional
+        axis=np.array([1.,0.,0.])
+        cfg=dict(conveyor_mm_s=30.,minimum=20.,preferred=150.,maximum=350.)
+        p=np.array([[200.,0.,0.],[200.,0.,100.],[100.,10.,100.],[100.,10.,0.],[0.,10.,0.]])
+        route=dict(nozzle_mm=p,direction=np.tile([0.,1.,0.],(len(p),1)),
+                   spray_on=np.ones(len(p),bool),stroke_starts=np.array([0,2]),
+                   sampled_cad_valid=True,break_before=[])
+        t,q,a,on,starts=retime_regional(route,axis,cfg,2.5)
+        world=q+30.*t[:,None]*axis
+        self.assertTrue(np.all(np.diff(t)>0))
+        self.assertLessEqual(np.max(np.linalg.norm(np.diff(world,axis=0),axis=1)/np.diff(t)),350.+1e-6)
+        self.assertLessEqual(np.max(np.linalg.norm(np.diff(world,axis=0),axis=1)),2.5+1e-8)
+        self.assertLessEqual(np.max(np.linalg.norm(np.diff(q,axis=0),axis=1)),2.5+1e-8)
+        np.testing.assert_allclose(q[starts],p[[0,2]])
+        self.assertFalse(on[0]);self.assertFalse(on[-1])
+        self.assertIsNone(retime_regional(dict(route,break_before=[2]),axis,cfg,2.5))
+        self.assertIsNone(retime_regional(dict(route,sampled_cad_valid=False),axis,cfg,2.5))
+
     def test_c_local_height_and_tracking_clock(self):
         from core.side_conveyor_sync import adaptive_clock
         # Left half lower than right half: turn heights must adapt locally.
@@ -116,7 +135,8 @@ class StandardPatternTests(unittest.TestCase):
         self.assertIn("generation_stage_seconds",q)
         self.assertGreaterEqual(q["full_mechanical_rows"],len(q["pass_clock_s"]))
         self.assertFalse(q["executable"]);self.assertFalse(q["periodic"])
-        self.assertLessEqual(q["station_x_span_mm"],60.+1e-8)
+        if not q.get("regional_retimed"):
+            self.assertLessEqual(q["station_x_span_mm"],60.+1e-8)
         self.assertLessEqual(q["peak_tcp_speed_mm_s"],cfg["maximum"]+1e-8)
         self.assertTrue(q["sampled_gun_clearance_passed"])
         self.assertEqual(len(q["coverage_witness_passed"]),len(r["coverage_surface_mm"]))
@@ -128,6 +148,7 @@ class StandardPatternTests(unittest.TestCase):
         from core.atx_cyclic_side import guide_from_preview
         guide=guide_from_preview(r,v,f,l,[1],VIEW,cfg,PROFILE,5.,lambda:None)
         np.testing.assert_array_equal(guide["spray_on"],q["pass_spray_on"])
+        np.testing.assert_allclose(guide["quat_xyzw"],q["quat_xyzw"])
         np.testing.assert_array_equal(guide["control_indices"],np.arange(len(q["pass_clock_s"])))
         self.assertFalse(guide["conveyor_ready"])
         self.assertTrue(np.all(guide["impact_faces"][~guide["spray_on"]]==-1))

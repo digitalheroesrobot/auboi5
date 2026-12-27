@@ -218,8 +218,71 @@ def separated_rows(local,aim,outward,mesh_max,d,surface,profile):
     return parallel & (depth>=d+max(4*surface.tol,1e-5)) & (depth-front>2*tolerance)
 
 
+def retime_regional(route,axis,config,step):
+    """Retain regional CAD geometry and time it in the moving world frame.
+
+    Only continuous, sampled CAD-valid proposals are eligible. This is
+    sampled TCP timing, not a joint-speed/acceleration certificate.
+    """
+    if not route.get("sampled_cad_valid",False) or len(route.get("break_before",())):
+        return None
+    p=np.asarray(route["nozzle_mm"],float)
+    aim=np.asarray(route["direction"],float)
+    active=np.asarray(route["spray_on"],bool)
+    starts=np.asarray(route["stroke_starts"],int)
+    if (len(p)<2 or len(p)!=len(aim) or len(p)!=len(active) or not len(starts)
+            or not np.isfinite(p).all() or not np.isfinite(aim).all()
+            or np.any(starts<0) or np.any(starts>=len(p))
+            or np.any(abs(np.linalg.norm(aim,axis=1)-1)>1e-6)):
+        return None
+    v=float(config["conveyor_mm_s"]);upper=float(config["maximum"])
+    preferred=float(config["preferred"])
+    if not 0<v<upper or not 0<step:return None
+    dp=np.diff(p,axis=0);dx=dp@axis
+    lengths=np.linalg.norm(dp,axis=1)
+    angles=np.arccos(np.clip(np.sum(aim[:-1]*aim[1:],axis=1),-1.,1.))
+    # Degenerate opposite-axis interpolation cannot certify a sampled path.
+    if np.any(angles>=np.pi-1e-6):return None
+    best=None
+    for pace in sorted({preferred,(preferred+upper)/2,.95*upper,upper}):
+        if not v<pace<=upper:continue
+        k=pace*pace-v*v
+        root=np.sqrt((v*dx)**2+k*lengths**2)
+        # Rationalized form avoids cancellation for conveyor-opposed edges.
+        dt=np.divide(lengths**2,root-v*dx,out=np.zeros_like(lengths),
+                     where=root-v*dx>1e-15)
+        forward=dx>=0
+        dt[forward]=(root[forward]+v*dx[forward])/k
+        # Conservative proposal sampling for orientation changes. This is
+        # not the robot's configured joint or tool angular-speed limit.
+        dt=np.maximum.reduce([dt,angles/np.deg2rad(60.),np.full(len(dt),1e-4)])
+        t=np.r_[0.,np.cumsum(dt)]
+        station=p+(v*t)[:,None]*axis
+        ds=np.linalg.norm(np.diff(station,axis=0),axis=1)
+        if np.max(ds/dt)>upper+1e-6:continue
+        rank=(float(np.ptp(station@axis)),float(t[-1]))
+        if best is None or rank<best[0]:best=(rank,t,ds)
+    if best is None:return None
+    _,t,ds=best
+    # Preserve every original vertex and sample interpolated edges at the
+    # original resolution in BOTH frames. Recheck all new CAD poses below.
+    n=np.maximum(1,np.ceil(np.maximum.reduce([lengths/step,ds/step,
+                 angles/np.deg2rad(2.)])).astype(int))
+    if int(n.sum())+1>MAX_SAMPLES:return None
+    source=np.r_[0,np.cumsum(n)]
+    i=np.repeat(np.arange(len(n)),n)
+    f=(np.arange(len(i))-source[i])/n[i]
+    q=np.vstack((p[i]+f[:,None]*dp[i],p[-1]))
+    a=unit(np.vstack(((1-f[:,None])*aim[i]+f[:,None]*aim[i+1],aim[-1])))
+    clock=np.r_[t[i]+f*(t[i+1]-t[i]),t[-1]]
+    on=np.r_[active[i]&active[i+1],active[-1]]
+    on[source]=active
+    on[0]=False;on[-1]=False
+    return clock,q,a,on,source[starts]
+
+
 def generate(result,regional,v,f,p,fi,weights,mask,axis,vertical,outward,
-             camera,surface,profile,config,center,step,cancel,progress):
+             camera,surface,profile,config,center,step,cancel,progress,*,regional_factory=None):
     from core.standard_waypoints import progress_event
     mode="conveyor_sync"
     def unavailable(message):
@@ -336,6 +399,55 @@ def generate(result,regional,v,f,p,fi,weights,mask,axis,vertical,outward,
                 best=rank0
                 progress_event(progress,"geometry",f"Conveyor sync: {coverage:.3f}% sampled coverage; "
                     f"{int((~covered).sum())} uncovered; {tried} CAD candidates.")
+    # A fixed-station search is only a proposal family, not a hard
+    # restriction on paintability. On partial coverage, generate a true
+    # regional surface-normal route once, then time it for this conveyor.
+    regional_starts=None
+    stage_seconds["regional"]=0.
+    if regional_factory is not None and (best is None or not best[0]):
+        cancel()
+        progress_event(progress,"geometry","C: partial coverage; testing CAD-regional moving route.")
+        begin=time.perf_counter()
+        route=regional_factory()
+        stage_seconds["regional"]+=time.perf_counter()-begin
+        timed=retime_regional(route,axis,config,step)
+        if timed is not None:
+            t,local,aim,active,regional_starts=timed
+            entry=center-float((local[0]@axis))
+            station=local+(entry+speed*t)[:,None]*axis
+            distances=np.linalg.norm(np.diff(station,axis=0),axis=1)
+            rates=distances/np.diff(t)
+            if np.max(rates)<=upper+1e-6:
+                tried+=1
+                begin=time.perf_counter()
+                mechanical,_,_,_=check(local,aim,False,d,surface,camera,allowed,normals,cancel)
+                checked_count+=len(local)
+                stage_seconds["mechanical"]+=time.perf_counter()-begin
+                if mechanical.all():
+                    fast=np.r_[rates[0],np.minimum(rates[:-1],rates[1:]),rates[-1]]>=lower-1e-8
+                    eligible=np.flatnonzero(active&fast)
+                    active=np.zeros(len(t),bool);hit_distance=np.full(len(t),np.nan)
+                    if len(eligible):
+                        begin=time.perf_counter()
+                        spray_count+=len(eligible)
+                        ok,hits,_,_=check(local[eligible],aim[eligible],True,d,surface,camera,allowed,normals,cancel,
+                                         mechanical_checked=True)
+                        rows=eligible[ok];active[rows]=True
+                        hit_distance[rows]=np.linalg.norm(hits[ok]-local[rows],axis=1)
+                        stage_seconds["spray"]+=time.perf_counter()-begin
+                    active[0]=False;active[-1]=False
+                    if active.any():
+                        begin=time.perf_counter()
+                        covered,coverage=_coverage(dict(nozzle_mm=local,direction=aim,spray_on=active),
+                            p,fi,weights,normals,surface,profile,cancel,tree=coverage_tree)
+                        stage_seconds["coverage"]+=time.perf_counter()-begin
+                        rank0=(bool(covered.all()),round(coverage,8))
+                        strokes=len(regional_starts)
+                        actual_pitch=float(np.ptp(local@axis))/max(strokes,1)
+                        candidates.append((rank0,t,local,station,aim,active,covered,coverage,hit_distance,
+                            distances,rates,entry,strokes,actual_pitch,"CAD regional / conveyor retimed",0,mechanical))
+                        progress_event(progress,"geometry",f"C regional moving candidate: {coverage:.3f}% sampled coverage; "
+                            f"station X span {np.ptp(station@axis):.1f} mm.")
     # Evaluate dose only for candidates tied at the highest exact coverage.
     # If the final original full-resolution mechanical check rejects all of
     # those, fall back to the next exact-coverage tier, never waive the check.
@@ -368,13 +480,24 @@ def generate(result,regional,v,f,p,fi,weights,mask,axis,vertical,outward,
              + "; ".join(f"{k}={v:.3f}s" for k,v in stage_seconds.items()))
     if not winner:return unavailable("No conveyor-synchronised candidate passed sampled gun-clearance, TCP speed and verified spray-interval checks.")
     duration=float(t[-1])
-    starts=np.unique(np.clip(np.searchsorted(t,np.linspace(0.,duration,strokes+1)),0,len(t)-1))
+    regional_winner=field.startswith("CAD regional")
+    if regional_winner:
+        starts=np.unique(np.r_[regional_starts,len(t)-1])
+        stroke_rows=regional_starts
+        from core.side_regional_sweep import _frames
+        quaternions=_frames(aim)
+        for j in range(1,len(quaternions)):
+            if quaternions[j]@quaternions[j-1]<0:quaternions[j]*=-1
+    else:
+        starts=np.unique(np.clip(np.searchsorted(t,np.linspace(0.,duration,strokes+1)),0,len(t)-1))
+        stroke_rows=starts[:-1]
+        quaternions=periodic_quaternions(aim,vertical)
     on=active[:-1]&active[1:];spray_seconds=float(np.diff(t)[on].sum())
     source=np.asarray(regional["source_indices"] if "source_indices" in regional else
                       np.flatnonzero(np.isin(result["face_ids"],fi)),dtype=int)
     return dict(status="STANDARD_PATTERN_PREVIEW",algorithm="ADAPTIVE_CONVEYOR_SYNCHRONIZED_SIDE",
         executable=False,mode=mode,periodic=False,nozzle_mm=station,direction=aim,
-        quat_xyzw=periodic_quaternions(aim,vertical),control_rows=starts,stroke_starts=starts[:-1],
+        quat_xyzw=quaternions,control_rows=starts,stroke_starts=stroke_rows,
         stroke_count=strokes,spray_on=active,clock_s=t,cycle_time_s=duration,
         cycle_travel_mm=speed*duration,station_x_span_mm=float(np.ptp(station@axis)),
         vertical_extent_mm=zmax-zmin,horizontal_extent_mm=xmax-xmin,
@@ -399,5 +522,6 @@ def generate(result,regional,v,f,p,fi,weights,mask,axis,vertical,outward,
         generation_elapsed_s=elapsed,generation_stage_seconds=stage_seconds,
         candidate_plane_rows=plane_count,full_mechanical_rows=checked_count,
         passage_margin_mm=margin,longitudinal_margin_mm=max(0.,(float(np.ptp(local@axis))-(xmax-xmin))/2),
-        message="Product-synchronised bounded-X preview; not periodic or executable. "
+        regional_retimed=regional_winner,
+        message="Product-synchronised preview; not periodic or executable. "
         "Arrival synchronisation, spray timing, robot IK, collisions, dynamics and return-to-start require separate validation.")
