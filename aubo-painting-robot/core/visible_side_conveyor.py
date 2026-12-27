@@ -234,6 +234,7 @@ def diagnostics(guide,poses,passed,checked):
     return dict(geometry_percent=coverage,spray_geometry_percent=100. if moving else None,
                 pose_checked_coverage_percent=candidate_coverage,
                 moving_geometry= moving,
+                all_samples_covered=bool(guide.get("all_samples_covered")),
                 pose_percent=100.*ok/n if n else 0.,checked=len(checked),total=n,strokes=strokes,
                 actual_paintable_percent=None,continuous_motion_certified=False)
 
@@ -267,8 +268,9 @@ def select(catalogue,guide,poses,window):
         _special_guide=guide,conveyor_side_report=report,
         surface_pose_coverage=[dict(surface_id=p,retained=sum(a["surface_id"]==p and a["pose_id"] in passed for a in source),
                                     total=sum(a["surface_id"]==p for a in source)) for p in guide["surface_ids"]])
+    # Footprint coverage is reported, not an admission criterion.
     full=(bool(eligible) and guide.get("conveyor_ready") and guide.get("continuous")
-          and guide.get("all_samples_covered") and passed==ids and bool(ids))
+          and passed==ids and bool(ids))
     if full:return route,None
     route["preview_only"]=True
     reason=summary(report)+(" · "+guide["conveyor_status"] if not guide.get("conveyor_ready") else "")
@@ -283,7 +285,8 @@ def summary(r):
     spray_text="not evaluated on moving path" if spray is None else f"{spray:.1f}% checked guide knots (CAD gun/standoff/aim)"
     area=r.get("pose_checked_coverage_percent")
     area_text="not evaluated" if area is None else f"{area:.2f}% (sampled footprint of fully pose-checked phases; not motion-certified)"
-    return (f"{scope} coverage {geometry:.2f}% · Spray geometry {spray_text} · "
+    level="full" if r.get("all_samples_covered") else "partial"
+    return (f"{scope} coverage {geometry:.2f}% ({level}; informational only) · Spray geometry {spray_text} · "
             f"Moving IK/collision controls {r['pose_percent']:.2f}% ({r['checked']}/{r['total']} tested) · "
             f"Pose-checked coverage {area_text} · Continuous robot motion and actual paintable coverage not certified (AT2/AT4 required).")
 

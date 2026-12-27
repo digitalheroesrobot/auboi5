@@ -94,6 +94,22 @@ class ConveyorTests(unittest.TestCase):
         self.assertIsNone(report["actual_paintable_percent"])
         self.assertTrue(any(s["pose_percent"]<100. for s in report["strokes"]))
 
+    def test_partial_coverage_is_not_a_moving_route_gate(self):
+        cat=copy.deepcopy(self.catalogue())
+        guide=cat["_standard_geometry"]["special_guides"][0]
+        guide.update(coverage_percent=11.26,all_samples_covered=False,uncovered_samples=48647)
+        route=select_sampled_groups(cat)["groups"][0]
+        self.assertEqual(route["poses"],self.poses)
+        self.assertEqual(route["conveyor_side_report"]["geometry_percent"],11.26)
+        self.assertEqual(route["conveyor_side_report"]["pose_percent"],100.)
+        from core.visible_side_conveyor import summary
+        self.assertIn("11.26% (partial; informational only)",summary(route["conveyor_side_report"]))
+        records=sparse_group_records(route,1.,np.eye(4),150.,self.sig)
+        dense=finish_sparse_groups(records,self.v,self.f,self.l,self.allowed,PROFILE,5.,45.,1.,np.eye(4),.03,20.,350.)
+        np.testing.assert_array_equal([r["nozzle_point_product"] for r in dense],guide["nozzle_mm"])
+        cat["stations"][0]["solutions"].pop()
+        self.assertFalse(select_sampled_groups(cat)["groups"])
+
     def test_saved_catalogue_checks_speed_and_exact_x(self):
         cat=self.catalogue()
         payload={k:v for k,v in cat.items() if k!="_standard_geometry"}

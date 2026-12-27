@@ -321,7 +321,8 @@ def build_standard_target_preview(vertices, faces, labels, allowed, selected, pr
                 progress_event(progress_callback,"geometry",f"Hole {route['surface_id']}: gun-checked guide drawn; coating coverage not evaluated.")
             else:
                 progress_event(progress_callback,"geometry",
-                    f"{route['kind'].title()} {route['surface_id']}: {route['coverage_percent']:.2f}% sampled CAD coverage; {route['uncovered_samples']:,} uncovered samples.")
+                    f"{route['kind'].title()} {route['surface_id']}: {route['coverage_percent']:.2f}% sampled CAD coverage; {route['uncovered_samples']:,} uncovered samples."
+                    + (" Coverage is informational; generated waypoints retained." if route["kind"]=="visible_side" else ""))
     remaining=np.flatnonzero((owner<0)&~np.isin(labels[ids],list(special_patches)))
     chosen=np.empty(0,dtype=int)
     if len(remaining):

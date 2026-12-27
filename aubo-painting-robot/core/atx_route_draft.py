@@ -325,6 +325,9 @@ def select_sampled_groups(catalogue, *, availability=None, selected_windows=None
             if route is not None:ready.append(route)
             if failure is not None:failed.append(failure)
             continue
+        if guide.get("kind")=="visible_side" and not guide.get("continuous"):
+            failed.append(dict(group=gid,reason="Disconnected camera-visible side guide; no checked continuous transfer."))
+            continue
         rows={i for i,p in enumerate(poses) if p["group_id"]==gid}
         sets=[stations.get(i,set())&rows for i in range(len(grid))]
         best=None; seen=set()
@@ -1140,13 +1143,19 @@ def report_metrics(route, conveyor_mm_s, *, start_x=None, end_x=None, edited=Fal
                 if len(pitch):result["status"]+=f" Actual conveyor travel between stroke starts {np.min(pitch):.2f}–{np.max(pitch):.2f} mm."
                 result["status"]+=f" Maximum TCP X drift {np.max(abs(guide['conveyor_drift_mm'])):.2f} mm."
             return result
-        from core.atx_special_guides import guide_length
-        length=guide_length(guide)
         segment=np.linalg.norm(np.diff(guide["nozzle_mm"],axis=0),axis=1)
+        # Disconnected preview fragments have no validated travel between them.
+        for i in guide.get("break_before",[]):
+            if 0<i<=len(segment):segment[i-1]=0.
+        length=float(segment.sum())
         paint=float(segment[np.asarray(guide["spray_on"][:-1]) & np.asarray(guide["spray_on"][1:])].sum())
-        speed=length/seconds if seconds and length else None
+        speed=length/seconds if seconds and length and not (guide["kind"]=="visible_side" and not guide.get("continuous")) else None
         result.update(length=paint,time=paint/speed if speed else None,speed=speed,
                       status=f"Exact {guide['kind'].title()} guide; {length:.3f} mm total TCP travel, {length-paint:.3f} mm spray-off. Timing is an arc-length estimate (in-place rotations not timed); AT2/AT4 required.")
+        if guide.get("kind")=="visible_side":
+            level="full" if guide.get("all_samples_covered") else "partial"
+            result["status"]+=f" Sampled visible coverage {guide['coverage_percent']:.2f}% ({level}; informational only); {guide['uncovered_samples']:,} uncovered witnesses."
+            if not guide.get("continuous"):result["status"]+=" Disconnected geometry preview; no checked continuous transfer."
         return result
     parts=route.get("side_partials")
     if parts:

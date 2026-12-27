@@ -53,9 +53,8 @@ def generate(vertices,faces,labels,allowed,selected,profile,spacing,groups,metho
     guides=result["special_paths"]
     for p in set(special)-set(result["selected_surface_ids"]):
         groups.pop(p,None);methods.pop(p,None)
-    for guide in guides:
-        if side_conveyor is None and guide["kind"]=="visible_side" and (not guide["all_samples_covered"] or not guide.get("continuous")):
-            raise ValueError(f"Visible Side Surface {guide['surface_ids']}: {guide['coverage_percent']:.2f}% sampled visible coverage; {guide['uncovered_samples']} uncovered witnesses. Review Generate Standard Waypoints; no incomplete or disconnected painting job exported.")
+    # Sampled coating coverage is diagnostic; retain every generated control,
+    # including disconnected preview fragments for independent ATX assessment.
     consumed={p for g in guides for p in g["surface_ids"]}
     used={groups[p] for p in selected if p in groups and p not in consumed}
     reserved=set(groups.values())
@@ -112,6 +111,8 @@ def materialize(route,rows,vertices,faces,labels,allowed,profile,factor,actor,co
             or not np.allclose(p["nozzle_mm"],guide["nozzle_mm"][i],rtol=0,atol=1e-8)
             or abs(np.dot(p["quat_xyzw"],guide["quat_xyzw"][i]))<1-1e-9):
             raise ValueError("Special-guide control changed; regenerate ATX.")
+    if guide["kind"]=="visible_side" and not guide.get("continuous"):
+        raise ValueError("Disconnected camera-visible side guide; no checked continuous transfer.")
     length=guide_length(guide)
     start=float(route["start_x_m"]);end=float(route["end_x_m"])
     single=route.get("single_station",False)
@@ -146,7 +147,6 @@ def materialize(route,rows,vertices,faces,labels,allowed,profile,factor,actor,co
     for i,(p,a,q) in enumerate(zip(guide["nozzle_mm"],guide["direction"],guide["quat_xyzw"])):
         target=p+d*a;face=-1;patch=guide["surface_id"]
         if guide["kind"]=="visible_side":
-            if not guide.get("all_samples_covered") or not guide.get("continuous"):raise ValueError("Incomplete camera-visible side coverage or disconnected guide.")
             target,face=guide["impact_mm"][i],int(guide["impact_faces"][i])
             if not allowed[face] or labels[face] not in guide["surface_ids"]:
                 raise ValueError("Visible Side Surface target ownership changed; regenerate.")

@@ -5,6 +5,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 import numpy as np
 from core.atx_catalogue import context_signature,load_catalogue,JOINT_NAMES
 from core.atx_route_draft import select_sampled_groups,sparse_group_records,finish_sparse_groups
@@ -95,6 +96,24 @@ class VisibleSideTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"current camera view"):
             preview(v,f,np.ones(2,int),[1],None)
 
+    def test_partial_coverage_still_generates_all_visible_controls(self):
+        v,f=panel();l=np.ones(2,int)
+        kwargs=dict(surface_groups={1:1},methods={1:"visible_side"},tilt_deg=45.,
+                    stop=lambda:None,progress_callback=lambda _:None,side_view=VIEW)
+        full,_=generate_sparse_controls(v,f,l,l>0,[1],PROFILE,5.,**kwargs)
+        geometry=[]
+        # Only alter the diagnostic, not the checked geometry or selection.
+        def partial(*a,**kw):
+            result=build_standard_target_preview(*a,**kw)
+            result["special_paths"][0].update(coverage_percent=11.26,all_samples_covered=False,uncovered_samples=48647)
+            return result
+        with patch("core.standard_target_preview.build_standard_target_preview",side_effect=partial):
+            poses,_=generate_sparse_controls(v,f,l,l>0,[1],PROFILE,5.,geometry_callback=geometry.append,**kwargs)
+        self.assertEqual(poses,full)
+        g=geometry[0]["special_guides"][0]
+        self.assertEqual(g["coverage_percent"],11.26)
+        self.assertTrue(g["continuous"])
+
     def test_atx_exact_visible_scope_roundtrip_and_materialization(self):
         v,f,l,view=corner()
         allowed=l>=0;geometry=[]
@@ -113,6 +132,7 @@ class VisibleSideTests(unittest.TestCase):
             surface_groups={str(p):gid for p in (1,2)},surface_methods={str(p):"visible_side" for p in (1,2)},
             _standard_geometry=g,reuse_context=sig,complete=True,elapsed_s=1.,geometry_rejections={},
             product_world_transform=np.eye(4).tolist(),robot_world_transform=np.eye(4).tolist(),side_view=view)
+        guide.update(coverage_percent=11.26,all_samples_covered=False,uncovered_samples=48647)
         routes=select_sampled_groups(cat)["groups"]
         self.assertEqual(len(routes),1)
         rows=sparse_group_records(routes[0],1.,np.eye(4),100.,sig)
@@ -121,6 +141,14 @@ class VisibleSideTests(unittest.TestCase):
         self.assertTrue(all(r["spray_on"] for r in dense))
         self.assertTrue(all(r["surface_point_source"]=="VISIBLE_SIDE_SURFACE" for r in dense))
         self.assertEqual(set(r["face_index"] for r in dense),set(guide["impact_faces"]))
+        from core.atx_route_draft import report_metrics
+        self.assertIn("11.26% (partial; informational only)",report_metrics(routes[0],30.)["status"])
+        disconnected=copy.deepcopy(cat)
+        disconnected["_standard_geometry"]["special_guides"][0]["continuous"]=False
+        selection=select_sampled_groups(disconnected)
+        self.assertFalse(selection["groups"])
+        self.assertEqual(selection["failed_groups"][0]["preview_route"]["poses"],poses)
+        self.assertIn("Disconnected",selection["failed_groups"][0]["reason"])
         with tempfile.TemporaryDirectory() as tmp:
             path=Path(tmp)/"visible.json";payload={k:v for k,v in cat.items() if k!="_standard_geometry"}
             path.write_text(json.dumps(payload))
