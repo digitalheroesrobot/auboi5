@@ -13,6 +13,35 @@ from ui.atx_group_graph import ATXGroupGraph
 from core.atx_group_availability import catalogue_filename,surfaces_without_sparse_controls,selected_windows as read_selected_windows,selected_pose_rows,export_windows
 
 
+def d1_pass(result, gid):
+    """Read the recorded D1 clock and transform product coordinates to station mm."""
+    rows=[p for p in result["poses"] if p["group_id"]==gid]
+    cfg=result.get("side_conveyor") or {}
+    if len(rows)<2 or "axis" not in cfg or not all(
+            p.get("d1_start_m") is not None and p.get("d1_time_s") is not None for p in rows):
+        return None
+    rows.sort(key=lambda p:p["special_point_index"])
+    start=rows[0]["d1_start_m"]
+    t=np.array([p["d1_time_s"] for p in rows])
+    offsets=np.array([p["conveyor_offset_m"] for p in rows])
+    if not (all(p["d1_start_m"]==start for p in rows) and np.all(np.diff(t)>0)
+            and np.allclose(offsets*1000,t*cfg["conveyor_mm_s"],atol=1e-6,rtol=0)):
+        return None
+    xyz=np.array([p["nozzle_mm"] for p in rows])+1000*offsets[:,None]*np.asarray(cfg["axis"])
+    spray=np.array([p["spray_on"] for p in rows],bool)
+    on=spray[1:] & spray[:-1]
+    seconds=float(np.diff(t)[on].sum())
+    length=float(np.linalg.norm(np.diff(xyz,axis=0),axis=1)[on].sum())
+    grid=result["world_x_m"]
+    lo=int(np.argmin(np.abs(np.asarray(grid)-start)))
+    end=start+offsets[-1]
+    hi=int(np.searchsorted(grid,end-1e-9))
+    if abs(grid[lo]-start)>1e-9 or hi<=lo or seconds<=0:return None
+    return dict(lo=lo,hi=hi,start=start,end=end,length=length,time=seconds,
+                speed=length/seconds,window=float(t[-1]),conveyor=cfg["conveyor_mm_s"],
+                missing=sum(p["face"]<0 for p in rows))
+
+
 class ATXPoseReport(QDialog):
     def __init__(self,vertices,faces,product,camera,result,parent=None,*,prepared=None,availability=None, optimize_side=True, selected_windows=None, excluded_groups=(), side_context=None):
         super().__init__(parent)
@@ -32,6 +61,7 @@ class ATXPoseReport(QDialog):
         self.routes=[r for r in self.routes if r["group"] not in self._excluded_groups]
         self.failed_groups=[r for r in self.failed_groups if r["group"] not in self._excluded_groups]
         self._availability=availability
+        self.d1=None
         self._window_dirty=False
         self.route_plot=None; self.plot=None
         self._station_drawn=None; self._route_drawn=None; self._closing=False
@@ -113,6 +143,12 @@ class ATXPoseReport(QDialog):
         detail_layout.addWidget(self.graph.legend)
         # Range selectors operate on the exact sampled station indices,
         # rather than inferring feasibility between arbitrary coordinates.
+        self.quick_metrics=QLabel()
+        self.quick_metrics.setWordWrap(True)
+        self.graph.layout().insertWidget(1,self.quick_metrics)
+        self.d1_button=QPushButton()
+        self.d1_button.clicked.connect(self.choose_d1)
+        self.graph.layout().addWidget(self.d1_button)
         window_controls=QHBoxLayout()
         self.window_start=QComboBox();self.window_end=QComboBox()
         for i,x in enumerate(grid):
@@ -239,6 +275,17 @@ class ATXPoseReport(QDialog):
                 a,b=m["speed_range"]
                 if abs(a-b)>1e-9:label=f"{a:.3f}–{b:.3f} {unit}"
             self.timing_values[key].setText(label)
+        if self.d1:
+            for key in ("length","time","speed","window","conveyor"):
+                m[key]=self.d1[key]
+                unit=dict(length="mm",time="s",speed="mm/s",window="s",conveyor="mm/s")[key]
+                self.timing_values[key].setText(f"{m[key]:.3f} {unit}")
+            m["status"]=self.d1_button.text()+" · "+m["status"]
+        prefix="D1 planned TCP" if self.d1 else "Selected group"
+        self.quick_metrics.setText(prefix+"   ·   "+"   ·   ".join(
+            title+" "+self.timing_values[key].text() for key,title in
+            (("speed","Painting speed (avg)" if self.d1 else "Painting speed"),
+             ("length","Trajectory distance"),("time","Painting duration"))))
         self.timing_status.setText(m["status"])
         report=(route or {}).get("conveyor_side_report")
         self.stroke_results.setVisible(bool(report) and not edited)
@@ -246,7 +293,19 @@ class ATXPoseReport(QDialog):
             from core.visible_side_conveyor import stroke_details
             self.stroke_results.setPlainText(stroke_details(report))
 
+    def choose_d1(self):
+        if not self.d1:return
+        self.window_start.setCurrentIndex(self.d1["lo"])
+        self.window_end.setCurrentIndex(self.d1["hi"])
+        self.apply_window()
+
     def window_edited(self,*_):
+        if self.d1 and self.sender() is self.window_start:
+            k=self.window_start.currentData()
+            if k==self.d1["lo"] and self.d1["hi"]<self.window_end.count():
+                self.window_end.setCurrentIndex(self.d1["hi"])
+            self.station.setCurrentIndex(k)
+            self.graph.set_station(k)
         self._window_dirty=True
         if hasattr(self,"c_runs"):self.c_runs.hide()
         self.refresh_timing(edited=True)
@@ -272,6 +331,15 @@ class ATXPoseReport(QDialog):
             self.run_analysis.setVisible(bool(reason))
         deferred=gid in self._side_groups and not self._optimize_side
         excluded=gid in self._excluded_groups
+        self.d1=d1_pass(self.result,gid)
+        self.d1_button.setVisible(bool(self.d1))
+        if self.d1:
+            d=self.d1
+            fits=d["hi"]<len(grid)
+            action="Use D1 start" if fits else "D1 exceeds scan range"
+            self.d1_button.setText(f"{action} {d['start']:.6f} m → {d['end']:.6f} m · "
+                                   f"{d['missing']} rows without target faces · planning only")
+            self.d1_button.setEnabled(fits and not excluded)
         chosen=self._selected_windows.get(gid,(0,len(grid)-1))
         self.window_start.setEnabled(not excluded);self.window_end.setEnabled(not excluded)
         self.window_start.blockSignals(True);self.window_end.blockSignals(True)
@@ -281,6 +349,9 @@ class ATXPoseReport(QDialog):
         finally:
             self.window_start.blockSignals(False);self.window_end.blockSignals(False)
         self._window_dirty=False
+        if self.d1 and gid in self._selected_windows:
+            self.station.setCurrentIndex(chosen[0])
+            self.graph.set_station(chosen[0])
         if route:
             self.window_info.setText(
                 f"{'Selected' if gid in self._selected_windows else 'Recommended'} area: "
