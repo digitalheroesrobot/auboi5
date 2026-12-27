@@ -11,8 +11,10 @@ from scipy.spatial.transform import Rotation
 def _spray_ray_reaches_target(surface, nozzle_point, target_point, target_face,
                               labels, *, active=True):
     """Return whether the first CAD hit along an active spray ray is its target."""
-    if not active or int(target_face) < 0:
+    if not active:
         return True
+    if int(target_face) < 0 or int(target_face) >= len(labels):
+        return False
     nozzle = np.asarray(nozzle_point, dtype=float)
     target = np.asarray(target_point, dtype=float)
     ray = target - nozzle
@@ -411,23 +413,12 @@ def build_standard_target_preview(vertices, faces, labels, allowed, selected, pr
             # The spray-axis ray must intersect the intended target patch at
             # the original impact point as its first CAD hit. Extend slightly
             # INTO the surface so a valid endpoint is not left outside CAD.
-            hit=gun_collision_surface.first_hit(
-                candidate_nozzle,
-                surface[local_index]-normal[local_index]*epsilon)
-            if hit is None:
-                keep[local_index]=False
-                spray_ray_removed+=1
-                continue
-
-            hit_point,hit_face=hit
-            expected_face=int(ids[chosen[local_index]])
-            same_patch=(0<=int(hit_face)<len(labels)
-                        and labels[int(hit_face)]==labels[expected_face])
-            reaches_target=(np.linalg.norm(hit_point-surface[local_index])
-                            <=max(4*gun_collision_surface.tol,0.05))
-            if not (same_patch and reaches_target):
-                keep[local_index]=False
-                spray_ray_removed+=1
+            expected_face = int(ids[chosen[local_index]])
+            if not _spray_ray_reaches_target(
+                    gun_collision_surface, candidate_nozzle,
+                    surface[local_index], expected_face, labels):
+                keep[local_index] = False
+                spray_ray_removed += 1
                 continue
 
             if extra_mm:
@@ -492,12 +483,14 @@ def build_standard_target_preview(vertices, faces, labels, allowed, selected, pr
             old_total = old_circle_count + old_special_count + footprint_count
             remap = np.full(old_total, -1, dtype=int)
             next_index = 0
-            remap[:old_circle_count][circle_keep] = np.arange(
-                next_index, next_index + int(circle_keep.sum()))
-            next_index += int(circle_keep.sum())
+            circle_old_indices = np.flatnonzero(circle_keep)
+            remap[circle_old_indices] = np.arange(
+                next_index, next_index + len(circle_old_indices))
+            next_index += len(circle_old_indices)
             special_start = old_circle_count
-            remap[special_start:special_start + old_special_count][special_keep] = np.arange(
-                next_index, next_index + int(special_keep.sum()))
+            special_old_indices = np.flatnonzero(special_keep)
+            remap[special_start + special_old_indices] = np.arange(
+                next_index, next_index + len(special_old_indices))
             next_index += int(special_keep.sum())
             remap[old_circle_count + old_special_count:] = np.arange(
                 next_index, next_index + footprint_count)
