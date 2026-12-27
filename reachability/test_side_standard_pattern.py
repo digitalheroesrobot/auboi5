@@ -81,7 +81,10 @@ class StandardPatternTests(unittest.TestCase):
             surface_groups={1:1},methods={1:"visible_side"},side_view=VIEW,side_conveyor=cfg,
             connect_side_paths=True,standard_side_pattern="conveyor_sync")
         q=r["standard_side_pattern"]
+        self.assertNotIn("side_connected_path",r)
         self.assertEqual(q["status"],"STANDARD_PATTERN_PREVIEW")
+        self.assertIn("generation_stage_seconds",q)
+        self.assertGreaterEqual(q["full_mechanical_rows"],len(q["pass_clock_s"]))
         self.assertFalse(q["executable"]);self.assertFalse(q["periodic"])
         self.assertLess(q["station_x_span_mm"],1e-8)
         self.assertLessEqual(q["peak_tcp_speed_mm_s"],cfg["maximum"]+1e-8)
@@ -98,6 +101,26 @@ class StandardPatternTests(unittest.TestCase):
         np.testing.assert_array_equal(guide["control_indices"],np.arange(len(q["pass_clock_s"])))
         self.assertFalse(guide["conveyor_ready"])
         self.assertTrue(np.all(guide["impact_faces"][~guide["spray_on"]]==-1))
+
+    def test_c_separating_plane_and_reused_mechanical_checks(self):
+        from core.side_conveyor_sync import separated_rows
+        from core.side_regional_sweep import check
+        from core.visible_side import CameraView
+        v,f=panel()
+        surface=VTKSurface(v,f,PROFILE,1.,solid_gun=True)
+        camera=CameraView(VIEW,v,surface)
+        outward=np.array([0.,-1.,0.])
+        p=np.array([[0.,-100.,50.],[0.,-10.,50.]])
+        aim=np.tile(-outward,(len(p),1))
+        normals=np.tile(outward,(len(f),1))
+        allowed=np.ones(len(f),bool);stop=lambda:None
+        mask=separated_rows(p,aim,outward,float(np.max(v@outward)),50.,surface,PROFILE)
+        np.testing.assert_array_equal(mask,[True,False])
+        full=check(p,aim,False,50.,surface,camera,allowed,normals,stop)[0]
+        self.assertTrue(full[0]);self.assertFalse(full[1])
+        normal=check(p[:1],aim[:1],True,50.,surface,camera,allowed,normals,stop)
+        reuse=check(p[:1],aim[:1],True,50.,surface,camera,allowed,normals,stop,mechanical_checked=True)
+        for a,b in zip(normal,reuse):np.testing.assert_array_equal(a,b)
 
     def test_unavailable_and_cancelled_remain_non_executable(self):
         out=standardize({}, {}, None,None,None,None,None,None,None,None,None,threading.Event())

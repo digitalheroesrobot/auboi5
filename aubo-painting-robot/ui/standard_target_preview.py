@@ -171,7 +171,7 @@ class StandardTargetPreview(QDialog):
         self.witnesses=QCheckBox("Coverage map" if final_pattern else "All coverage samples");self.witnesses.setChecked(False)
         self.repeats=QCheckBox("Product-frame spray path" if final_pattern and pattern.get("mode")=="conveyor_sync" else "Repeated spray passes");self.repeats.setVisible(final_pattern);self.repeats.setChecked(False)
         self.circles=QCheckBox("Trajectory guides");self.circles.setChecked(True)
-        self.circles.setVisible(bool(result.get("circle_paths") or special or (connected and "nozzle_mm" in connected)))
+        self.circles.setVisible(bool(final_pattern or result.get("circle_paths") or special or (connected and "nozzle_mm" in connected)))
         for checkbox in (self.tcp,self.targets,self.rays,self.footprints,self.witnesses,self.circles,self.repeats):controls.addWidget(checkbox)
         controls.addStretch();layout.addLayout(controls)
         self.plot=QtInteractor(self,auto_update=False)

@@ -217,17 +217,20 @@ def _stroke(run,normals,step,pitch,d,surface,camera,allowed,cancel):
     return best[1] if best is not None else None
 
 
-def check(p,aim,painting,d,surface,camera,allowed,normals,cancel):
-    """Full gun and physical gap at every sample; spray axis checked on paint."""
+def check(p,aim,painting,d,surface,camera,allowed,normals,cancel,*,mechanical_checked=False):
+    """Full gun and gap, then spray axis. Only exact previously checked rows
+    from this same immutable CAD/pose/aim may set mechanical_checked=True.
+    """
     valid=np.zeros(len(p),bool);hits=np.full(p.shape,np.nan)
     face=np.full(len(p),-1,int);reason=np.full(len(p),"no_hit",dtype="<U24")
     for j,(q,a) in enumerate(zip(p,aim)):
         if j%32==0:cancel()
         if not np.isfinite(q).all() or not np.isfinite(a).all() or np.linalg.norm(a)<.99:
             reason[j]="invalid_pose";continue
-        if surface.closest_point(q)[2]<d-max(4*surface.tol,1e-5):
-            reason[j]="standoff";continue
-        if surface.collides(q,a):reason[j]="gun_collision";continue
+        if not mechanical_checked:
+            if surface.closest_point(q)[2]<d-max(4*surface.tol,1e-5):
+                reason[j]="standoff";continue
+            if surface.collides(q,a):reason[j]="gun_collision";continue
         if painting:
             h=surface.first_hit(q,q+a*(d+100.+max(.05,4*surface.tol)))
             if h is None:continue
@@ -412,9 +415,10 @@ def _timing(route,axis,config,pitch):
         strip_start_spacing_mm=advance,nominal_overlap_ok=bool(np.all(advance<=pitch+1e-7)))
 
 
-def _coverage(route,p,fi,weights,normals,surface,profile,cancel):
+def _coverage(route,p,fi,weights,normals,surface,profile,cancel,*,tree=None):
     from core.fast_paint_coverage import cone_hit_indices
-    tree=cKDTree(p);covered=np.zeros(len(p),bool)
+    if tree is None:tree=cKDTree(p)
+    covered=np.zeros(len(p),bool)
     tangent=math.tan(math.radians(float(profile["spray_cone_angle_deg"])/2))
     depth=float(profile["standoff_mm"])+100.
     for q,a,on in zip(route["nozzle_mm"],route["direction"],route["spray_on"]):

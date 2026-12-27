@@ -576,13 +576,20 @@ def build_standard_target_preview(vertices, faces, labels, allowed, selected, pr
         from core.side_zigzag_connection import connect
         if side_conveyor is None:
             raise ValueError("Side-surface connection requires conveyor settings.")
-        result["side_connected_path"] = connect(
-            result, v, f, labels, side_ids, side_view, side_conveyor,
-            side_collision_surface, profile, spacing, cancel_event, progress_callback)
+        if standard_side_pattern=="conveyor_sync":
+            # C builds its own timed path from the complete frozen witnesses.
+            # The regional path is neither consumed nor painted by C.
+            # Preserve the original control rows for display bookkeeping.
+            regional=dict(source_indices=np.flatnonzero(np.isin(result["surface_ids"],list(side_ids))))
+            progress_callback("[C] Regional stroke/connection generation skipped; frozen witnesses retained.")
+        else:
+            regional=connect(result, v, f, labels, side_ids, side_view, side_conveyor,
+                side_collision_surface, profile, spacing, cancel_event, progress_callback)
+            result["side_connected_path"]=regional
         if standard_side_pattern is not None:
             from core.side_standard_pattern import standardize
             result["standard_side_pattern"] = standardize(
-                result, result["side_connected_path"], v, f, labels, side_ids, side_view,
+                result, regional, v, f, labels, side_ids, side_view,
                 side_conveyor, side_collision_surface, profile, spacing, cancel_event,
                 progress_callback, mode=standard_side_pattern)
     return result

@@ -86,6 +86,9 @@ def standardize(result, regional, vertices, faces, labels, side_ids, view, confi
              if "nozzle_mm" in regional else np.empty((0,3)))
     center=float(np.clip(np.median(anchors@axis),xmin,xmax)) if len(anchors) else (xmin+xmax)/2
     if mode=="conveyor_sync":
+        # Station position is a reference translation only; the local path
+        # and ATX start-X sweep are independent of the obsolete regional path.
+        center=(xmin+xmax)/2
         from core.side_conveyor_sync import generate
         return generate(result,regional,v,f,p,fi,weights,mask,axis,z,outward,camera,
                         surface,profile,config,center,step,cancel,progress)
