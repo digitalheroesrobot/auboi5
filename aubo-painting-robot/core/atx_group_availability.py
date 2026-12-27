@@ -140,6 +140,11 @@ def export_windows(result, windows, groups, routes=()):
         if gid in groups and gid not in out and not route.get("preview_only"):
             lo=next((i for i,x in enumerate(grid) if abs(x-route["start_x_m"])<=1e-9),None)
             hi=next((i for i,x in enumerate(grid) if abs(x-route["end_x_m"])<=1e-9),None)
+            if route.get("c_partial"):
+                # Solutions belong to the sampled passage origin, not the
+                # off-grid arrival X of the first retained spray point.
+                lo=route["passage_index"]
+                hi=min(len(grid)-1,int(np.searchsorted(grid,route["end_x_m"]-1e-9)))
             if route.get("conveyor_side_report") is not None:
                 hi=min(len(grid)-1,int(np.searchsorted(grid,route["end_x_m"]-1e-9)))
             if lo is not None and hi is not None and lo<=hi:out[gid]=(lo,hi)
