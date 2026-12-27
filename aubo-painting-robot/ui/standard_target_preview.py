@@ -22,6 +22,9 @@ class StandardTargetPreview(QDialog):
                      f"{area:.2f}% nominal target area represented · 90° incidence\n"
                      f"{result['standoff_mm']:.3f} mm spray distance · Ø{result['footprint_mm']:.2f} mm footprint · "
                      f"{result.get('overlap_percent',0):g}% overlap · {result['pitch_mm']:.2f} mm nominal pitch")
+        removed=int(result.get("side_collision_removed",0))
+        if removed:
+            stats.setText(stats.text()+f"\nCAD gun-envelope collision filter: {removed:,} visible-side waypoints removed.")
         special=result.get("special_paths",[])
         nominal_holes=any(r.get("geometry_only") for r in special)
         if special:
