@@ -467,9 +467,13 @@ def generate(result,regional,v,f,p,fi,weights,mask,axis,vertical,outward,
             begin=time.perf_counter()
             cv,mean=dose_proxy(p,normals[fi],weights,local,aim,t,active,profile,cancel)
             stage_seconds["dose"]+=time.perf_counter()-begin
-            # Exact coverage tier first; minimize the longitudinal span
-            # before dose and distance among candidates in the same tier.
-            ranked.append(((-float(np.ptp(station@axis)),-cv,-float(distances.sum())),a,cv,mean))
+            # Ignore floating-point drift in constant-X trajectories.
+            # At equal coverage and span, prefer uniform deposition, then
+            # smaller RMS standoff error and less nonproductive motion.
+            span=round(float(np.ptp(station@axis)),6)
+            rms=float(np.sqrt(np.mean((hit_distance[active]-d)**2)))
+            rank=(-span,-cv,-rms,-float(distances.sum()))
+            ranked.append((rank,a,cv,mean))
         for _,a,cv,mean in sorted(ranked,key=lambda q:q[0],reverse=True):
             _,t,local,station,aim,active,covered,coverage,hit_distance,distances,rates,entry,strokes,actual_pitch,field,phase,mechanical=a
             cancel()
