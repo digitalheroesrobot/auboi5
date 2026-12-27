@@ -81,6 +81,6 @@ def generate_reciprocating_preview(vertices, faces, labels, allowed, selected,
                               "vertical": view.vertical.tolist()},
             canonical_curve_count=len(route["nozzle_mm"]),
             reciprocal_waypoint_count=2*len(route["nozzle_mm"])-1,
-            side_generator="STANDARD_PREVIEW_SINGLE_CURVE")
+            side_generator="STANDARD_PREVIEW_SINGLE_CURVE",\n            generation_warning="Preview-only trajectory; robot execution and ATX are unchanged.")
         routes.append(route)
     return routes, visible
