@@ -66,6 +66,9 @@ class StandardTargetPreview(QDialog):
         removed=int(result.get("gun_collision_removed",result.get("side_collision_removed",0)))
         if adjusted or removed:
             stats.setText(stats.text()+f"\nFull sprayer-body clearance: {adjusted:,} waypoints retracted in 10 mm steps (maximum +100 mm); {removed:,} unrecoverable waypoints removed.")
+        ray_removed=int(result.get("spray_ray_removed",0))
+        if ray_removed:
+            stats.setText(stats.text()+f"\nSpray-axis arrow obstruction: {ray_removed:,} waypoints removed because another CAD surface blocked the arrow before its intended target.")
         if result.get("circle_paths"):
             stats.setText(stats.text()+f"\n{len(result['circle_paths'])} circular guide(s) · "
                 f"{result['circle_control_count']} sparse circle controls · {result['footprint_control_count']} residual footprint controls")
