@@ -135,8 +135,9 @@ def _turn(a,b,tri,ids,view,normals,step,tol,cancel):
 
 class SurfaceLinks:
     """Fallback CAD graph for concave outlines/holes where a planar turn fails."""
-    def __init__(self,tri,ids,view,normals,tol,cancel):
+    def __init__(self,tri,ids,view,normals,tol,cancel,require_visible=True):
         self.tri,self.view,self.normals,self.cancel=tri,view,normals,cancel
+        self.require_visible=bool(require_visible)
         self.adj=defaultdict(list);edges=defaultdict(list)
         for i in ids:
             cancel()
@@ -149,7 +150,8 @@ class SurfaceLinks:
             (a,x,y),(b,_,_)=cells
             for t in (.5,.25,.75):
                 q=x+(y-x)*t
-                if view.point(q,normals[a],cancel) and view.point(q,normals[b],cancel):
+                if (not self.require_visible or
+                        (view.point(q,normals[a],cancel) and view.point(q,normals[b],cancel))):
                     self.adj[a].append((b,q));self.adj[b].append((a,q));break
 
     def connect(self,a,b,step):
@@ -169,8 +171,9 @@ class SurfaceLinks:
             for j,q in self.adj[i]:
                 x=entry[i]
                 nodes=_sample([(x,q,i)],step)
-                if not all(self.view.mask(np.asarray([p for p,_ in nodes]),
-                         self.normals[[f for _,f in nodes]],self.cancel)):continue
+                if self.require_visible and not all(self.view.mask(
+                        np.asarray([p for p,_ in nodes]),
+                        self.normals[[f for _,f in nodes]],self.cancel)):continue
                 value=cost+np.linalg.norm(q-x)+.3*abs((q-x)@self.view.vertical)
                 if value<dist.get(j,float("inf")):
                     dist[j]=value;entry[j]=q;prev[j]=i;heapq.heappush(queue,(value,j))
@@ -182,7 +185,8 @@ class SurfaceLinks:
         for i,j in zip(cells,cells[1:]):sections.append((entry[i],entry[j],i))
         sections.append((entry[end],target,end))
         nodes=[a,*_sample(sections,step),b]
-        if all(self.view.mask(np.asarray([p for p,_ in nodes]),self.normals[[i for _,i in nodes]],self.cancel)):
+        if (not self.require_visible or all(self.view.mask(
+                np.asarray([p for p,_ in nodes]),self.normals[[i for _,i in nodes]],self.cancel))):
             return nodes
         return None
 
@@ -236,13 +240,17 @@ def _guide(nodes,phases,tri,labels,normals,selected,view,surface,profile,step,ca
         if g.xyz and np.linalg.norm(nozzle-g.xyz[-1])<1e-8 and n@(-g.directions[-1])>1-1e-10:
             if control:g.controls.append(len(g.xyz)-1)
             return True
-        if not view.point(p,normals[face],cancel):return False
+        spray_active = not (allow_swept_normal_transition and phase == "turn")
+        # Spray-off transfers still follow the actual selected CAD mesh and
+        # retain standoff/collision checks; camera visibility is a spray test.
+        if spray_active and not view.point(p,normals[face],cancel):return False
         _,_,gap=surface.closest_point(nozzle)
-        if gap<d-1e-6 or surface.collides(nozzle,-n) or not surface.visible(nozzle,np.asarray([p]))[0]:return False
+        if gap<d-1e-6 or surface.collides(nozzle,-n):return False
+        if spray_active and not surface.visible(nozzle,np.asarray([p]))[0]:return False
         if g.xyz:dist+=np.linalg.norm(nozzle-g.xyz[-1])
         control=control or not g.xyz or dist>=max(15.,3*step)
         if control:dist=0.
-        g.add(nozzle,-n,True,phase,control)
+        g.add(nozzle,-n,spray_active,phase,control)
         impact.append(np.asarray(p,float));face_ids.append(int(face))
         return True
     def dual(p,fa,fb,n):
