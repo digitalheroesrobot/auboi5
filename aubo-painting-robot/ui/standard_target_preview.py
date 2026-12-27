@@ -62,10 +62,10 @@ class StandardTargetPreview(QDialog):
                 if route.get("geometry_only") and route["entrance_depth_available_mm"]<route["depth_mm"]:
                     desc+=" · requested depth exceeds fitted bore length"
                 stats.setText(stats.text()+"\n"+desc+" · "+coverage)
-        adjusted=int(result.get("side_standoff_adjusted",0))
-        removed=int(result.get("side_collision_removed",0))
+        adjusted=int(result.get("gun_standoff_adjusted",result.get("side_standoff_adjusted",0)))
+        removed=int(result.get("gun_collision_removed",result.get("side_collision_removed",0)))
         if adjusted or removed:
-            stats.setText(stats.text()+f"\nSide nozzle clearance: {adjusted:,} waypoints retracted in 10 mm steps (maximum +100 mm); {removed:,} unrecoverable waypoints removed.")
+            stats.setText(stats.text()+f"\nFull sprayer-body clearance: {adjusted:,} waypoints retracted in 10 mm steps (maximum +100 mm); {removed:,} unrecoverable waypoints removed.")
         if result.get("circle_paths"):
             stats.setText(stats.text()+f"\n{len(result['circle_paths'])} circular guide(s) · "
                 f"{result['circle_control_count']} sparse circle controls · {result['footprint_control_count']} residual footprint controls")
