@@ -158,8 +158,17 @@ def choose_certified(node,current,targets,candidates,cache):
             return None
     def accept(result,method,strict_only=False):
         try:
-            return (strict(current,targets,result,method) if strict_only and strict is not None
+            checked,selected,error=(strict(current,targets,result,method) if strict_only and strict is not None
                     else node.fixed_x_dynamics(current,targets,result,method))
+            if checked and error is None and len(checked)>4:
+                from Electrostatic_Pose import exact_stationary_tcp,tcp_error
+                if exact_stationary_tcp():
+                    if len(checked[4])!=len(targets):
+                        return checked,selected,"Adaptive source TCP count changed"
+                    for t,p in zip(targets,checked[4]):
+                        error=tcp_error((t.x,t.y,t.z),(p.x,p.y,p.z),t.row_index)
+                        if error:break
+            return checked,selected,error
         except TimeoutError as exc:
             return result,method,f"Preflight timeout: {exc}"
     # Reuse only a matching, previously certified candidate. Recompute a

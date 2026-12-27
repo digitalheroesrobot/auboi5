@@ -18,6 +18,19 @@ def mode():
         raise ValueError("AUBO_POSE_MODE must be precision or adaptive")
     return value
 
+def exact_stationary_tcp():
+    from Joint_Dimensions import aubo_context
+    return aubo_context() is not None and mode()=="adaptive"
+
+
+def tcp_error(expected, actual, row):
+    delta=float(np.linalg.norm(np.asarray(actual,float)-np.asarray(expected,float)))
+    if not np.isfinite(delta) or delta>POSITION_TOL:
+        return (f"Adaptive source TCP row {row}: deviation {delta*1000:.6f} mm "
+                f"exceeds {POSITION_TOL*1000:.3f} mm")
+    return None
+
+
 def cone_limit(degrees):
     degrees=float(degrees)
     if not np.isfinite(degrees) or not 0.<degrees<179.:

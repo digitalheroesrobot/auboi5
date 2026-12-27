@@ -270,14 +270,18 @@ def search(records, product_transform, source_unit, reachability_dir, *,
             if candidate:log("[POSE] Complete fixed-position footprint proposal; running original live preflight.")
             return candidate
         def exact_adaptive_result(source,result):
-            from Electrostatic_Pose import MODE_FIELD,validate_witness
+            from Electrostatic_Pose import MODE_FIELD,validate_witness,tcp_error
             from core.trajectory_reachability import _unit_scale_to_meters
             from scipy.spatial.transform import Rotation
             scale=_unit_scale_to_meters(source_unit)
-            for row,actual in zip(source,result.get("results",[])):
+            for i,(row,actual) in enumerate(zip(source,result.get("results",[])),1):
                 p=np.asarray(actual["product_position_source_units"],float)*scale
-                if np.linalg.norm(p-np.asarray(row["nozzle_point_product"])*scale)>1e-5:return False
+                error=tcp_error(np.asarray(row["nozzle_point_product"])*scale,p,i)
+                if error:
+                    result["painting_plan_error"]=error
+                    return False
                 if MODE_FIELD in row and not validate_witness(row,p,Rotation.from_quat(actual["product_quaternion_xyzw"]).as_matrix()[:,2],scale):
+                    result["painting_plan_error"]=f"Adaptive footprint rejected at row {i}"
                     return False
             return len(result.get("results",[]))==len(source)
         if confirmed_only:
@@ -446,7 +450,7 @@ def search(records, product_transform, source_unit, reachability_dir, *,
                 original_rows=rows
                 if adaptive and passed and not exact_adaptive_result(rows,result):
                     passed=False
-                    result["painting_plan_error"]="Adaptive mode requires exact source TCP positions"
+                    result["painting_plan_error"]=result.get("painting_plan_error") or "Adaptive mode requires exact source TCP positions"
                 if adaptive and not passed and not stopped():
                     candidate=adaptive_rows(rows,target)
                     if candidate is not None:
@@ -523,7 +527,7 @@ def search(records, product_transform, source_unit, reachability_dir, *,
                         passed=False
                         result["painting_plan_error"]=str(exc)
                 if adaptive and passed and not exact_adaptive_result(job_rows,result):
-                    passed=False;result["painting_plan_error"]="Adaptive mode requires exact TCP and footprint after final timing"
+                    passed=False;result["painting_plan_error"]=result.get("painting_plan_error") or "Adaptive mode requires exact TCP and footprint after final timing"
                 if not passed:rows=original_rows
                 attempt=dict(x_m=x,passed=passed,pass_count=int(result.get("pass_count",0)),
                              elapsed_s=verified-attempt_started,analysis_s=analysed-placed,

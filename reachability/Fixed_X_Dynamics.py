@@ -5,6 +5,7 @@ from dataclasses import replace
 import numpy as np
 from scipy.spatial.transform import Rotation, Slerp
 from Painting_Plan import capture_section
+from Electrostatic_Pose import exact_stationary_tcp,tcp_error
 from Painting_Timing import (PlanRejected, TransferPathRejected, clean_positions, retime, validation_samples,
                              validate_paint_geometry, checked_transfer, retime_paint, adaptive_minimum, paint_timing_summary, bore_surface_distance, surface_path_points, SIDE_ADAPTIVE_PROFILE, retime_side_window, EXTERIOR_ADAPTIVE_PROFILE, retime_exterior_window)
 from Painting_Dynamics import optimize_configurations, hole_corner_allowance
@@ -337,6 +338,10 @@ def surface_sample_validator(node,targets,constraints,model,distance,hole_check=
 def _live_smoothed_candidate(node,start,targets,reference,q,poses,distance,radius,
                              limits,speed,*,hole,strict_bore,exterior_clock=None):
     """Accept only after dense geometry, approach and exact live retiming checks."""
+    if exact_stationary_tcp():
+        for t,p in zip(targets,poses,strict=True):
+            error=tcp_error((t.x,t.y,t.z),p[:3],t.row_index)
+            if error:raise PlanRejected(error)
     model=limits[0]
     constraints=node.alternative_constraints
     hole_check=hole_sample_validator(reference,np.zeros(len(reference)) if strict_bore else radius) if hole or strict_bore else None
@@ -420,7 +425,7 @@ def recover_unplanned_hole(node,start,targets):
             seed=np.asarray([item[0] for item in paths[0]])
             optimize_configurations(model,targets,reference,seed,{},v,a,speed,
                 node.args.fixed_x_max_tilt_deg,node.args.orientation_limit_deg,node.check_stop,
-                corner_allowance=hole_corner_allowance(reference),candidate_validator=preflight,
+                corner_allowance=np.zeros(len(reference)) if exact_stationary_tcp() else hole_corner_allowance(reference),candidate_validator=preflight,
                 branch_start=initial,log=log)
             candidate=accepted["candidate"]
             node._fixed_x_selected_speed_mm_s=node.args.fixed_x_paint_speed_mm_s
@@ -642,7 +647,11 @@ def _certify_at_speed(node,start,targets,result,method=None,*,optimize=True):
             bore_log(f"Surface cruise {speed*1000:.3f} mm/s; equivalent TCP seed {seed_speed*1000:.3f} mm/s")
         hole=bool(targets) and all(t.row_index in getattr(node,"fixed_x_hole_rows",set())
                                   and t.row_index not in constraints for t in targets)
+        # Retain hole-specific arc timing, but never spend a corner
+        # displacement budget that the adaptive export gate will reject.
         allowance=hole_corner_allowance(reference) if hole else None
+        if hole and exact_stationary_tcp():
+            allowance=np.zeros(len(reference))
         # Dense waypoint sampling can disguise a physically tiny stroke.
         # For a failed high-speed exterior section, try a joint-interior fit
         # with the existing bounded spray-off lead planner. No source hits,

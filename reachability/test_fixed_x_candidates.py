@@ -24,6 +24,20 @@ class CandidateTests(unittest.TestCase):
         self.node.args=SimpleNamespace(fixed_x_paint_speed_mm_s=150.)
         self.ts=[fixtures.Target(1,.2),fixtures.Target(2,.205)]
 
+    def test_adaptive_retries_shifted_206_row_solution(self):
+        ts=[fixtures.Target(i+1,i*.001) for i in range(206)]
+        shifted=ts.copy()
+        shifted[110]=fixtures.Target(111,.11002)
+        bad=(*result("SHIFT"),shifted)
+        good=(*result("EXACT"),ts)
+        self.node.fixed_x_dynamics=lambda s,t,r,m:(r,m,None)
+        with patch("Electrostatic_Pose.exact_stationary_tcp",return_value=True):
+            picked=choose_certified(self.node,0,ts,[(bad,"SHIFT"),(good,"EXACT")],{})
+            self.assertIs(picked[0],good)
+            self.assertIn("row 111",choose_certified(self.node,0,ts,[(bad,"SHIFT")],{})[2])
+        with patch("Electrostatic_Pose.exact_stationary_tcp",return_value=False):
+            self.assertIs(choose_certified(self.node,0,ts,[(bad,"SHIFT")],{})[0],bad)
+
     def test_first_pass_never_searches_alternatives(self):
         good=result("FAST")
         self.node.fixed_x_dynamics=lambda s,t,r,m:(r,m,None)

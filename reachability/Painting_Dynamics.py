@@ -95,6 +95,13 @@ def optimize_configurations(model, targets, poses, seed, constraints, velocity,
     if strict_bore and (np.any(allowance) or any(t.row_index in constraints for t in targets)
                         or candidate_validator is None):
         raise PlanRejected("Strict bore requires exact geometry and numerical validation")
+    # Adaptive AT2 holes need exact axial IK at each source knot.
+    # Preserve the ordinary hole retimer and integrated recovery stages.
+    project_knots=strict_bore
+    if corner_allowance is not None and not np.any(allowance) and not any(
+            t.row_index in constraints for t in targets):
+        from Electrostatic_Pose import exact_stationary_tcp
+        project_knots=project_knots or exact_stationary_tcp()
     stages=[("initial",base,False,1.,zero,0.),("refined",refined,True,4.,zero,0.),
             ("pose-priority",dense,True,12.,zero,0.)]
     if np.any(allowance>0):
@@ -117,7 +124,7 @@ def optimize_configurations(model, targets, poses, seed, constraints, velocity,
             q,corrected,distance=_optimize_once(model,targets,poses,seed,constraints,
                 velocity,acceleration,speed,tilt_deg,roll_limit,stop,trial_deadline,
                 count,adaptive,priority,radius,ramp_fraction,
-                **({"strict_bore":True} if strict_bore else {}))
+                **({"strict_bore":True} if project_knots else {}))
             if candidate_validator is not None:
                 # A geometry-valid but timing-rejected candidate is a useful
                 # initializer for the coupled natural-cubic optimization.
@@ -135,7 +142,8 @@ def optimize_configurations(model, targets, poses, seed, constraints, velocity,
         def fit(initial, trial_speed, trial_acceleration, seconds):
             return _optimize_once(model,targets,poses,initial,constraints,
                 velocity,trial_acceleration,trial_speed,tilt_deg,roll_limit,
-                stop,time.monotonic()+seconds,dense,True,192.,allowance,.9)
+                stop,time.monotonic()+seconds,dense,True,192.,allowance,.9,
+                **({"strict_bore":True} if project_knots else {}))
 
         def integrated(initial, seconds):
             from Integrated_Painting import optimize_integrated_hole
