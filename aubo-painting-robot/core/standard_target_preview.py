@@ -400,6 +400,44 @@ def build_standard_target_preview(vertices, faces, labels, allowed, selected, pr
         progress_event(progress_callback,"geometry",
             f"Full sprayer clearance: {gun_standoff_adjusted:,} waypoints retracted in 10 mm steps (maximum +100 mm); {gun_collision_removed:,} still-colliding or occluded waypoints removed; {len(candidates)-gun_collision_removed:,} retained.")
 
+    # The nozzle-direction arrow represents the physical spray axis. Its ray
+    # must reach the intended target as its FIRST CAD intersection. A hit on
+    # another face before the target means this waypoint is geometrically blocked.
+    spray_ray_removed=0
+    if len(chosen):
+        ray_keep=np.ones(len(chosen),dtype=bool)
+        ray_surface=gun_collision_surface if len(chosen) and 'gun_collision_surface' in locals() else None
+        if ray_surface is None:
+            from core.fast_paint_coverage import VTKSurface
+            ray_surface=VTKSurface(v,f,profile,1.,solid_gun=True)
+        for local_index in range(len(chosen)):
+            if cancel_event.is_set():raise RuntimeError("Standard waypoint preview cancelled.")
+            epsilon=max(4*ray_surface.tol,1e-4)
+            hit=ray_surface.first_hit(
+                nozzle[local_index],
+                surface[local_index]-normal[local_index]*epsilon)
+            if hit is None:
+                ray_keep[local_index]=False
+                continue
+            hit_point,hit_face=hit
+            expected_face=int(ids[chosen[local_index]])
+            same_patch=(0<=int(hit_face)<len(labels)
+                        and labels[int(hit_face)]==labels[expected_face])
+            reaches_target=np.linalg.norm(hit_point-surface[local_index])<=max(4*ray_surface.tol,0.05)
+            if not (same_patch and reaches_target):
+                ray_keep[local_index]=False
+        spray_ray_removed=int(np.count_nonzero(~ray_keep))
+        if spray_ray_removed:
+            removed_global=len(circle_controls)+len(special_controls)+np.flatnonzero(~ray_keep)
+            owner[np.isin(owner,removed_global)]=-1
+            chosen=chosen[ray_keep]
+            normal=normal[ray_keep]
+            surface=surface[ray_keep]
+            nozzle=nozzle[ray_keep]
+            gun_standoff_extra_mm=gun_standoff_extra_mm[ray_keep]
+        progress_event(progress_callback,"geometry",
+            f"Spray-axis arrow visibility: {spray_ray_removed:,} waypoints removed because the arrow ray did not reach its intended CAD target as the first intersection.")
+
     # Build a proper right-handed tool frame with +Z pointing toward CAD.
     z=-normal
     ref=np.eye(3)[np.argmin(abs(z),axis=1)]
@@ -457,6 +495,7 @@ def build_standard_target_preview(vertices, faces, labels, allowed, selected, pr
         resolution_mm=resolution,selected_surface_ids=selected,
         gun_collision_removed=gun_collision_removed,
         gun_standoff_adjusted=gun_standoff_adjusted,
+        spray_ray_removed=spray_ray_removed,
         gun_standoff_extra_mm=gun_standoff_extra_mm,
         side_collision_removed=gun_collision_removed,
         side_standoff_adjusted=gun_standoff_adjusted,
