@@ -83,6 +83,12 @@ class StandardPatternTests(unittest.TestCase):
         for point,t in zip(xyz,clock):
             check_side_corridor(point+axis*(x+.03*t),axis,corridor)
         from core.atx_cyclic_side import confirmed_run
+        self.assertGreater(len(run["c_options"]),1)
+        key=run["c_options"][1][0]
+        alternative=confirmed_run(report,guide,poses,None,choice=key)
+        self.assertEqual(alternative["c_choice"],key)
+        self.assertNotEqual(alternative["covered_pose_ids"],run["covered_pose_ids"])
+        self.assertIsNone(confirmed_run(report,guide,poses,None,choice=(-1,1,2)))
         from ATX_Pose_Feasibility import _side_detail_ids
         anchor=run["poses"][0]["pose_id"]-1
         ids=np.delete(np.arange(len(poses)),anchor)
@@ -218,6 +224,20 @@ class StandardPatternTests(unittest.TestCase):
         self.assertEqual([s["nozzle_mm"][0,0] for _,s in ordered],[150.,120.,40.,20.])
         self.assertEqual([s["nozzle_mm"][0,0] for _,s in original],[150.,20.,120.,40.])
         self.assertEqual({id(s) for _,s in ordered},{id(s) for _,s in original})
+
+    def test_spray_clock_preserves_off_edges_and_limits_turn_speed(self):
+        from core.side_conveyor_sync import spray_clock
+        p=np.array([[0.,0.,0.],[1.,0.,0.],[2.,0.,0.],[2.02,0.,0.],
+                    [2.04,.001,0.],[3.,.1,0.],[4.,.2,0.]])
+        a=np.tile([0.,0.,1.],(len(p),1))
+        on=np.array([False,True,True,True,True,True,False])
+        ds=np.linalg.norm(np.diff(p,axis=0),axis=1)
+        old=np.r_[0.,np.cumsum(ds/250.)]
+        new=spray_clock(old,p,a,on,np.eye(3)[0],
+            dict(conveyor_mm_s=30.,minimum=20.,preferred=250.,maximum=350.))
+        self.assertTrue(np.all(np.diff(new)>=np.diff(old)-1e-12))
+        np.testing.assert_allclose(np.diff(new)[[0,-1]],np.diff(old)[[0,-1]])
+        self.assertLess((ds/np.diff(new))[2],100.)
 
     def test_c_retime_regional_world_velocity_and_no_disconnected_route(self):
         from core.side_conveyor_sync import retime_regional
