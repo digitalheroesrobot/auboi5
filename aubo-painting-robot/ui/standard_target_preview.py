@@ -75,11 +75,15 @@ class StandardTargetPreview(QDialog):
         connected=result.get("side_connected_path")
         if connected is not None:
             if "nozzle_mm" in connected:
-                stats.setText(stats.text()+f"\nSide Surface zigzag: {connected['original_anchor_count']} anchors → "
-                    f"{len(connected['nozzle_mm'])} connected samples · {connected['stroke_count']} stroke groups · "
+                status = ("continuous preview" if connected["sampled_cad_valid"] else "connections require review")
+                if connected["sampled_swept_coverage_percent"]<99.999:status+=" · partial coverage"
+                stats.setText(stats.text()+f"\nARSP ({status}): {connected['region_count']} regions · {connected['original_target_count']} original targets → "
+                    f"{len(connected['control_rows'])} preview keypoints · {connected['stroke_count']} broad strokes · "
                     f"{connected['path_length_mm']:.1f} mm · {connected['estimated_time_s']:.2f}s nominal · "
                     f"World X drift ≤ {connected['max_world_x_drift_mm']:.1f} mm\n"
-                    f"{int((~connected['sample_valid']).sum())} invalid CAD samples · "
+                    f"{int((~connected['sample_valid']).sum())} invalid CAD samples · {len(connected['break_before'])} unresolved connections · "
+                    f"{len(connected['omitted_strokes'])} withheld strokes · "
+                    f"{connected['original_targets_covered']}/{connected['original_target_count']} original targets covered · "
                     f"{connected['sampled_swept_coverage_percent']:.2f}% sampled swept coverage · "
                     + ("nominal stroke spacing within pitch" if connected["nominal_overlap_ok"] else
                        "nominal stroke spacing exceeds pitch"))
@@ -100,9 +104,10 @@ class StandardTargetPreview(QDialog):
         elif not special and aubo:
             note.setText(note.text()+" Close this preview and run Analyse Trajectory X for six-axis AUBO validation.")
         if connected is not None:
-            note.setText("Side Surface: original targets are retained. Cyan = sampled CAD-valid connection; "
-                         "red = invalid/unverified connection. Green arrows = motion direction. "
-                         "Cyan arrows = nozzle direction. Timing and swept coverage are estimates; "
+            note.setText("Regional Sweep: original surface targets are retained; broad curves replace scattered TCP destinations. "
+                         "Cyan = painting; amber = sampled CAD-clear spray-off motion; red = invalid connection; "
+                         "gaps = no verified transfer. Green arrows = motion direction; cyan arrows = spray direction. "
+                         "Timing and swept coverage are estimates; "
                          "IK, swept-volume safety and joint dynamics are not certified.")
         if result["degenerate_face_count"]:
             note.setText(note.text()+f" {result['degenerate_face_count']} zero-area triangles have no defined spray normal.")
@@ -130,9 +135,19 @@ class StandardTargetPreview(QDialog):
         self.nozzle=preview_world_points(result["nozzle_mm"],product)
         self.impact=preview_world_points(result["surface_mm"],product)
         self.target_valid=np.asarray(result.get("target_valid",np.ones(n,bool)),bool)
+        self.original_arrow_mask=np.ones(n,bool)
+        display_tcp=self.nozzle
+        if connected and "nozzle_mm" in connected:
+            self.original_arrow_mask[connected["source_indices"]]=False
+            display_tcp=np.vstack((self.nozzle[self.original_arrow_mask],
+                preview_world_points(connected["nozzle_mm"][connected["control_rows"]],product)))
         self.actors={
-            "tcp":self.plot.add_points(self.nozzle,color="#ffda64",point_size=5,render_points_as_spheres=True,render=False) if n else None,
+            "tcp":self.plot.add_points(display_tcp,color="#ffda64",point_size=5,render_points_as_spheres=True,render=False) if len(display_tcp) else None,
             "targets":self.plot.add_points(self.impact[self.target_valid],color="#32dce2",point_size=4,render_points_as_spheres=True,render=False) if self.target_valid.any() else None}
+        self.actors["uncovered"]=None
+        if connected and "unresolved_source_indices" in connected and len(connected["unresolved_source_indices"]):
+            self.actors["uncovered"]=self.plot.add_points(self.impact[connected["unresolved_source_indices"]],
+                color="#ff766e",point_size=7,render_points_as_spheres=True,render=False)
         self.circle_actors=[]
         for route in result.get("circle_paths",[]):
             xyz=preview_world_points(route["nozzle_mm"],product)
@@ -173,8 +188,11 @@ class StandardTargetPreview(QDialog):
         if connected and "nozzle_mm" in connected:
             xyz=preview_world_points(connected["nozzle_mm"],product)
             valid=np.asarray(connected["segment_valid"],bool)
-            for mask,color in ((valid,"#24d5ee"),(~valid,"#ff766e")):
+            spray=np.asarray(connected["spray_on"],bool)
+            painting=spray[1:]&spray[:-1]
+            for mask,color in ((valid&painting,"#24d5ee"),(valid&~painting,"#ffb85c"),(~valid,"#ff766e")):
                 edges=np.flatnonzero(mask)
+                edges=edges[~np.isin(edges+1,connected["break_before"])]
                 if len(edges):
                     lines=np.column_stack((np.full(len(edges),2),edges,edges+1)).ravel()
                     self.circle_actors.append(self.plot.add_mesh(pv.PolyData(xyz,lines=lines),
@@ -195,10 +213,9 @@ class StandardTargetPreview(QDialog):
         self.arrow_length=min(30.,max(10.,.45*float(result["standoff_mm"])))
         self.connected_rays=None
         if connected and "nozzle_mm" in connected:
-            # Show intermediate nozzle orientation, not only the unchanged
-            # original anchors. Keep display density independent of path density.
-            rows=np.flatnonzero(connected["sample_valid"])
-            rows=rows[~np.isin(rows,connected["anchor_rows"])]
+            # Show actual sweep orientations, not obsolete nominal TCP arrows.
+            # Keep display density independent of validation resolution.
+            rows=np.flatnonzero(connected["sample_valid"]&connected["spray_on"])
             rows=rows[::max(1,int(np.ceil(len(rows)/80)))]
             self.connected_rays=(preview_world_points(connected["nozzle_mm"][rows],product),
                 connected["direction"][rows]@np.asarray(product)[:3,:3].T)
@@ -211,7 +228,7 @@ class StandardTargetPreview(QDialog):
         self.witnesses.setEnabled(bool(len(self.witness_points)))
         self.witnesses.toggled.connect(self._witnesses)
         self.tcp.toggled.connect(lambda checked:self._visible("tcp",checked))
-        self.targets.toggled.connect(lambda checked:self._visible("targets",checked))
+        self.targets.toggled.connect(lambda checked:(self._visible("targets",checked),self._visible("uncovered",checked)))
         self.rays.toggled.connect(self._rays)
         self._rays(self.rays.isChecked())
         _apply_camera(self.plot,camera)
@@ -241,7 +258,7 @@ class StandardTargetPreview(QDialog):
             arrow=pv.Arrow(tip_length=.30,tip_radius=.105,shaft_radius=.026,
                            tip_resolution=12,shaft_resolution=8,scale=1.)
             for active,color in ((True,"#42e8fa"),(False,"#ffb85c")):
-                mask=self.spray_on==active
+                mask=(self.spray_on==active)&self.original_arrow_mask
                 if not mask.any():continue
                 cloud=pv.PolyData(self.nozzle[mask])
                 cloud["direction"]=self.nozzle_directions[mask]
