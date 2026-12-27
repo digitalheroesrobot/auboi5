@@ -24,14 +24,18 @@ def guide_from_preview(result, vertices, faces, labels, side_ids, view, cfg, pro
         aim = Rotation.from_quat(quat).as_matrix()[:, :, 2]
         return dict(base, nozzle_mm=xyz, direction=aim, quat_xyzw=quat,
                     impact_mm=result["surface_mm"][idx], impact_faces=result["face_ids"][idx],
-                    spray_on=np.zeros(len(idx), bool), control_indices=np.arange(len(idx)),
+                    spray_on=np.ones(len(idx), bool), control_indices=np.arange(len(idx)),
                     conveyor_clock_s=np.zeros(len(idx)), cad_knot_valid=np.zeros(len(idx), bool),
                     cad_segment_valid=np.zeros(max(0,len(idx)-1),bool),
                     phases=["unavailable"]*len(idx), conveyor_status=pattern["message"])
     xyz = pattern["pass_product_local_mm"]
     aim = pattern["pass_direction"]
     times = pattern["pass_clock_s"]
-    active = pattern["pass_spray_on"]
+    # ATX stage 1 treats every cyclic waypoint as an active pose. The source
+    # spray phases remain available in pattern diagnostics, but do not filter
+    # or reorder the waypoint sequence sent to the independent ATX scan.
+    pattern_active = np.asarray(pattern["pass_spray_on"], bool)
+    active = np.ones(len(xyz), dtype=bool)
     valid = pattern["pass_mechanical_valid"]
     cycles = pattern["pass_cycle_index"]
     axis = np.asarray(cfg["axis"],float)
@@ -39,23 +43,18 @@ def guide_from_preview(result, vertices, faces, labels, side_ids, view, cfg, pro
     z = z-axis*(z@axis)
     z /= np.linalg.norm(z)
     quat = periodic_quaternions(aim,z)
-    # Preserve the full time grid for visualization; only independently
-    # scan spatial/angular controls and all spray/cycle/validity boundaries.
-    distance = np.r_[0.,np.cumsum(np.linalg.norm(np.diff(xyz,axis=0),axis=1))]
-    turn = np.r_[0.,np.cumsum(np.arccos(np.clip(np.sum(aim[:-1]*aim[1:],axis=1),-1,1)))]
-    boundaries = np.flatnonzero((active[1:]!=active[:-1]) |
-                                (valid[1:]!=valid[:-1]) | (cycles[1:]!=cycles[:-1]))
-    idx = np.unique(np.r_[0,len(xyz)-1,boundaries,boundaries+1,
-        np.searchsorted(distance,np.arange(0,distance[-1],max(float(spacing),1.))),
-        np.searchsorted(turn,np.arange(0,turn[-1],np.deg2rad(5.)))]).astype(int)
-    # Only real, selected CAD impacts are recorded as face ownership.
-    # Off-spray controls are legitimate motion poses with no invented hit.
+    # Stage 1 sends every generated cyclic waypoint to ATX in its original
+    # order. Do not thin, resample, or sort this sequence.
+    idx = np.arange(len(xyz), dtype=int)
+    # Only original spray-active samples are required to carry a verified
+    # selected-face impact. Other cyclic samples are still passed to ATX as
+    # poses, with no fabricated CAD face ownership; ATX treats all as active.
     impact = xyz.copy()
     hit_faces = np.full(len(xyz),-1,int)
     surface = VTKSurface(vertices,faces,profile,1.,solid_gun=True)
     labels = np.asarray(labels)
     visible_faces = set(np.asarray(result["coverage_face_ids"])[pattern["coverage_witness_indices"]])
-    for i in idx[active[idx]]:
+    for i in idx[pattern_active[idx]]:
         stop()
         hit = surface.first_hit(xyz[i],xyz[i]+aim[i]*(float(profile["standoff_mm"])+100.+max(.05,4*surface.tol)))
         if hit is None or int(hit[1]) not in visible_faces or labels[int(hit[1])] not in patches:
