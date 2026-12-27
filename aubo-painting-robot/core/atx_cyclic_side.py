@@ -149,7 +149,7 @@ def select(catalogue,guide,poses,window):
     return dict(group=guide["group_id"],reason=reason,preview_route=route)
 
 
-def confirmed_run(catalogue,guide,poses,window):
+def confirmed_run(catalogue,guide,poses,window,*,choice=None):
     """One partial spray-only draft from a single sampled passage, never a cycle."""
     if (guide["pattern"].get("mode")!="conveyor_sync" or not guide.get("continuous")
             or catalogue.get("status")!="ATX_POSE_FEASIBILITY_ONLY"
@@ -181,7 +181,7 @@ def confirmed_run(catalogue,guide,poses,window):
     grid=catalogue["world_x_m"]
     lo,hi=window if window is not None else (0,len(grid)-1)
     by_index={k:j for j,k in enumerate(ids)}
-    best=None
+    spans=[]
     for s in catalogue["stations"]:
         k=s["index"]
         if not lo<=k<=hi or (window is not None and k!=lo) or len(s["solutions"])<4:continue
@@ -203,10 +203,22 @@ def confirmed_run(catalogue,guide,poses,window):
             a=max(a,b-2047)
             while a<b and np.ptp(x[a:b+1])>cfg["corridor_mm"]:a+=1
             if b-a<3:continue
-            rank=(distance[b]-distance[a],b-a,-k)
-            if best is None or rank>best[0]:best=(rank,k,int(a),int(b))
-    if best is None:return None
-    _,k,a,b=best
+            # Store maximal spans only. Keep different locations selectable
+            # without materializing another copy of the CAD for each span.
+            if spans and spans[-1][:2]==(k,a):spans.pop()
+            spans.append((int(k),int(a),int(b)))
+    if not spans:return None
+    spans.sort(key=lambda item:distance[item[2]]-distance[item[1]],reverse=True)
+    # Prefer distinct source rows before overlapping alternatives.
+    options=[]
+    used=np.zeros(n,bool)
+    for k,a,b in spans:
+        if used[a:b+1].all():continue
+        if used[a:b+1].sum()>.5*(b-a+1):continue
+        used[a:b+1]=True
+        options.append((k,a,b))
+    if choice is not None and choice not in options:return None
+    k,a,b=options[0] if choice is None else choice
     part=slice(a,b+1)
     clock=t[part]-t[a]
     start=float(grid[k]+offset[a])
@@ -224,7 +236,11 @@ def confirmed_run(catalogue,guide,poses,window):
              conveyor_status=f"C PARTIAL · {len(selected)}/{n} consecutive spray-on controls at passage X={grid[k]:.6f} m. "
                               "Remaining controls excluded. AT2/3/4 validation required; coating coverage not certified.")
     patches=guide["surface_ids"]
+    menu=[(key,f"C · rows {i+1}–{j+1} · {distance[j]-distance[i]:.1f} mm · "
+               f"{t[j]-t[i]:.3f} s · X {grid[h]+offset[i]:.5f}–{grid[h]+offset[j]:.5f} m")
+          for key in options for h,i,j in [key]]
     return dict(group=gid,start_x_m=start,end_x_m=end,passage_index=k,c_partial=True,
+                c_options=menu,c_choice=(k,a,b),
                 explicit_window=window is not None,total=n,poses=selected,source_poses=selected,
                 remaining_controls=[p for p in source if p["pose_id"] not in kept],
                 covered_pose_ids=sorted(kept),uncovered_pose_ids=[p["pose_id"] for p in source if p["pose_id"] not in kept],
