@@ -92,7 +92,7 @@ def standardize(result, regional, vertices, faces, labels, side_ids, view, confi
         from core.side_conveyor_sync import generate
         from core.side_regional_sweep import connect
         def regional_factory():
-            return connect(result,v,f,labels,side_ids,view,config,surface,profile,spacing,event,progress)
+            return connect(result,v,f,labels,side_ids,view,config,surface,profile,spacing,event,progress,conveyor_order=True)
         return generate(result,regional,v,f,p,fi,weights,mask,axis,z,outward,camera,
                         surface,profile,config,center,step,cancel,progress,regional_factory=regional_factory)
     # A fixed plane outboard of the entire CAD is conservative. Inaccessible

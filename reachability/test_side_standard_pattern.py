@@ -75,6 +75,17 @@ class StandardPatternTests(unittest.TestCase):
         self.assertLessEqual(np.max(np.abs(np.diff(z)/np.diff(t))),350.)
         self.assertIsNone(sweep_clock(-60.,60.,0.,100.,30.,1.,25.,2.5,350.))
 
+    def test_c_interleaves_regions_in_conveyor_order(self):
+        from core.side_regional_sweep import conveyor_stroke_order
+        def stroke(x):
+            return dict(nozzle_mm=np.array([[x,0.,0.],[x,0.,100.]]))
+        original=[(1,stroke(150.)),(1,stroke(20.)),(2,stroke(120.)),(2,stroke(40.))]
+        ordered=conveyor_stroke_order(original,np.array([1.,0.,0.]))
+        self.assertEqual([r for r,_ in ordered],[1,2,2,1])
+        self.assertEqual([s["nozzle_mm"][0,0] for _,s in ordered],[150.,120.,40.,20.])
+        self.assertEqual([s["nozzle_mm"][0,0] for _,s in original],[150.,20.,120.,40.])
+        self.assertEqual({id(s) for _,s in ordered},{id(s) for _,s in original})
+
     def test_c_retime_regional_world_velocity_and_no_disconnected_route(self):
         from core.side_conveyor_sync import retime_regional
         axis=np.array([1.,0.,0.])

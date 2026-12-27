@@ -308,7 +308,16 @@ def _frames(aim):
     return Rotation.from_matrix(frames).as_quat()
 
 
-def _assemble(strokes,first_up,d,pitch,step,surface,camera,allowed,normals,cancel,strict=False):
+def conveyor_stroke_order(strokes,axis):
+    """Interleave regions by descending product-local conveyor coordinate."""
+    def key(item):
+        rid,stroke=item
+        x=np.asarray(stroke["nozzle_mm"])@axis
+        return (-float(np.median(x)), -float(np.max(x)), rid)
+    return sorted(strokes,key=key)
+
+
+def _assemble(strokes,first_up,d,pitch,step,surface,camera,allowed,normals,cancel,strict=False,*,conveyor_order=False):
     rows=defaultdict(list);breaks=[];stroke_starts=[];controls=[];previous=None;n=0;transfers=0;omitted=[]
     def add(s,active,kind,region_id):
         nonlocal n
@@ -325,7 +334,7 @@ def _assemble(strokes,first_up,d,pitch,step,surface,camera,allowed,normals,cance
         cancel()
         if strict and not stroke["sample_valid"].all():
             omitted.append(i);continue
-        if previous is not None and rid!=previous_region:
+        if previous is not None and (conveyor_order or rid!=previous_region):
             # Keep the alternating pattern inside every region, but choose
             # the neighboring region's entry endpoint to avoid a needless
             # full-height diagonal transfer.
@@ -431,7 +440,7 @@ def _coverage(route,p,fi,weights,normals,surface,profile,cancel,*,tree=None):
     return covered,100.*float(weights[covered].sum())/max(float(weights.sum()),1e-12)
 
 
-def connect(result,vertices,faces,labels,side_ids,view,config,surface,profile,spacing,event,progress=lambda _:None):
+def connect(result,vertices,faces,labels,side_ids,view,config,surface,profile,spacing,event,progress=lambda _:None,*,conveyor_order=False):
     from core.standard_waypoints import progress_event
     def cancel():
         if event.is_set():raise RuntimeError("Regional side sweep cancelled.")
@@ -457,6 +466,7 @@ def connect(result,vertices,faces,labels,side_ids,view,config,surface,profile,sp
     progress_event(progress,"geometry",f"ARSP: {len(reg)} visible CAD regions; {len(source)} original target points retained as evidence.")
     tol=max(float(np.linalg.norm(np.ptp(v,axis=0)))*1e-9,1e-7)
     best=None
+    order_bests={}
     # Small local regions may already receive paint from an adjacent broad
     # stroke. Defer their own strokes until a swept-footprint test shows that
     # they really need one. Keep their full witness area in the denominator.
@@ -482,33 +492,43 @@ def connect(result,vertices,faces,labels,side_ids,view,config,surface,profile,sp
                 if len(strokes)>MAX_STROKES:raise ValueError("Regional sweep stroke budget exceeded.")
             if not strokes:continue
             progress_event(progress,"geometry",f"ARSP: {len(strokes)} broad sweeps prepared at {factor:.0%} nominal pitch; testing rounded transitions.")
-            for first in (True,False):
-                full=_assemble(strokes,first,d,pitch,step,surface,camera,allowed,normals,cancel)
-                routes=[full]
-                if full is not None and not full["sampled_cad_valid"]:
-                    # A clean continuous partial proposal is preferable to
-                    # an artificial connector across unsafe gaps. Also retain
-                    # the full candidate for diagnosis if no safe route exists.
-                    routes.append(_assemble(strokes,first,d,pitch,step,surface,camera,allowed,normals,cancel,strict=True))
-                for route in routes:
-                    if route is None:continue
-                    _timing(route,axis,config,pitch)
-                    covered,coverage=_coverage(route,p,fi,w,normals,surface,profile,cancel)
-                    fractions=np.array([
-                        100.*float(w[r["witness_indices"]][covered[r["witness_indices"]]].sum())/
-                        max(float(w[r["witness_indices"]].sum()),1e-12) for r in reg])
-                    missing=[rid for rid in range(len(reg)) if fractions[rid]<99.999]
-                    route.update(sampled_swept_coverage_percent=coverage,coverage_witness_passed=covered,
-                        unresolved_region_ids=np.asarray(missing,int),region_count=len(reg),
-                        local_transverse_regions=local_count,region_coverage_percent=fractions,
-                        regions_covered_without_strokes=sum(fractions[rid]>=99.999 for rid in unresolved))
-                    # Continuity is a hard preference, never traded for a few
-                    # extra points. All coverage remains reported, including
-                    # withheld stroke targets and unresolved regions.
-                    rank=(bool(route["sampled_cad_valid"]),round(coverage,5),
-                          -len(route["break_before"]),-float(np.mean(~route["sample_valid"])),
-                          -route["max_world_x_drift_mm"],-route["path_length_mm"])
-                    if best is None or rank>best[0]:best=(rank,route)
+            orders=[(False,strokes)]
+            if conveyor_order:
+                ordered=conveyor_stroke_order(strokes,axis)
+                # Don't repeat identical orderings.
+                if any(a[1] is not b[1] for a,b in zip(strokes,ordered)):
+                    orders.append((True,ordered))
+            for global_order,ordered in orders:
+                for first in (True,False):
+                    full=_assemble(ordered,first,d,pitch,step,surface,camera,allowed,normals,cancel,conveyor_order=global_order)
+                    routes=[full]
+                    if full is not None and not full["sampled_cad_valid"]:
+                        # A clean continuous partial proposal is preferable to
+                        # an artificial connector across unsafe gaps. Also retain
+                        # the full candidate for diagnosis if no safe route exists.
+                        routes.append(_assemble(ordered,first,d,pitch,step,surface,camera,allowed,normals,cancel,strict=True,conveyor_order=global_order))
+                    for route in routes:
+                        if route is None:continue
+                        _timing(route,axis,config,pitch)
+                        covered,coverage=_coverage(route,p,fi,w,normals,surface,profile,cancel)
+                        fractions=np.array([
+                            100.*float(w[r["witness_indices"]][covered[r["witness_indices"]]].sum())/
+                            max(float(w[r["witness_indices"]].sum()),1e-12) for r in reg])
+                        missing=[rid for rid in range(len(reg)) if fractions[rid]<99.999]
+                        route.update(sampled_swept_coverage_percent=coverage,coverage_witness_passed=covered,
+                            unresolved_region_ids=np.asarray(missing,int),region_count=len(reg),
+                            local_transverse_regions=local_count,region_coverage_percent=fractions,
+                            regions_covered_without_strokes=sum(fractions[rid]>=99.999 for rid in unresolved))
+                        # Continuity is a hard preference, never traded for a few
+                        # extra points. All coverage remains reported, including
+                        # withheld stroke targets and unresolved regions.
+                        rank=(bool(route["sampled_cad_valid"]),round(coverage,5),
+                              -len(route["break_before"]),-float(np.mean(~route["sample_valid"])),
+                              -route["max_world_x_drift_mm"],-route["path_length_mm"])
+                        route["conveyor_stroke_order"]="global-x" if global_order else "region"
+                        if best is None or rank>best[0]:best=(rank,route)
+                        previous=order_bests.get(global_order)
+                        if previous is None or rank>previous[0]:order_bests[global_order]=(rank,route)
             if best is not None and best[0][0] and best[0][1]>=99.999:break
         except ValueError as exc:
             if "budget exceeded" not in str(exc):raise
@@ -516,6 +536,11 @@ def connect(result,vertices,faces,labels,side_ids,view,config,surface,profile,sp
             break
     if best is None:return failure("No vertical CAD sweep could be generated; original targets retained.")
     route=best[1]
+    if conveyor_order:
+        # Return only a bounded set of independent, CAD-checked alternatives.
+        # C rechecks their actual moving speed, spray gates and coverage.
+        route["conveyor_alternatives"]=[item[1] for item in order_bests.values()
+            if item[1] is not route and item[1]["sampled_cad_valid"]]
     # Every original generated point comes from the frozen witness set.
     # Report point coverage as well as area coverage; retain unresolved IDs.
     original=np.asarray(result["surface_mm"])[source]
