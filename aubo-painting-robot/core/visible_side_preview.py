@@ -1,6 +1,7 @@
-"""Preview-only single-curve side painting geometry.
+"""Preview-only full-side serpentine trajectory generation.
 
-This module is intentionally isolated from the ATX production generator.
+Uses real CAD section tracks and the same checked surface-turn logic as the
+ATX reference path. This module never changes the production/ATX generator.
 Coordinates are product-local millimetres.
 """
 import math
@@ -10,18 +11,10 @@ import numpy as np
 def generate_reciprocating_preview(vertices, faces, labels, allowed, selected,
                                    groups, profile, spacing, view_config,
                                    surface, event):
-    from core.visible_side import visible_components, _sections, _sample, _runs, _guide
-
-    def section_runs(triangles, face_ids, axis, level, tolerance,
-                     camera_view, face_normals, sample_step, cancel):
-        """Intersect the real mesh section, sample its chains, then visibility-filter."""
-        chains = _sections(triangles, face_ids, axis, level, tolerance, cancel)
-        result = []
-        for chain in chains:
-            cancel()
-            sampled = _sample(chain, sample_step)
-            result.extend(_runs(sampled, camera_view, face_normals, cancel))
-        return result
+    from core.visible_side import visible_components
+    from core.visible_side_conveyor import _reference_tracks, _connect_tracks
+    from core.fast_paint_coverage import cone_hit_indices
+    from scipy.spatial import cKDTree
 
     def cancel():
         if event.is_set():
@@ -31,81 +24,110 @@ def generate_reciprocating_preview(vertices, faces, labels, allowed, selected,
         vertices, faces, labels, allowed, selected, groups, profile,
         spacing, view_config, surface, event)
     tri = np.asarray(vertices, float)[np.asarray(faces, int)]
+    labels = np.asarray(labels, int)
     cross = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
     lengths = np.linalg.norm(cross, axis=1)
     normals = cross / np.maximum(lengths[:, None], 1e-20)
     d = float(profile["standoff_mm"])
-    pitch = (2*d*math.tan(math.radians(float(profile["spray_cone_angle_deg"])/2))
-             *(1-float(profile["overlap_percent"])/100))
+    cone = math.tan(math.radians(float(profile["spray_cone_angle_deg"]) / 2))
+    footprint = 2 * d * cone
+    pitch = footprint * (1 - float(profile["overlap_percent"]) / 100)
     step = min(float(spacing), 2.5)
-    tol = max(np.linalg.norm(np.ptp(tri.reshape(-1, 3), axis=0))*1e-9, 1e-7)
+    tol = max(np.linalg.norm(np.ptp(tri.reshape(-1, 3), axis=0)) * 1e-9, 1e-7)
     routes = []
 
     for scope in scopes:
         cancel()
         ids = np.asarray(scope["visible_face_ids"], int)
-        witness = np.asarray(scope["_visible_witnesses"][0], float)
-        lateral = witness @ view.horizontal
-        lo, hi = float(lateral.min()), float(lateral.max())
-        if hi - lo <= tol:
-            raise ValueError(f"Side Surface {scope['surface_ids']}: visible lateral extent is too small.")
+        selected_ids = set(scope["surface_ids"])
+        tracks = _reference_tracks(scope, tri, view, normals, pitch, step, tol, cancel)
+        tracks.sort(key=lambda run: float(np.mean([p @ view.horizontal for p, _ in run])))
 
-        # A single arbitrary boundary slice is fragile on curved/concave CAD.
-        # Test a deterministic set of real mesh sections and retain the longest
-        # section that passes the complete nozzle and interpolated-clearance checks.
-        candidate_levels = np.linspace(lo + 0.02*(hi-lo), hi - 0.02*(hi-lo), 41)
-        valid = []
+        # Try both lateral traversal directions and both initial vertical
+        # directions. Every inter-pass transfer must lie on visible CAD.
+        candidates = []
         failures = []
-        for level in candidate_levels:
-            cancel()
-            runs = section_runs(tri, ids, view.horizontal, float(level), tol,
-                                view, normals, step, cancel)
-            runs.sort(
-                key=lambda r: np.ptp(np.asarray([p for p, _ in r]) @ view.vertical),
-                reverse=True)
-            for nodes in runs[:4]:
-                z = np.asarray([p for p, _ in nodes]) @ view.vertical
-                span = float(np.ptp(z))
-                if len(nodes) < 2 or span <= tol:
-                    continue
-                if z[0] > z[-1]:
-                    nodes = nodes[::-1]
-                phases = ["stroke_1"] * len(nodes)
-                route, reason = _guide(
-                    nodes, phases, tri, np.asarray(labels), normals,
-                    set(scope["surface_ids"]), view, surface, profile, step, cancel)
-                if route is not None:
-                    valid.append((span, float(level), route))
-                    break
-                failures.append(reason)
-        if not valid:
-            reason = failures[0] if failures else "no non-degenerate visible CAD section"
-            raise ValueError(
-                f"Side Surface {scope['surface_ids']}: no continuous section passed "
-                f"nozzle/standoff/visibility validation after {len(candidate_levels)} "
-                f"candidate planes ({reason}).")
-        valid.sort(key=lambda item: item[0], reverse=True)
-        _, level, route = valid[0]
+        for ordered in (tracks, tracks[::-1]):
+            for first_up in (True, False):
+                cancel()
+                oriented = [
+                    run if (i % 2 == 0) == first_up else run[::-1]
+                    for i, run in enumerate(ordered)
+                ]
+                route, reason = _connect_tracks(
+                    oriented, tri, ids, labels, normals, selected_ids,
+                    view, surface, profile, step, tol, cancel)
+                if route is not None and route.get("continuous"):
+                    length = float(np.linalg.norm(
+                        np.diff(route["nozzle_mm"], axis=0), axis=1).sum())
+                    candidates.append((length, route, oriented))
+                elif reason:
+                    failures.append(reason)
 
-        # The downstroke is the exact reverse of the validated upstroke.
-        # Preserve one geometric curve as the canonical path and expose the
-        # reciprocal sequence separately for preview rendering.
-        for key in ("nozzle_mm", "direction", "quat_xyzw", "spray_on",
-                    "impact_mm", "impact_faces"):
-            base = np.asarray(route[key])
-            route[key + "_reciprocating"] = np.concatenate((base, base[-2::-1]), axis=0)
+        if not candidates:
+            reason = failures[0] if failures else "no connected visible CAD serpentine path"
+            raise ValueError(
+                f"Side Surface {scope['surface_ids']}: cannot connect all "
+                f"vertical CAD passes with validated surface turns ({reason}).")
+
+        # Coverage is measured against the frozen camera-visible CAD witnesses.
+        # Do not report full coverage if any sampled target remains uncovered.
+        pts, fids, weights = scope["_visible_witnesses"]
+        tree = cKDTree(pts)
+        axial = d * math.sqrt(1 + cone * cone) * 1.15
+        best = None
+        for _, route, oriented in sorted(candidates, key=lambda item: item[0]):
+            cancel()
+            covered = np.zeros(len(pts), dtype=bool)
+            for nozzle, aim, active in zip(
+                    route["nozzle_mm"], route["direction"], route["spray_on"]):
+                if not active:
+                    continue
+                hit = cone_hit_indices(
+                    nozzle, aim, pts, fids, normals, tree, covered,
+                    cone, axial, axial * math.sqrt(1 + cone * cone),
+                    surface, cancel)
+                covered[hit] = True
+                if covered.all():
+                    break
+            coverage = 100.0 * float(weights[covered].sum()) / max(
+                float(weights.sum()), 1e-12)
+            if best is None or coverage > best[0]:
+                best = (coverage, route, oriented, covered)
+            if covered.all():
+                break
+
+        coverage, route, oriented, covered = best
+        if not covered.all():
+            missing = int((~covered).sum())
+            raise ValueError(
+                f"Side Surface {scope['surface_ids']}: connected up/down path "
+                f"covers {coverage:.2f}% of camera-visible CAD samples; "
+                f"{missing} samples remain uncovered. No full-coverage preview accepted.")
+
+        phases = list(route["phases"])
+        stroke_count = len({p for p in phases if p.startswith("stroke_")})
+        lateral_values = np.asarray([
+            p @ view.horizontal for run in oriented for p, _ in run
+        ])
         route.update(
             preview_only=True,
             executable=False,
             reciprocating=True,
-            lateral_fixed=True,
+            serpentine=True,
+            lateral_fixed=False,
             lateral_axis=view.horizontal.tolist(),
-            lateral_coordinate_mm=level,
+            lateral_extent_mm=[float(lateral_values.min()), float(lateral_values.max())],
             curve_plane_axes={"depth": view.depth.tolist(),
                               "vertical": view.vertical.tolist()},
-            canonical_curve_count=len(route["nozzle_mm"]),
-            reciprocal_waypoint_count=2*len(route["nozzle_mm"])-1,
-            side_generator="STANDARD_PREVIEW_SINGLE_CURVE",
-            generation_warning="Preview-only trajectory; robot execution and ATX are unchanged.")
+            vertical_strokes=stroke_count,
+            visible_face_ids=ids,
+            camera_scope=True,
+            sampled_coverage_percent=coverage,
+            all_samples_covered=True,
+            side_generator="STANDARD_PREVIEW_CAD_SERPENTINE",
+            generation_warning=(
+                "Preview-only CAD-validated serpentine path; ATX and robot execution are unchanged."),
+        )
         routes.append(route)
     return routes, visible
