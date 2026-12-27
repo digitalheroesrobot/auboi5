@@ -46,33 +46,46 @@ def generate_reciprocating_preview(vertices, faces, labels, allowed, selected,
         ids = np.asarray(scope["visible_face_ids"], int)
         witness = np.asarray(scope["_visible_witnesses"][0], float)
         lateral = witness @ view.horizontal
-        # Fix one lateral coordinate at the near edge of the selected visible
-        # side. The section plane then spans only depth and height.
-        lo = float(lateral.min())
-        level = lo + min(max(step, pitch*0.05), max(0., float(lateral.max()-lo))*0.05)
-        runs = section_runs(tri, ids, view.horizontal, level, tol,
-                             view, normals, step, cancel)
-        if not runs:
-            # Retry the exact boundary section; never fabricate a bridge.
-            runs = section_runs(tri, ids, view.horizontal, lo, tol,
-                                 view, normals, step, cancel)
-        if not runs:
-            raise ValueError(f"Side Surface {scope['surface_ids']}: no continuous CAD section at the fixed lateral coordinate.")
-        # Select the real continuous section with the greatest vertical extent.
-        runs.sort(key=lambda r: np.ptp(np.asarray([p for p, _ in r]) @ view.vertical),
-                  reverse=True)
-        nodes = runs[0]
-        z = np.asarray([p for p, _ in nodes]) @ view.vertical
-        if len(nodes) < 2 or np.ptp(z) <= tol:
-            raise ValueError(f"Side Surface {scope['surface_ids']}: selected CAD section has insufficient height.")
-        if z[0] > z[-1]:
-            nodes = nodes[::-1]
-        phases = ["stroke_1"] * len(nodes)
-        route, reason = _guide(nodes, phases, tri, np.asarray(labels), normals,
-                               set(scope["surface_ids"]), view, surface,
-                               profile, step, cancel)
-        if route is None:
-            raise ValueError(f"Side Surface {scope['surface_ids']}: single curve failed nozzle/standoff/visibility validation ({reason}).")
+        lo, hi = float(lateral.min()), float(lateral.max())
+        if hi - lo <= tol:
+            raise ValueError(f"Side Surface {scope['surface_ids']}: visible lateral extent is too small.")
+
+        # A single arbitrary boundary slice is fragile on curved/concave CAD.
+        # Test a deterministic set of real mesh sections and retain the longest
+        # section that passes the complete nozzle and interpolated-clearance checks.
+        candidate_levels = np.linspace(lo + 0.02*(hi-lo), hi - 0.02*(hi-lo), 41)
+        valid = []
+        failures = []
+        for level in candidate_levels:
+            cancel()
+            runs = section_runs(tri, ids, view.horizontal, float(level), tol,
+                                view, normals, step, cancel)
+            runs.sort(
+                key=lambda r: np.ptp(np.asarray([p for p, _ in r]) @ view.vertical),
+                reverse=True)
+            for nodes in runs[:4]:
+                z = np.asarray([p for p, _ in nodes]) @ view.vertical
+                span = float(np.ptp(z))
+                if len(nodes) < 2 or span <= tol:
+                    continue
+                if z[0] > z[-1]:
+                    nodes = nodes[::-1]
+                phases = ["stroke_1"] * len(nodes)
+                route, reason = _guide(
+                    nodes, phases, tri, np.asarray(labels), normals,
+                    set(scope["surface_ids"]), view, surface, profile, step, cancel)
+                if route is not None:
+                    valid.append((span, float(level), route))
+                    break
+                failures.append(reason)
+        if not valid:
+            reason = failures[0] if failures else "no non-degenerate visible CAD section"
+            raise ValueError(
+                f"Side Surface {scope['surface_ids']}: no continuous section passed "
+                f"nozzle/standoff/visibility validation after {len(candidate_levels)} "
+                f"candidate planes ({reason}).")
+        valid.sort(key=lambda item: item[0], reverse=True)
+        _, level, route = valid[0]
 
         # The downstroke is the exact reverse of the validated upstroke.
         # Preserve one geometric curve as the canonical path and expose the
