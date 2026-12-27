@@ -75,7 +75,7 @@ class StandardTargetPreview(QDialog):
         stats.setWordWrap(True);layout.addWidget(stats)
         note=QLabel("Every selected surface coverage witness is retained. "
                     "Circular surfaces use ATX-style guides and sparse controls; their coverage is the swept spray footprint along the guide. "
-                    "Uncovered regions use individual footprint controls. No IK, wall, collision or occlusion checks have occurred; this is not an executable route.")
+                    "Uncovered regions use individual footprint controls. Sprayer-body clearance and first-hit spray-ray visibility are checked for generated controls; IK and robot-arm feasibility are not checked. This is not an executable route.")
         aubo=bool(getattr(parent,"aubo_simulation",False))
         if special:
             note.setText("Special guides use sampled full-gun CAD collision checks, including non-painting hole motions. "
