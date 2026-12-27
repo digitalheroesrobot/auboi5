@@ -50,8 +50,62 @@ class StandardPatternTests(unittest.TestCase):
         self.assertFalse(report["executable"])
         report.update(poses=poses,_standard_geometry=geometry[0],surface_methods={"1":"visible_side"})
         result=select_sampled_groups(report,availability={guide["group_id"]:{}},selected_windows={})
-        self.assertFalse(result["groups"])
-        failure=result["failed_groups"][0]
+        from core.atx_route_draft import sparse_group_records,finish_sparse_groups
+        from core.atx_catalogue import context_signature
+        from core.trajectory_4 import at4_source_records
+        from AT2_Moving_Side import eligible,source_clock
+        from core.atx_cyclic_side import select
+        run=result["groups"][0]
+        self.assertTrue(run["c_partial"])
+        from core.atx_group_availability import export_windows
+        band=export_windows(report,{},[run["group"]],[run])[run["group"]]
+        self.assertEqual(band[0],run["passage_index"])
+        self.assertTrue(run["uncovered_pose_ids"])
+        self.assertTrue(all(p["spray_on"] for p in run["poses"]))
+        sig=context_signature(v,f,labels,labels>0,PROFILE,5.,45.)
+        records=sparse_group_records(run,1.,np.eye(4),150.,sig)
+        dense=finish_sparse_groups(records,v,f,labels,labels>0,PROFILE,5.,45.,1.,np.eye(4),.03,20.,350.)
+        self.assertEqual(len(dense[0]["_atx_side_unscheduled_anchors"])+len(dense),len(poses))
+        rows=at4_source_records(dense)
+        self.assertTrue(eligible(rows))
+        xyz=np.asarray([r["nozzle_point_product"] for r in rows])/1000.
+        quat=np.asarray([r["quaternion_product_xyzw"] for r in rows])
+        g=run["_special_guide"]
+        clock=source_clock(np.c_[xyz,quat],g["conveyor_clock_s"][-1],g["conveyor_speed_mm_s"]/1000.,rows=rows)
+        np.testing.assert_allclose(clock,g["conveyor_clock_s"])
+        from AT4_Planner import atx_timing,side_corridor,check_side_corridor
+        x=run["start_x_m"]
+        timing=atx_timing(rows,x,dict(conveyor=.03,paint_speed=.35,x_min=0.,x_max=.5))
+        self.assertAlmostEqual(timing["window"],clock[-1])
+        transform=np.eye(4);transform[0,3]=x
+        axis=np.array([1.,0.,0.])
+        corridor=side_corridor(rows,transform,x,axis)
+        for point,t in zip(xyz,clock):
+            check_side_corridor(point+axis*(x+.03*t),axis,corridor)
+        from core.atx_cyclic_side import confirmed_run
+        from ATX_Pose_Feasibility import _side_detail_ids
+        anchor=run["poses"][0]["pose_id"]-1
+        ids=np.delete(np.arange(len(poses)),anchor)
+        detail=_side_detail_ids(ids,poses,[dict(pose_index=anchor)])
+        self.assertEqual(len(set(detail)),128)
+        self.assertNotIn(anchor,detail)
+        self.assertTrue(np.any(np.diff(detail)==1))
+        # Neither a missing middle result nor a mismatched X may be bridged.
+        first=run["poses"][:7]
+        self.assertEqual(len(first),7)
+        subset={p["pose_id"] for p in first}
+        station=next(s for s in report["stations"] if s["index"]==run["passage_index"])
+        good=[s for s in station["solutions"] if poses[s["pose_index"]]["pose_id"] in subset]
+        only=dict(report,stations=[dict(station,solutions=good)])
+        self.assertEqual(len(confirmed_run(only,guide,poses,None)["poses"]),7)
+        bad=[dict(s,actual_world_x_m=99.) if poses[s["pose_index"]]["pose_id"]==first[3]["pose_id"] else s for s in good]
+        self.assertIsNone(confirmed_run(dict(report,stations=[dict(station,solutions=bad)]),guide,poses,None))
+        self.assertIsNone(confirmed_run(dict(report,stations=[dict(station,solutions=bad[:3])]),guide,poses,None))
+        for p,t in zip(run["poses"],clock):
+            old=poses[p["pose_id"]-1]
+            self.assertAlmostEqual(run["start_x_m"]+.03*t,
+                report["world_x_m"][run["passage_index"]]+old["conveyor_offset_m"])
+        failure=select(report,guide,poses,None)
         route=failure["preview_route"]
         self.assertTrue(route["preview_only"])
         self.assertEqual(route["total"],len(poses))
