@@ -320,8 +320,10 @@ def select_sampled_groups(catalogue, *, availability=None, selected_windows=None
         if gid in side_ids:continue
         guide=special_by_group.get(gid,{})
         if guide.get("cyclic_preview"):
-            from core.atx_cyclic_side import select
-            failed.append(select(catalogue,guide,poses,selected_windows.get(gid)))
+            from core.atx_cyclic_side import select,confirmed_run
+            run=confirmed_run(catalogue,guide,poses,selected_windows.get(gid))
+            if run is not None:ready.append(run)
+            else:failed.append(select(catalogue,guide,poses,selected_windows.get(gid)))
             continue
         if guide.get("conveyor_config") is not None:
             from core.visible_side_conveyor import select
@@ -427,6 +429,7 @@ def select_sampled_groups(catalogue, *, availability=None, selected_windows=None
             surface_methods={str(p):guide["kind"] for p in guide["surface_ids"]})
         previews.append(failure["preview_route"])
     for route in [*ready,*previews]:
+        if route.get("c_partial"):continue
         if route["group"] in special_by_group:
             guide=special_by_group[route["group"]]
             route["_special_guide"]=guide
@@ -807,7 +810,10 @@ def finish_sparse_groups(records,vertices,faces,labels,allowed,profile,spacing,t
         gid=route["group"]; chosen=set(route["covered_pose_ids"])
         if route.get("_special_guide") is not None:
             from core.atx_special_guides import materialize
-            out.extend(materialize(route,rows,vertices,faces,labels,allowed,profile,factor,actor,conveyor,minimum,maximum))
+            expanded=materialize(route,rows,vertices,faces,labels,allowed,profile,factor,actor,conveyor,minimum,maximum)
+            if route.get("c_partial"):
+                expanded[0]["_atx_side_unscheduled_anchors"]=route["remaining_controls"]
+            out.extend(expanded)
             continue
         patches={p["surface_id"] for p in route["poses"]}
         # Full groups use the standard CAD generator for contour closure and
