@@ -49,6 +49,14 @@ class StandardPatternTests(unittest.TestCase):
             np.testing.assert_allclose(q["pass_station_mm"]-q["pass_product_local_mm"],
                 q["pass_conveyor_offset_mm"][:,None]*np.asarray(cfg["axis"])[None,:])
             self.assertFalse(np.any(q["pass_spray_on"]&~q["pass_mechanical_valid"]))
+            self.assertTrue(q["all_selected_witnesses_covered"])
+            self.assertTrue(q["sampled_gun_clearance_passed"])
+            self.assertAlmostEqual(q["cycle_equivalents"],q["pass_time_s"]/q["cycle_time_s"])
+            self.assertEqual(q["complete_cycles"]+q["partial_cycles"],q["cycles_intersected"])
+            self.assertEqual(q["spray_active_cycles"],len(np.unique(q["pass_cycle_index"][q["pass_spray_on"]])))
+            np.testing.assert_allclose(q["direction"][0],q["direction"][-1])
+            self.assertAlmostEqual(abs(q["quat_xyzw"][0]@q["quat_xyzw"][-1]),1.)
+            self.assertGreaterEqual(q["spray_distance_range_mm"][0],PROFILE["standoff_mm"]-1e-5)
         self.assertLessEqual(vertical["station_x_span_mm"],cfg["corridor_mm"]+1e-8)
         self.assertAlmostEqual(horizontal["stroke_extent_mm"],np.ptp(original[:,0]))
         np.testing.assert_array_equal(original,r["coverage_surface_mm"])
@@ -63,3 +71,22 @@ class StandardPatternTests(unittest.TestCase):
         out=standardize({}, {}, None,None,None,None,None,None,None,None,None,threading.Event())
         self.assertFalse(out["executable"])
         self.assertEqual(out["status"],"STANDARD_PATTERN_UNAVAILABLE")
+
+    def test_adaptive_fields_preserve_projection_and_periodic_orientation(self):
+        from core.side_adaptive_nozzle import proposals,periodic_quaternions
+        e=np.eye(3);v,f=panel()
+        # Add an outward protrusion confined to the upper region.
+        extra=np.array([[-20.,-40.,80.],[20.,-40.,80.],[20.,-40.,100.],[-20.,-40.,100.]])
+        v=np.vstack((v,extra));f=np.vstack((f,[[4,5,6],[4,6,7]]))
+        xyz,paint,starts,_=cycle(e[2],e[0],-e[1],90.05,0.,100.,[0.,20.],2.)
+        fields=list(proposals(xyz,starts,paint,v,f,e[0],e[2],-e[1],50.,.05,
+                              v,np.tile(-e[1],(len(v),1)),np.ones(len(v))))
+        self.assertGreaterEqual(len(fields),16)
+        self.assertGreater(np.ptp(fields[1][1][:,1]),1.)
+        for _,q,aim in fields:
+            np.testing.assert_allclose(q[:,[0,2]],xyz[:,[0,2]],atol=1e-9)
+            np.testing.assert_allclose(q[0],q[-1])
+            np.testing.assert_allclose(aim[0],aim[-1])
+            np.testing.assert_allclose(np.linalg.norm(aim,axis=1),1.)
+            quat=periodic_quaternions(aim,e[2])
+            self.assertAlmostEqual(abs(quat[0]@quat[-1]),1.)

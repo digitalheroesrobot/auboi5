@@ -92,14 +92,29 @@ class StandardTargetPreview(QDialog):
         pattern=result.get("standard_side_pattern")
         final_pattern=pattern is not None and "nozzle_mm" in pattern
         if final_pattern:
+            display_coverage=pattern["sampled_swept_coverage_percent"]
+            if not pattern["all_selected_witnesses_covered"]:display_coverage=min(99.99,display_coverage)
             stats.setText(stats.text()+f"\nStandard {pattern['mode']} cycle: {pattern['stroke_count']} equal strokes · "
                 f"{pattern['vertical_extent_mm']:.1f} mm target height · {pattern['station_x_span_mm']:.1f} mm station X span · "
                 f"{pattern['cycle_time_s']:.2f}s/repeat · {pattern['painting_speed_mm_s']:.1f} mm/s nozzle · "
                 f"{pattern['conveyor_mm_s']:.1f} mm/s conveyor · {pattern['cycle_travel_mm']:.1f} mm conveyor travel/cycle\n"
-                f"{pattern['sampled_swept_coverage_percent']:.2f}% sampled moving coverage · "
+                f"{display_coverage:.2f}% sampled moving coverage · "
                 f"{pattern['uncovered_witness_count']:,} uncovered witnesses · "
                 f"{pattern['mechanical_invalid_count']} sampled gun-clearance failures · "
                 f"entry phase {pattern['entry_phase_s']:.2f}s (identical phase-locked products only)")
+            coverage_text=("ALL sampled witnesses covered" if pattern["all_selected_witnesses_covered"]
+                           else "PARTIAL — uncovered selected witnesses remain")
+            stats.setText(stats.text()+f"\n{pattern['pass_time_s']:.2f}s checked passage · "
+                f"{pattern['complete_cycles']} complete + {pattern['partial_cycles']} partial repeats "
+                f"({pattern['cycle_equivalents']:.2f} cycle equivalents) · "
+                f"{pattern['spray_active_cycles']} spray-active cycles · {coverage_text}\n"
+                f"Nozzle field: {pattern['selected_pose_field']} · {pattern['pose_candidates_checked']} checked candidates · "
+                f"{pattern['station_depth_range_mm']:.1f} mm in/out movement")
+            distance_range=pattern["spray_distance_range_mm"]
+            if distance_range is not None:
+                stats.setText(stats.text()+f" · centre-ray distance {distance_range[0]:.1f}–{distance_range[1]:.1f} mm")
+            if not pattern["sampled_gun_clearance_passed"]:
+                stats.setText(stats.text()+" · CLEARANCE FAILED — do not execute")
             if pattern["nominal_recurrence_ok"] is False:
                 stats.setText(stats.text()+" · nominal recurrence exceeds configured speed bound")
         elif pattern is not None:
@@ -126,7 +141,7 @@ class StandardTargetPreview(QDialog):
                          "IK, swept-volume safety and joint dynamics are not certified.")
         if final_pattern:
             note.setText("Fixed station pattern: gold = regular proposed strokes; amber = spray-off turns. "
-                         "Green arrows show motion; cyan arrows show nozzle aim. Moving CAD coverage is estimated at the reported entry phase. "
+                         "Green arrows show motion; cyan arrows show nozzle aim. Enable Repeated spray passes and Coverage map to inspect the entire product passage. "
                          "IK, walls, other robots, hooks, continuous collision and dynamics still require validation. Not executable.")
         if result["degenerate_face_count"]:
             note.setText(note.text()+f" {result['degenerate_face_count']} zero-area triangles have no defined spray normal.")
@@ -136,10 +151,11 @@ class StandardTargetPreview(QDialog):
         self.targets=QCheckBox("Surface impact points");self.targets.setChecked(not final_pattern)
         self.rays=QCheckBox("Nozzle direction arrows");self.rays.setChecked(True)
         self.footprints=QCheckBox("Nominal footprint rings");self.footprints.setChecked(False)
-        self.witnesses=QCheckBox("All coverage samples");self.witnesses.setChecked(False)
+        self.witnesses=QCheckBox("Coverage map" if final_pattern else "All coverage samples");self.witnesses.setChecked(False)
+        self.repeats=QCheckBox("Repeated spray passes");self.repeats.setVisible(final_pattern);self.repeats.setChecked(False)
         self.circles=QCheckBox("Trajectory guides");self.circles.setChecked(True)
         self.circles.setVisible(bool(result.get("circle_paths") or special or (connected and "nozzle_mm" in connected)))
-        for checkbox in (self.tcp,self.targets,self.rays,self.footprints,self.witnesses,self.circles):controls.addWidget(checkbox)
+        for checkbox in (self.tcp,self.targets,self.rays,self.footprints,self.witnesses,self.circles,self.repeats):controls.addWidget(checkbox)
         controls.addStretch();layout.addLayout(controls)
         self.plot=QtInteractor(self,auto_update=False)
         layout.addWidget(self.plot.interactor,1)
@@ -252,7 +268,7 @@ class StandardTargetPreview(QDialog):
         self.arrow_length=min(30.,max(10.,.45*float(result["standoff_mm"])))
         self.connected_rays=None
         if final_pattern:
-            rows=pattern["control_rows"]
+            rows=np.unique(np.r_[pattern["control_rows"],np.flatnonzero(pattern["spray_on"])[::max(1,int(np.sum(pattern["spray_on"]))//30)]])
             self.connected_rays=(preview_world_points(pattern["nozzle_mm"][rows],product),
                 pattern["direction"][rows]@np.asarray(product)[:3,:3].T)
         elif connected and "nozzle_mm" in connected:
@@ -265,6 +281,15 @@ class StandardTargetPreview(QDialog):
         self.footprint_actor=None
         self.witness_actor=None
         self.witness_points=preview_world_points(result.get("coverage_surface_mm",result["surface_mm"]),product)
+        self.pattern_witness_status=None
+        self.repeat_actors=[]
+        self.repeat_pattern=pattern if final_pattern else None
+        self.repeat_product=product
+        if final_pattern:
+            self.pattern_witness_status=np.full(len(self.witness_points),-1,dtype=np.int8)
+            self.pattern_witness_status[pattern["coverage_witness_indices"]]=pattern["coverage_witness_passed"].astype(np.int8)
+            self.witnesses.setToolTip("Green: covered side witnesses; red: uncovered side witnesses; grey: other painting methods.")
+        self.repeats.toggled.connect(self._repeated_passes)
         self.footprint_radius=result["footprint_mm"]/2
         self.footprint_normals=np.asarray(result["normal"])[self.target_valid]@np.asarray(product)[:3,:3].T
         self.footprints.toggled.connect(self._footprints)
@@ -318,9 +343,30 @@ class StandardTargetPreview(QDialog):
         for actor in self.ray_actors:actor.SetVisibility(checked)
         self.plot.render()
 
+    def _repeated_passes(self,checked):
+        if checked and not self.repeat_actors and self.repeat_pattern is not None:
+            p=self.repeat_pattern
+            xyz=preview_world_points(p["pass_product_local_mm"],self.repeat_product)
+            gated=p["pass_spray_on"];index=p["pass_cycle_index"]
+            edges=np.flatnonzero(gated[1:]&gated[:-1]&(index[1:]==index[:-1]))
+            colors=("#79ecd2","#ffce60","#7eb7ff","#ed9dff","#ff997b","#9ae56a")
+            for i in np.unique(index[edges]):
+                rows=edges[index[edges]==i]
+                lines=np.column_stack((np.full(len(rows),2),rows,rows+1)).ravel()
+                self.repeat_actors.append(self.plot.add_mesh(pv.PolyData(xyz,lines=lines),
+                    color=colors[int(i)%len(colors)],line_width=2,render=False))
+        for actor in self.repeat_actors:actor.SetVisibility(checked)
+        self.plot.render()
+
     def _witnesses(self,checked):
         if checked and self.witness_actor is None:
-            self.witness_actor=self.plot.add_points(self.witness_points,color="#79b4c9",point_size=2,render=False)
+            if self.pattern_witness_status is None:
+                self.witness_actor=self.plot.add_points(self.witness_points,color="#79b4c9",point_size=2,render=False)
+            else:
+                pts=pv.PolyData(self.witness_points)
+                pts["coverage_state"]=self.pattern_witness_status
+                self.witness_actor=self.plot.add_mesh(pts,scalars="coverage_state",clim=[-1,1],
+                    cmap=["#8090a0","#ff625e","#43dc91"],show_scalar_bar=False,point_size=4,render_points_as_spheres=True,render=False)
         if self.witness_actor is not None:self.witness_actor.SetVisibility(checked)
         self.plot.render()
 
