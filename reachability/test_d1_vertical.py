@@ -62,6 +62,12 @@ class Tests(unittest.TestCase):
             self.assertFalse(result["executable"])
 
     def test_panel_to_full_atx_run(self):
+        self.panel_run("robot_sync")
+
+    def test_powder_panel_to_full_atx_run(self):
+        self.panel_run("powder_sync")
+
+    def panel_run(self,mode):
         from unittest.mock import patch
         from types import SimpleNamespace
         from core.trajectory_x_pose import generate_sparse_controls
@@ -84,8 +90,17 @@ class Tests(unittest.TestCase):
             poses,_=generate_sparse_controls(v,f,labels,labels>0,[1],PROFILE,5.,
                 surface_groups={1:1},methods={1:"side_surface"},tilt_deg=45.,stop=lambda:None,
                 progress_callback=lambda _:None,geometry_callback=geo.append,side_view=VIEW,
-                side_conveyor=cfg,side_pattern="robot_sync")
+                side_conveyor=cfg,side_pattern=mode)
         guide=geo[0]["special_guides"][0]
+        if mode=="powder_sync":
+            pattern=guide["pattern"]
+            self.assertTrue(pattern["powder_study"])
+            self.assertAlmostEqual(sum(pattern["powder_deposit"]["areas"]),100.)
+            self.assertTrue(np.all(pattern["pass_spray_on"]))
+            self.assertTrue(all(p["powder_sync"] for p in poses))
+            low,high=pattern["spray_distance_range_mm"]
+            self.assertGreaterEqual(low,100.-1e-5)
+            self.assertLessEqual(high,150.+1e-5)
         scene=Scene()
         scene.block=False
         result=scan(self.model,poses,np.eye(4),robot,0.,.5,.1,scene,workers=1,
@@ -107,6 +122,42 @@ class Tests(unittest.TestCase):
         dense=finish_sparse_groups(records,v,f,labels,labels>0,PROFILE,5.,45.,1.,np.eye(4),.03,20.,350.)
         np.testing.assert_allclose([r["timestamp"] for r in dense],guide["conveyor_clock_s"])
         self.assertTrue(all(r["spray_on"] for r in dense))
+        from core.trajectory_4 import at4_source_records
+        from AT2_Moving_Side import eligible,source_clock
+        from AT4_Planner import atx_timing
+        rows=at4_source_records(dense)
+        self.assertTrue(eligible(rows))
+        timing=atx_timing(rows,run["start_x_m"],dict(conveyor=.03,paint_speed=.35,x_min=0.,x_max=.5))
+        coordinates=np.asarray([r["nozzle_point_product"] for r in rows])/1000.
+        quats=np.asarray([r["quaternion_product_xyzw"] for r in rows])
+        clock=source_clock(np.c_[coordinates,quats],timing["window"],timing["speed"],rows=rows)
+        np.testing.assert_allclose(clock,guide["conveyor_clock_s"])
         station=next(s for s in result["stations"] if s["solutions"])
         station["solutions"].pop(len(poses)//2)
         self.assertIsNone(confirmed_run(result,guide,poses,None))
+
+    def test_powder_occlusion_and_symmetry(self):
+        from core.side_powder import deposition
+        class Mask:
+            def visible(self,origin,points):
+                return points[:,0]!=15
+        p=np.array([[0.,0.,120.],[10.,0.,120.],[-10.,0.,120.],[15.,0.,120.],[0.,0.,180.]])
+        stats=deposition(p,np.tile([0.,0.,-1.],(5,1)),np.ones(5),
+                         np.zeros((3,3)),np.tile([0.,0.,1.],(3,1)),np.array([0.,.3,1.]),
+                         50,lambda:None,Mask())
+        dose=stats["relative"]
+        self.assertGreater(dose[0],dose[1])
+        self.assertEqual(dose[1],dose[2])
+        self.assertEqual(stats["areas"][0],40.)
+        np.testing.assert_array_equal(dose[3:],0.)
+
+    def test_powder_recess_tracking(self):
+        from core.side_powder import shortlist
+        xyz=np.array([[x,20.*(x>0),z] for x in range(-60,61,5) for z in range(0,101,5)])
+        options=shortlist(xyz,np.tile([0.,-1.,0.],(len(xyz),1)),np.ones(len(xyz)),
+                          np.eye(3)[0],np.eye(3)[2],-np.eye(3)[1],0.,
+                          dict(standoff_mm=50,spray_cone_angle_deg=50),30.,350.,2.5,lambda:None)
+        t,p,aim,*_=next(item for item in options if "tracking" in item[-1])
+        self.assertGreater(np.ptp(p[:,1]),1.)
+        self.assertLessEqual(np.ptp(p[:,1]),50.)
+        self.assertLess(np.ptp(p[:,0]+30*t),1e-7)

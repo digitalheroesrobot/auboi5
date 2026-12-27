@@ -50,11 +50,12 @@ def robot_probe(cfg):
     inv=np.linalg.inv(robot)
     product=np.asarray(cfg["product_frame"])
     grid=x_grid(*cfg["workspace"],cfg["grid_step_m"])
-    def search(local,aim,vertical,t,cancel):
+    def search(local,aim,vertical,t,cancel,*,report=None):
         offset=cfg["conveyor_mm_s"]*t/1000
         xyz=local@product[:3,:3].T/1000+product[:3,3]
         xyz[:,0]+=offset-product[0,3]
-        if np.max(np.ptp(xyz[:,:2],axis=0))>1e-7:return None
+        if np.ptp(xyz[:,0])>1e-7:return None
+        if np.ptp(xyz[:,1])>(.0500001 if report is not None else 1e-7):return None
         r=inv[:3,:3]@product[:3,:3]@Rotation.from_quat(periodic_quaternions(aim,vertical)).as_matrix()
         valid=grid[grid+offset[-1]<=grid[-1]+1e-9]
         if not len(valid):return None
@@ -70,6 +71,9 @@ def robot_probe(cfg):
             start=valid[i]
             points=(xyz+[start,0,0])@inv[:3,:3].T+inv[:3,3]
             choices=paths(model,points,r,t,bounds,cancel)
+            if report is not None:
+                report.append((float(start),float(np.ptp(xyz[:,2])*1000),
+                               float(choices[0][0]) if choices else None))
             if choices:
                 ratio,margin,_=choices[0]
                 key=(ratio,-margin,float(start))
@@ -382,7 +386,11 @@ def retime_regional(route,axis,config,step):
 def generate(result,regional,v,f,p,fi,weights,mask,axis,vertical,outward,
              camera,surface,profile,config,center,step,cancel,progress,*,regional_factory=None,mode="conveyor_sync"):
     from core.standard_waypoints import progress_event
-    robot_mode=mode=="robot_sync"
+    powder=mode=="powder_sync"
+    robot_mode=mode=="robot_sync" or powder
+    study=[]
+    deposits={}
+    branches={}
     probe=robot_probe(config) if robot_mode else None
     def unavailable(message):
         return dict(status="STANDARD_PATTERN_UNAVAILABLE",executable=False,mode=mode,message=message)
@@ -420,6 +428,56 @@ def generate(result,regional,v,f,p,fi,weights,mask,axis,vertical,outward,
     bank += [(factor,phase,extended,True,"cosine",0.) for factor in (1.,1.5,2.) for phase in (0,1)]
     if robot_mode:
         bank=[(factor,phase,0.,False,"robot",0.) for factor in (1.,1.5,2.,3.) for phase in (0,1)]
+    if powder:
+        from core.side_powder import shortlist,deposition
+        bank=[]
+        progress_event(progress,"geometry","E: screening circular powder sweeps and overlap.")
+        for t,local,aim,strokes,phase,field in shortlist(
+                p,normals[fi],weights,axis,vertical,outward,mesh_max,profile,speed,upper,step,cancel):
+            cancel()
+            tried+=1
+            entry=center-float(local[0]@axis)
+            station=local+(entry+speed*t)[:,None]*axis
+            distances=np.linalg.norm(np.diff(station,axis=0),axis=1)
+            rates=distances/np.diff(t)
+            extent=float(np.ptp(station@vertical))
+            row=dict(field=field,stroke_mm=extent,stations=[],reason="speed",phase=phase,
+                     peak=float(rates.max()),strokes=strokes)
+            study.append(row)
+            progress_event(progress,"geometry",f"E {tried}: {field}, {extent:.1f} mm, {strokes} strokes")
+            relative=np.linalg.norm(np.diff(local,axis=0),axis=1)
+            if rates.max()>upper+1e-8 or relative.sum()/t[-1]<lower or np.max(relative/np.diff(t))>upper+1e-8:continue
+            mechanical,_,_,why=check(local,aim,False,d,surface,camera,allowed,normals,cancel)
+            checked_count+=len(t)
+            if not mechanical.all():
+                row["reason"]=str(why[~mechanical][0])
+                continue
+            active,hits,_,why=check(local,aim,True,d,surface,camera,allowed,normals,cancel,mechanical_checked=True)
+            spray_count+=len(t)
+            hit_distance=np.linalg.norm(hits-local,axis=1)
+            active &= (hit_distance>=100-1e-5)&(hit_distance<=150+1e-5)
+            row["hits"]=int(active.sum())
+            row["total"]=len(t)
+            if not active.any():
+                row["reason"]="no in-range hit"
+                continue
+            if probe is not None:
+                branch=probe(local,aim,vertical,t,cancel,report=row["stations"])
+                if branch is None:
+                    row["reason"]="IK / dynamics / X window"
+                    continue
+                branches[id(local)]=branch
+            stats=deposition(p,normals[fi],weights,local,aim,t,float(profile["spray_cone_angle_deg"]),cancel,surface)
+            if not stats["mean"]:
+                row["reason"]="no visible deposition"
+                continue
+            deposits[id(local)]=stats
+            covered=stats["relative"]>0
+            coverage=100.-float(stats["areas"][0])
+            row.update(reason="full hits" if active.all() else "preview: missing hits",coverage=coverage,cv=stats["cv"])
+            rank0=(bool(active.all()),round(coverage,6),-stats["cv"],float(stats["areas"][2]))
+            candidates.append((rank0,t,local,station,aim,active,covered,coverage,hit_distance,
+                               distances,rates,entry,strokes,(xmax-xmin)/strokes,field,phase,mechanical))
     projected_x,projected_z=p@axis,p@vertical
     for factor,phase,xmargin,recovery,motion,span in bank:
         if recovery and best is not None and best[0]:break
@@ -581,7 +639,10 @@ def generate(result,regional,v,f,p,fi,weights,mask,axis,vertical,outward,
             if a[0]!=tier:continue
             _,t,local,station,aim,active,covered,coverage,hit_distance,distances,rates,entry,strokes,actual_pitch,field,phase,mechanical=a
             begin=time.perf_counter()
-            cv,mean=dose_proxy(p,normals[fi],weights,local,aim,t,np.ones_like(active) if robot_mode else active,profile,cancel)
+            if powder:
+                cv,mean=deposits[id(local)]["cv"],deposits[id(local)]["mean"]
+            else:
+                cv,mean=dose_proxy(p,normals[fi],weights,local,aim,t,np.ones_like(active) if robot_mode else active,profile,cancel)
             stage_seconds["dose"]+=time.perf_counter()-begin
             # Ignore floating-point drift in constant-X trajectories.
             # At equal coverage and span, prefer uniform deposition, then
@@ -599,7 +660,7 @@ def generate(result,regional,v,f,p,fi,weights,mask,axis,vertical,outward,
             stage_seconds["final"]+=time.perf_counter()-begin
             checked_count+=len(local)
             if exact.all() and probe is not None:
-                branch=probe(local,aim,vertical,t,cancel)
+                branch=branches[id(local)] if powder else probe(local,aim,vertical,t,cancel)
                 if branch is None:continue
                 if skip:
                     skip-=1
@@ -613,6 +674,8 @@ def generate(result,regional,v,f,p,fi,weights,mask,axis,vertical,outward,
     progress(f"[{mode} PROFILE] total={elapsed:.3f}s; candidates={tried}; plane_rows={plane_count}; "
              f"full_mechanical_rows={checked_count}; spray_rows={spray_count}; "
              + "; ".join(f"{k}={v:.3f}s" for k,v in stage_seconds.items()))
+    if not winner and powder:
+        return dict(unavailable(f"E: no complete candidate among {tried} tested settings. Review speed, clearance and IK."),powder_study=study)
     if not winner and probe is not None:return unavailable("D1: no full vertical passage passed CAD, IK and joint dynamics checks on the configured X grid.")
     if not winner:return unavailable("No conveyor-synchronised candidate passed sampled gun-clearance, TCP speed and verified spray-interval checks.")
     # D keeps the selected motion and sprays continuously, even off target.
@@ -636,13 +699,14 @@ def generate(result,regional,v,f,p,fi,weights,mask,axis,vertical,outward,
     on=active[:-1]&active[1:];spray_seconds=float(np.diff(t)[on].sum())
     source=np.asarray(regional["source_indices"] if "source_indices" in regional else
                       np.flatnonzero(np.isin(result["face_ids"],fi)),dtype=int)
-    return dict(status="STANDARD_PATTERN_PREVIEW",d1_branch=branch,algorithm="D1_FIXED_VERTICAL" if robot_mode else "ADAPTIVE_CONVEYOR_SYNCHRONIZED_SIDE",
+    return dict(status="STANDARD_PATTERN_PREVIEW",d1_branch=branch,powder_study=study,
+        powder_deposit=deposits.get(id(local)),algorithm="CIRCULAR_POWDER" if powder else "D1_FIXED_VERTICAL" if robot_mode else "ADAPTIVE_CONVEYOR_SYNCHRONIZED_SIDE",
         executable=False,mode=mode,periodic=False,nozzle_mm=station,direction=aim,
         quat_xyzw=quaternions,control_rows=starts,stroke_starts=stroke_rows,
         stroke_count=strokes,spray_on=active,clock_s=t,cycle_time_s=duration,
         cycle_travel_mm=speed*duration,station_x_span_mm=float(np.ptp(station@axis)),
         vertical_extent_mm=zmax-zmin,horizontal_extent_mm=xmax-xmin,
-        stroke_extent_mm=zmax-zmin+2*margin,lane_spacing_mm=actual_pitch,
+        stroke_extent_mm=float(np.ptp(station@vertical)) if powder else zmax-zmin+2*margin,lane_spacing_mm=actual_pitch,
         path_length_mm=float(distances.sum()),painting_speed_mm_s=float(distances[on].sum()/spray_seconds) if spray_seconds else 0.,
         conveyor_mm_s=speed,nominal_pitch_mm=pitch,required_vertical_speed_mm_s=float(rates.max()),
         required_pattern_speed_mm_s=float(rates.max()),nominal_recurrence_ok=bool(actual_pitch<=pitch+1e-9),

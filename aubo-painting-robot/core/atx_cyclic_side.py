@@ -38,7 +38,7 @@ def guide_from_preview(result, vertices, faces, labels, side_ids, view, cfg, pro
     # C preserves actual spray gating; all motion samples, including OFF,
     # still enter the independent ATX IK/collision scan. Historical repeating
     # patterns retain their existing report semantics.
-    active = pattern_active.copy() if pattern.get("mode") in ("conveyor_sync","robot_sync") else np.ones(len(xyz), dtype=bool)
+    active = pattern_active.copy() if pattern.get("mode") in ("conveyor_sync","robot_sync","powder_sync") else np.ones(len(xyz), dtype=bool)
     valid = pattern["pass_mechanical_valid"]
     cycles = pattern["pass_cycle_index"]
     axis = np.asarray(cfg["axis"],float)
@@ -48,7 +48,7 @@ def guide_from_preview(result, vertices, faces, labels, side_ids, view, cfg, pro
     # Preserve the exact preview tool roll, including rotation-minimizing
     # regional frames near vertical normals. Recomputing fixed vertical
     # roll here would silently change the C tool orientation.
-    quat = (np.asarray(pattern["quat_xyzw"],float).copy() if pattern.get("mode") in ("conveyor_sync","robot_sync")
+    quat = (np.asarray(pattern["quat_xyzw"],float).copy() if pattern.get("mode") in ("conveyor_sync","robot_sync","powder_sync")
             else periodic_quaternions(aim,z))
     # Stage 1 sends every generated cyclic waypoint to ATX in its original
     # order. Do not thin, resample, or sort this sequence.
@@ -84,11 +84,11 @@ def metrics(guide):
     on=p["pass_spray_on"][:-1]&p["pass_spray_on"][1:]
     length=float(ds[on].sum())
     seconds=float(np.diff(p["pass_clock_s"])[on].sum())
-    if p.get("mode") in ("conveyor_sync","robot_sync"):
+    if p.get("mode") in ("conveyor_sync","robot_sync","powder_sync"):
         cv=p.get("relative_dose_cv_percent")
         cv_text=f"{cv:.2f}%" if cv is not None else "unavailable"
         return dict(length=length,time=seconds,window=p["pass_time_s"],speed=length/seconds if seconds>0 else None,
-            status=(f"{p['mode'][0].upper() if p['mode']=='conveyor_sync' else 'D'} conveyor-synchronized · {p['stroke_count']} strokes · "
+            status=(f"{p['mode'][0].upper() if p['mode']=='conveyor_sync' else ('E' if p['mode']=='powder_sync' else 'D')} conveyor-synchronized · {p['stroke_count']} strokes · "
                     f"{p['station_x_span_mm']:.3f} mm station X span · "
                     f"{p['sampled_swept_coverage_percent']:.2f}% sampled selected visible coverage; "
                     f"{p['uncovered_witness_count']:,} uncovered witnesses · "
@@ -136,12 +136,12 @@ def select(catalogue,guide,poses,window):
     full=bool(ids and passed==ids and eligible)
     route["all_independent_poses_passed"]=full
     reason=metrics(guide)["status"]+f" Moving sparse controls: {len(passed)}/{len(ids)} passed; {len(attempted-passed)} unresolved; {len(ids-attempted)} not checked."
-    if full and guide["pattern"].get("mode")=="robot_sync":
+    if full and guide["pattern"].get("mode") in ("robot_sync","powder_sync"):
         missing=int(np.sum(guide["impact_faces"]<0))
         reason+=f" D1 preview only. {missing} rows lack a verified surface target. Full draft requirements were not met."
     elif full:reason+=" All independent poses passed; continuous motion not validated."
     pattern=guide["pattern"]
-    if pattern.get("mode") in ("conveyor_sync","robot_sync"):
+    if pattern.get("mode") in ("conveyor_sync","robot_sync","powder_sync"):
         route["side_pattern"]=pattern["mode"]
         if "pass_clock_s" in pattern:
             route.update(all_selected_witnesses_covered=bool(pattern["all_selected_witnesses_covered"]),
@@ -155,12 +155,13 @@ def select(catalogue,guide,poses,window):
 
 def confirmed_run(catalogue,guide,poses,window,*,choice=None):
     """One partial spray-only draft from a single sampled passage, never a cycle."""
-    if (guide["pattern"].get("mode") not in ("conveyor_sync","robot_sync") or not guide.get("continuous")
+    if (guide["pattern"].get("mode") not in ("conveyor_sync","robot_sync","powder_sync") or not guide.get("continuous")
             or catalogue.get("status")!="ATX_POSE_FEASIBILITY_ONLY"
             or catalogue.get("executable") is not False):
         return None
-    label="D" if guide["pattern"]["mode"]=="robot_sync" else "C"
+    label="D" if guide["pattern"]["mode"] in ("robot_sync","powder_sync") else "C"
     d1=label=="D"
+    if guide["pattern"]["mode"]=="powder_sync":label="E"
     gid=guide["group_id"]
     ids=[j for j,p in enumerate(poses) if p["group_id"]==gid]
     source=[poses[i] for i in ids]
@@ -267,7 +268,7 @@ def confirmed_run(catalogue,guide,poses,window,*,choice=None):
             if mask.any():lines.append(f"{name}: {mask.sum()} {kind} (first at {np.flatnonzero(mask)[0]+1})")
     if d1:
         peak=max(sol["d1_ratio"] for sol in station_record["solutions"] if sol["pose_index"] in by_index)
-        lines=[f"D1 full passage · {n}/{n} sampled poses · X {grid[k]:.5f} m",
+        lines=[f"{label} full passage · {n}/{n} sampled poses · X {grid[k]:.5f} m",
                f"Peak sampled joint demand {100*peak:.1f}% of profile limits · {guide['pattern']['sampled_swept_coverage_percent']:.2f}% sampled coverage",
                "Fixed tool pose, continuous spray, one IK branch. AT2/3/4 validation required."]
     part=slice(a,b+1)

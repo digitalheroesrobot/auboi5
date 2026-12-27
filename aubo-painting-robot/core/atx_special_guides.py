@@ -47,7 +47,7 @@ def generate(vertices,faces,labels,allowed,selected,profile,spacing,groups,metho
             stop()
             return False
     side_ids={p for p in special if methods[p]=="visible_side"}
-    if side_ids and (side_view is None or side_conveyor is None or side_pattern not in ("vertical","horizontal","conveyor_sync","robot_sync")):
+    if side_ids and (side_view is None or side_conveyor is None or side_pattern not in ("vertical","horizontal","conveyor_sync","robot_sync","powder_sync")):
         raise ValueError("ATX Side Surface requires a camera view, conveyor settings and a standard side pattern.")
     result=build_standard_target_preview(vertices,faces,labels,allowed,special,profile,spacing,
         Cancellation(),surface_groups={p:groups[p] for p in special},
@@ -84,7 +84,7 @@ def generate(vertices,faces,labels,allowed,selected,profile,spacing,groups,metho
         for p in g["surface_ids"]:
             groups[p]=gid;methods[p]=g["kind"]
         g["group_id"]=gid
-        d1=g.get("pattern",{}).get("mode")=="robot_sync"
+        d1=g.get("pattern",{}).get("mode") in ("robot_sync","powder_sync")
         if d1 and g["pattern"].get("d1_branch") is None:
             raise ValueError(g["pattern"].get("message","D1 requires full AUBO IK before ATX."))
         for i in g["control_indices"]:
@@ -98,6 +98,8 @@ def generate(vertices,faces,labels,allowed,selected,profile,spacing,groups,metho
                     conveyor_offset_m=float(g["conveyor_clock_s"][i]*side_conveyor["conveyor_mm_s"]/1000.),
                     conveyor_unplanned=not bool(g["cad_knot_valid"][i])))
                 if d1:
+                    if g["pattern"]["mode"]=="powder_sync":
+                        poses[-1]["powder_sync"]=True
                     poses[-1].update(d1_time_s=float(g["conveyor_clock_s"][i]),
                                      d1_start_m=g["pattern"]["d1_branch"][2])
                 continue

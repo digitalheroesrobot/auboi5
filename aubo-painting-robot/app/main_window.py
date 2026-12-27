@@ -7761,6 +7761,12 @@ class MainWindow(QMainWindow):
                     (float(self.robot_settings["at2_min_paint_speed_mm_s"]),
                      float(self.robot_settings["painting_speed_mm_s"]),
                      float(self.robot_settings["at2_max_paint_speed_mm_s"])))
+                if dialog.side_pattern.currentData()=="powder_sync":
+                    motion=context["motion"]
+                    side_conveyor.update(robot_base=np.asarray(robots[self.selected_robot]).tolist(),
+                        product_frame=np.asarray(product).tolist(), d1_skip=0,
+                        grid_step_m=float(motion["workspace_x_resolution_mm"])/1000.,
+                        workspace=[float(motion["workspace_x_min_m"]),float(motion["workspace_x_max_m"])])
             worker=OperationWorker(build_standard_target_preview,context["vertices"],faces,labels,allowed,
                 selected,profile,context["spacing"],self._standard_cancel_event,
                 surface_groups=surface_groups,methods=methods,hole_entry_views=hole_entry_views,side_view=side_view,side_conveyor=side_conveyor,
