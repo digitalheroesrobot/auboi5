@@ -326,6 +326,31 @@ class TestATX(unittest.TestCase):
         self.assertIs(cls.fingerprint,Session.fingerprint)
         self.assertIs(cls.place,MovingScene.place)
 
+    def test_moving_singleton_parallel_seed_order_and_collision(self):
+        import ATX_Pose_Feasibility as atx
+        from Axial_IK import AxialIK
+        model=object.__new__(AxialIK)
+        model.center=np.zeros(6)
+        model.lower=np.full(6,-2.)
+        model.upper=np.full(6,2.)
+        model.fk=lambda q:(q[:3],np.eye(3),None,None)
+        seeds=[np.array([0.,0.,0.,x,0.,0.]) for x in (.5,.2,.8,1.)]
+        class Pool:
+            def map(self,fn,work,chunksize):
+                self.size=len(work)
+                return map(lambda task:atx._solve(model,task),work)
+        pool=Pool()
+        for executor in (None,pool):
+            calls=[]
+            scene=Scene()
+            scene.valid=lambda q:calls.append(q[3]) or q[3]>=.8
+            wrapped=atx._DeferredPlacement(scene,lambda:None)
+            values=atx._fast_batch(model,[(np.zeros(3),np.eye(3),seeds)],
+                wrapped,executor,4,lambda:None,initial_accepted=[None])
+            self.assertEqual(calls,[.5,.2,.8])
+            self.assertEqual(values[0]["joints_rad"][3],.8)
+        self.assertEqual(pool.size,4)
+
     def test_budget_and_grid(self):
         result=scan(SimModel(),[pose(0)],np.eye(4),np.eye(4),0,1,.25,Scene(),
             workers=1,backend=ComputeBackend("cpu",log=lambda _:None),envelope=False,budget_s=0,progress=lambda _:None)
