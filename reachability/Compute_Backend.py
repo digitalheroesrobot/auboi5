@@ -76,6 +76,7 @@ class ComputeBackend:
         self.log=log
         self.device="CPU"
         self.cp=None
+        self.device_index=0
         self.reason="CPU explicitly selected"
         self.gpu_calls=0
         self.cpu_calls=0
@@ -84,17 +85,28 @@ class ComputeBackend:
         if mode!="cpu":
             try:
                 cp=(importer or _import_cuda)("cupy")
-                if cp.cuda.runtime.getDeviceCount()<1:
+                count=cp.cuda.runtime.getDeviceCount()
+                if count<1:
                     raise RuntimeError("No CUDA device")
-                with cp.cuda.Device(0):
-                    result=cp.asnumpy(cp.asarray([1.,2.],dtype=cp.float64)*2)
-                    if not np.array_equal(result,[2.,4.]):
-                        raise RuntimeError("CUDA arithmetic self-test failed")
-                    props=cp.cuda.runtime.getDeviceProperties(0)
-                    name=props.get("name","CUDA device 0")
-                    self.device=name.decode(errors="replace") if isinstance(name,bytes) else str(name)
-                self.cp=cp
-                self.reason="CUDA self-test passed"
+                failures=[]
+                for index in range(count):
+                    try:
+                        with cp.cuda.Device(index):
+                            result=cp.asnumpy(cp.asarray([1.,2.],dtype=cp.float64)*2)
+                            if not np.array_equal(result,[2.,4.]):
+                                raise RuntimeError("CUDA arithmetic self-test failed")
+                            props=cp.cuda.runtime.getDeviceProperties(index)
+                            name=props.get("name",f"CUDA device {index}")
+                        self.device=name.decode(errors="replace") if isinstance(name,bytes) else str(name)
+                        self.device_index=index
+                        self.cp=cp
+                        self.reason=f"CUDA self-test passed (visible device {index})"
+                        if failures:self.log("[COMPUTE] Skipped failed CUDA devices: "+"; ".join(failures))
+                        break
+                    except Exception as exc:
+                        failures.append(f"device {index}: {type(exc).__name__}: {exc}")
+                if self.cp is None:
+                    raise RuntimeError("; ".join(failures))
             except Exception as exc:
                 self.reason=f"{type(exc).__name__}: {exc}"
         if mode!="cpu" and os.environ.get("AUBO_GPU_ENV_WARNING"):
@@ -104,7 +116,8 @@ class ComputeBackend:
             if self.cp is not None:
                 self.log(f"[COMPUTE] Python={sys.executable}; CuPy={getattr(self.cp,'__file__','unknown')}")
             else:
-                self.log(f"[COMPUTE] Python={sys.executable}; NumPy={np.__version__} ({np.__file__}); CUDA setup: /usr/bin/python3 reachability/Setup_CUDA.py --repair (from workspace root); CPU fallback preserved")
+                from CUDA_Diagnostics import diagnostic_hint
+                self.log(f"[COMPUTE] Python={sys.executable}; NumPy={np.__version__} ({np.__file__}); {diagnostic_hint(self.reason)}")
 
     @property
     def name(self):
@@ -126,7 +139,7 @@ class ComputeBackend:
         cp=self.cp
         if cp is not None and size>=threshold:
             try:
-                with cp.cuda.Device(0):
+                with cp.cuda.Device(self.device_index):
                     out=cp.asnumpy(gpu(cp))
                 if check is not None and not check(out):
                     raise ValueError("Invalid GPU result")
@@ -275,7 +288,7 @@ def qualify_six_axis_backend(model, backend, stop=lambda:None):
                 ((model.fk(j+d*1e-6)[1]-model.fk(j-d*1e-6)[1])/(2e-6)).ravel()
                 for d in np.eye(6)]) for j in q])
             seeds=np.clip(q+.035*rng.normal(size=q.shape),model.lower,model.upper)
-            with cp.cuda.Device(0):
+            with cp.cuda.Device(backend.device_index):
                 actual=tuple(cp.asnumpy(v) for v in _batch_fk(cp,model.chain,cp.asarray(q)))
                 orientation=cp.asnumpy(_batch_fk(cp,model.chain,cp.asarray(q),full_orientation=True)[3])
                 for value,ref in zip(actual,expected):

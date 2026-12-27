@@ -89,6 +89,21 @@ class StandardTargetPreview(QDialog):
                        "nominal stroke spacing exceeds pitch"))
             else:
                 stats.setText(stats.text()+"\nSide Surface: "+connected["message"])
+        pattern=result.get("standard_side_pattern")
+        final_pattern=pattern is not None and "nozzle_mm" in pattern
+        if final_pattern:
+            stats.setText(stats.text()+f"\nStandard {pattern['mode']} cycle: {pattern['stroke_count']} equal strokes · "
+                f"{pattern['vertical_extent_mm']:.1f} mm target height · {pattern['station_x_span_mm']:.1f} mm station X span · "
+                f"{pattern['cycle_time_s']:.2f}s/repeat · {pattern['painting_speed_mm_s']:.1f} mm/s nozzle · "
+                f"{pattern['conveyor_mm_s']:.1f} mm/s conveyor · {pattern['cycle_travel_mm']:.1f} mm conveyor travel/cycle\n"
+                f"{pattern['sampled_swept_coverage_percent']:.2f}% sampled moving coverage · "
+                f"{pattern['uncovered_witness_count']:,} uncovered witnesses · "
+                f"{pattern['mechanical_invalid_count']} sampled gun-clearance failures · "
+                f"entry phase {pattern['entry_phase_s']:.2f}s (identical phase-locked products only)")
+            if pattern["nominal_recurrence_ok"] is False:
+                stats.setText(stats.text()+" · nominal recurrence exceeds configured speed bound")
+        elif pattern is not None:
+            stats.setText(stats.text()+"\nStandard cycle unavailable: "+pattern["message"])
         stats.setWordWrap(True);layout.addWidget(stats)
         note=QLabel("Every selected surface coverage witness is retained. "
                     "Circular surfaces use ATX-style guides and sparse controls; their coverage is the swept spray footprint along the guide. "
@@ -109,12 +124,16 @@ class StandardTargetPreview(QDialog):
                          "gaps = no verified transfer. Green arrows = motion direction; cyan arrows = spray direction. "
                          "Timing and swept coverage are estimates; "
                          "IK, swept-volume safety and joint dynamics are not certified.")
+        if final_pattern:
+            note.setText("Fixed station pattern: gold = regular proposed strokes; amber = spray-off turns. "
+                         "Green arrows show motion; cyan arrows show nozzle aim. Moving CAD coverage is estimated at the reported entry phase. "
+                         "IK, walls, other robots, hooks, continuous collision and dynamics still require validation. Not executable.")
         if result["degenerate_face_count"]:
             note.setText(note.text()+f" {result['degenerate_face_count']} zero-area triangles have no defined spray normal.")
         note.setWordWrap(True);layout.addWidget(note)
         controls=QHBoxLayout()
         self.tcp=QCheckBox("Nozzle waypoints");self.tcp.setChecked(True)
-        self.targets=QCheckBox("Surface impact points");self.targets.setChecked(True)
+        self.targets=QCheckBox("Surface impact points");self.targets.setChecked(not final_pattern)
         self.rays=QCheckBox("Nozzle direction arrows");self.rays.setChecked(True)
         self.footprints=QCheckBox("Nominal footprint rings");self.footprints.setChecked(False)
         self.witnesses=QCheckBox("All coverage samples");self.witnesses.setChecked(False)
@@ -137,7 +156,10 @@ class StandardTargetPreview(QDialog):
         self.target_valid=np.asarray(result.get("target_valid",np.ones(n,bool)),bool)
         self.original_arrow_mask=np.ones(n,bool)
         display_tcp=self.nozzle
-        if connected and "nozzle_mm" in connected:
+        if final_pattern:
+            self.original_arrow_mask[pattern["source_indices"]]=False
+            display_tcp=np.vstack((self.nozzle[self.original_arrow_mask],preview_world_points(pattern["nozzle_mm"][pattern["control_rows"]],product)))
+        elif connected and "nozzle_mm" in connected:
             self.original_arrow_mask[connected["source_indices"]]=False
             display_tcp=np.vstack((self.nozzle[self.original_arrow_mask],
                 preview_world_points(connected["nozzle_mm"][connected["control_rows"]],product)))
@@ -145,9 +167,10 @@ class StandardTargetPreview(QDialog):
             "tcp":self.plot.add_points(display_tcp,color="#ffda64",point_size=5,render_points_as_spheres=True,render=False) if len(display_tcp) else None,
             "targets":self.plot.add_points(self.impact[self.target_valid],color="#32dce2",point_size=4,render_points_as_spheres=True,render=False) if self.target_valid.any() else None}
         self.actors["uncovered"]=None
-        if connected and "unresolved_source_indices" in connected and len(connected["unresolved_source_indices"]):
+        if not final_pattern and connected and "unresolved_source_indices" in connected and len(connected["unresolved_source_indices"]):
             self.actors["uncovered"]=self.plot.add_points(self.impact[connected["unresolved_source_indices"]],
                 color="#ff766e",point_size=7,render_points_as_spheres=True,render=False)
+        if final_pattern and self.actors["targets"] is not None:self.actors["targets"].SetVisibility(False)
         self.circle_actors=[]
         for route in result.get("circle_paths",[]):
             xyz=preview_world_points(route["nozzle_mm"],product)
@@ -156,6 +179,7 @@ class StandardTargetPreview(QDialog):
                 self.circle_actors.append(self.plot.add_mesh(pv.PolyData(xyz,lines=lines),
                     color="#24d5ee",line_width=2,render=False))
         for route in special:
+            if final_pattern and route["kind"]=="visible_side":continue
             path_mm=route.get("nozzle_mm_reciprocating",route["nozzle_mm"])
             xyz=preview_world_points(path_mm,product)
             # Segment paint state belongs to the current phase: never color
@@ -185,7 +209,22 @@ class StandardTargetPreview(QDialog):
                     glyphs=cloud.glyph(orient="direction",scale=False,factor=min(30.,max(10.,.45*float(result["standoff_mm"])))*.9,geom=arrow)
                     self.circle_actors.append(self.plot.add_mesh(glyphs,color="#f5c96a",
                         lighting=False,render=False))
-        if connected and "nozzle_mm" in connected:
+        if final_pattern:
+            xyz=preview_world_points(pattern["nozzle_mm"],product)
+            for on,color in ((True,"#ffda64"),(False,"#ffb85c")):
+                edges=np.flatnonzero(pattern["spray_on"][1:]==on)
+                if len(edges):
+                    lines=np.column_stack((np.full(len(edges),2),edges,edges+1)).ravel()
+                    self.circle_actors.append(self.plot.add_mesh(pv.PolyData(xyz,lines=lines),color=color,line_width=4,render=False))
+            delta=np.diff(xyz,axis=0);lengths=np.linalg.norm(delta,axis=1)
+            edges=np.flatnonzero((lengths>1e-6)&pattern["spray_on"][1:])
+            edges=edges[::max(1,len(edges)//24)]
+            if len(edges):
+                cloud=pv.PolyData((xyz[edges]+xyz[edges+1])/2)
+                cloud["direction"]=delta[edges]/lengths[edges,None]
+                self.circle_actors.append(self.plot.add_mesh(cloud.glyph(orient="direction",scale=False,factor=10.,geom=pv.Arrow()),
+                    color="#69e6a6",lighting=False,render=False))
+        elif connected and "nozzle_mm" in connected:
             xyz=preview_world_points(connected["nozzle_mm"],product)
             valid=np.asarray(connected["segment_valid"],bool)
             spray=np.asarray(connected["spray_on"],bool)
@@ -212,7 +251,11 @@ class StandardTargetPreview(QDialog):
         self.nozzle_directions=-np.asarray(result["normal"])@np.asarray(product)[:3,:3].T
         self.arrow_length=min(30.,max(10.,.45*float(result["standoff_mm"])))
         self.connected_rays=None
-        if connected and "nozzle_mm" in connected:
+        if final_pattern:
+            rows=pattern["control_rows"]
+            self.connected_rays=(preview_world_points(pattern["nozzle_mm"][rows],product),
+                pattern["direction"][rows]@np.asarray(product)[:3,:3].T)
+        elif connected and "nozzle_mm" in connected:
             # Show actual sweep orientations, not obsolete nominal TCP arrows.
             # Keep display density independent of validation resolution.
             rows=np.flatnonzero(connected["sample_valid"]&connected["spray_on"])

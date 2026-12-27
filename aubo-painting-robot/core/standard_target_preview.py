@@ -199,7 +199,7 @@ def planar_circle_targets(vertices, faces, labels, target, cross, areas, points,
 
 def build_standard_target_preview(vertices, faces, labels, allowed, selected, profile,
                                   spacing, cancel_event, *, surface_groups,
-                                  progress_callback=lambda _:None, sample_budget=1_000_000,methods=None,hole_entry_views=None,side_view=None,side_conveyor=None,connect_side_paths=False):
+                                  progress_callback=lambda _:None, sample_budget=1_000_000,methods=None,hole_entry_views=None,side_view=None,side_conveyor=None,connect_side_paths=False,standard_side_pattern=None):
     from core.fast_paint_coverage import _triangle_samples
     from core.standard_waypoints import validate_surface_groups,progress_event
     from core.compute_backend import get_backend
@@ -579,4 +579,10 @@ def build_standard_target_preview(vertices, faces, labels, allowed, selected, pr
         result["side_connected_path"] = connect(
             result, v, f, labels, side_ids, side_view, side_conveyor,
             side_collision_surface, profile, spacing, cancel_event, progress_callback)
+        if standard_side_pattern is not None:
+            from core.side_standard_pattern import standardize
+            result["standard_side_pattern"] = standardize(
+                result, result["side_connected_path"], v, f, labels, side_ids, side_view,
+                side_conveyor, side_collision_surface, profile, spacing, cancel_event,
+                progress_callback, mode=standard_side_pattern)
     return result

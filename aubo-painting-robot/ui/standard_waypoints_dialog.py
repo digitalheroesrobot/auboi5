@@ -9,7 +9,7 @@ from vtkmodules.vtkCommonDataModel import vtkDataObject
 from PySide6.QtCore import Qt,QTimer,QEvent
 from PySide6.QtGui import QColor,QBrush
 from PySide6.QtWidgets import (QDialog,QVBoxLayout,QHBoxLayout,QLabel,QPushButton,
-    QListWidgetItem,QDialogButtonBox,QProgressBar,QPlainTextEdit)
+    QListWidgetItem,QDialogButtonBox,QProgressBar,QPlainTextEdit,QComboBox)
 from core.standard_waypoints import (patch_neighbors,connected_patches,preview_world_points,
     visible_patch_ids,surface_list_state,PROGRESS_PREFIX,product_local_entry_view)
 from core.standard_spray_patterns import METHOD_LABELS, PREVIEW_METHOD_LABELS
@@ -186,6 +186,13 @@ class StandardWaypointDialog(QDialog):
         self.hole_entry_button.clicked.connect(self.set_hole_entry_from_view)
         self.hole_entry_button.setVisible(False)
         layout.view_row.addWidget(self.hole_entry_button)
+        self.side_pattern=QComboBox()
+        self.side_pattern.addItem("Vertical repeating zigzag", "vertical")
+        self.side_pattern.addItem("Horizontal repeating zigzag", "horizontal")
+        self.side_pattern.addItem("Regional sweep only", None)
+        self.side_pattern.setToolTip("Final station-fixed pattern preview; preserves all original targets and regional optimization.")
+        self.side_pattern.setVisible(False)
+        layout.view_row.addWidget(self.side_pattern)
         self.group_id.valueChanged.connect(self.change_group_id)
         vertices=preview_world_points(vertices,world_product)
         self.mesh=pv.PolyData(vertices,np.column_stack((np.full(len(faces),3),faces)).ravel())
@@ -510,7 +517,9 @@ class StandardWaypointDialog(QDialog):
         valid=bool(selected)
         if self._allow_special_patterns and any(m=="hole" for m in self.selected_methods().values()):
             message+=" · Hole entry locked to selection view"
-        if "visible_side" in self.selected_methods().values():
+        has_side="visible_side" in self.selected_methods().values()
+        self.side_pattern.setVisible(self._allow_special_patterns and has_side and not self.geometry_group_mode)
+        if has_side:
             message+=" · Side targets limited to current camera view at confirmation"
         if self.geometry_group_mode:
             from core.painting_geometry import mixed_painting_groups

@@ -120,7 +120,12 @@ def setup(check_only=False, *, repair=False):
             if check_only:raise RuntimeError("No qualified CUDA environment; run Setup_CUDA.py --repair")
     if not (WORKSPACE/"install/setup.bash").is_file():
         raise RuntimeError("Build the ROS workspace before GPU setup (install/setup.bash missing)")
-    version=driver_version()
+    try:
+        version=driver_version()
+    except RuntimeError as exc:
+        from CUDA_Diagnostics import inspect_host
+        print(json.dumps(inspect_host(),indent=2),flush=True)
+        raise RuntimeError(f"Host driver/device check failed ({exc}); reinstalling CuPy cannot repair this. Run --diagnose and resolve the NVIDIA driver/device access first.") from exc
     requirements=wheel_requirements(version)
     print(f"[GPU SETUP] CUDA driver API {version}; isolated wheels: {requirements}",flush=True)
     root.mkdir(parents=True,exist_ok=True)
@@ -157,6 +162,7 @@ def setup(check_only=False, *, repair=False):
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     mode=parser.add_mutually_exclusive_group()
+    mode.add_argument("--diagnose",action="store_true",help="read-only NVIDIA driver, CUDA visibility and environment diagnostics")
     mode.add_argument("--check",action="store_true",help="verify installed CUDA only, never install")
     mode.add_argument("--repair",action="store_true",help="create a fresh isolated NumPy/SciPy/CuPy environment; do not change system packages")
     parser.add_argument("--probe-worker",action="store_true",help=argparse.SUPPRESS)
@@ -166,7 +172,16 @@ def main():
         else:
             if Path(sys.executable).resolve()!=Path(SYSTEM_PYTHON).resolve() or sys.prefix!=sys.base_prefix:
                 raise RuntimeError("Run with /usr/bin/python3, not the GUI or a virtualenv")
-            setup(args.check,repair=args.repair)
+            if args.diagnose:
+                from CUDA_Diagnostics import inspect_host
+                report=inspect_host()
+                print(json.dumps(report,indent=2),flush=True)
+                if not report.get("driver_ok"):
+                    raise RuntimeError("Driver API cannot access a CUDA device; check the NVIDIA driver and device permissions before package repair")
+                print("[GPU SETUP] Checking real CUDA arithmetic and ROS model compatibility.",flush=True)
+                setup(True)
+            else:
+                setup(args.check,repair=args.repair)
     except Exception as exc:
         print(f"[GPU SETUP] FAILED: {exc}. CPU mode remains available.",file=sys.stderr,flush=True)
         return 1
