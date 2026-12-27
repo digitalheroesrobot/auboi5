@@ -78,7 +78,7 @@ def _wall_clear(scene,q):
     return check is None or check(q)
 
 
-def _analytic_fast_pass(model,tasks,scene,stop,*,hole_ik_only=False,trace=None):
+def _analytic_fast_pass(model,tasks,scene,stop,*,hole_ik_only=False,trace=None,geometry=None):
     """Use exact finite AUBO axial branches before iterative multi-start IK.
 
     Only the verified native coaxial chain is eligible. The nearest wall-clear in-limit
@@ -90,7 +90,7 @@ def _analytic_fast_pass(model,tasks,scene,stop,*,hole_ik_only=False,trace=None):
     accepted=[None]*len(tasks)
     if trace is None:trace=[[0] for _ in tasks]
     if not _native_chain(model) or len(model.lower)!=6:return accepted
-    geom=dimensions(model)
+    geom=geometry if geometry is not None else dimensions(model)
     if geom is None:return accepted
     indices=[];verified=[]
     for i,(p,r,seeds) in enumerate(tasks):
@@ -140,13 +140,26 @@ def _fast_batch(model, tasks, scene, pool, workers, stop, *, hole_ik_only=False,
     # V1 deduplicates within the fallback seed list (not against the first).
     seen=[[] for _ in tasks]
     max_seeds=max((len(t[2]) for t in tasks),default=0)
+    fallback=None
+    # A native moving-side pose already missed the analytic fast pass.
+    # Start all its independent numerical seeds together on idle workers.
+    parallel_seeds=(count==1 and pool is not None and max_seeds>=3 and
+                    isinstance(scene,_DeferredPlacement) and type(model) is AxialIK)
     for seed_index in range(max_seeds):
         stop()
         active=[i for i in pending if seed_index<len(tasks[i][2])]
         if not active:break
         work=[(tasks[i][0],tasks[i][1],tasks[i][2][seed_index:seed_index+1]) for i in active]
-        values=(pool.map(_job,work,chunksize=max(1,len(work)//(workers*4)))
-                if pool else (_solve(model,t) for t in work))
+        # Moving poses usually occupy a station alone.
+        # Consume in original seed order; ROS stays in the parent.
+        if parallel_seeds:
+            if fallback is None:
+                p,r,seeds=tasks[0]
+                fallback=iter(pool.map(_job,[(p,r,[seed]) for seed in seeds],chunksize=1))
+            values=[next(fallback)]
+        else:
+            values=(pool.map(_job,work,chunksize=max(1,len(work)//(workers*4)))
+                    if pool else (_solve(model,t) for t in work))
         verified=[]; indices=[]
         for i,candidates in zip(active,values):
             stop()
@@ -458,6 +471,14 @@ def scan(model, poses, product, robot, lo, hi, step, scene, *,
     # collision validation before they can be admitted.
     side_pose_ids = {i for i,p in enumerate(poses) if p.get("special_kind") == "visible_side"}
     side_ik_cache = {}
+    # The URDF chain is immutable for one scan. Validate its analytic
+    # dimensions once, never reuse an IK or collision verdict.
+    analytic_geometry=None
+    if moving_side and type(model) is AxialIK and len(model.lower)==6:
+        from Aubo_Axial_Analytic import dimensions
+        analytic_geometry=dimensions(model)
+    last_update=time.monotonic()
+    placements=0
     # Read-only diagnostics for camera-visible side poses. Keep the production
     # transform and admission path unchanged; report both coordinate frames.
     if side_pose_ids:
@@ -494,7 +515,11 @@ def scan(model, poses, product, robot, lo, hi, step, scene, *,
                 break
             x = float(grid[idx])
             ids = np.flatnonzero(mask(x))
-            prior_entry=copy.deepcopy(records.get(idx))
+            # Station updates only append rows. Snapshot list boundaries
+            # without recursively copying every previously verified joint.
+            previous=records.get(idx)
+            prior_entry=({k:v.copy() if isinstance(v,list) else v for k,v in previous.items()}
+                         if previous is not None else None)
             prior_diagnostic=copy.deepcopy(diagnostics.get(idx))
             counts=diagnostics.setdefault(idx,dict.fromkeys(outcome_keys,0))
             entry = records.setdefault(idx,dict(index=idx,x_m=x,reach_bound_count=len(ids),
@@ -526,14 +551,20 @@ def scan(model, poses, product, robot, lo, hi, step, scene, *,
             for displacement,chunk in chunks:
                 stop()
                 if time.monotonic()-start >= budget_s: break
+                now=time.monotonic()
+                if moving_side and now-last_update>=5.:
+                    progress(f"[ATX SIDE] X={x:.6f} m; checked {len(entry['checked_ids'])}/{scores[idx]}; "
+                             f"passed {len(entry['solutions'])}; CAD placements {placements}; "
+                             f"scan {now-start:.1f}/{budget_s:.1f}s")
+                    last_update=now
                 actual_x=x+displacement
                 def ensure_placement():
-                    nonlocal placed
+                    nonlocal placed,placements
                     if placed!=actual_x and not hole_ik_only:
                         if placed is not None and not getattr(scene,"place_verifies_previous",False):
                             scene.verify()
                         transform=product.copy();transform[0,3]=actual_x
-                        scene.place(inv@transform);placed=actual_x
+                        scene.place(inv@transform);placed=actual_x;placements+=1
                 if moving_side and getattr(scene,"atx_deferred_placement",False):
                     check_scene=_DeferredPlacement(scene,ensure_placement)
                 else:
@@ -573,7 +604,7 @@ def scan(model, poses, product, robot, lo, hi, step, scene, *,
                 if engine=="v2" and uncached:
                     proposals=_analytic_fast_pass(model,
                         [(positions[j],rs[j],[seeds[j]]) for j in uncached],
-                        check_scene,stop,hole_ik_only=hole_ik_only,trace=[trace[j] for j in uncached])
+                        check_scene,stop,hole_ik_only=hole_ik_only,trace=[trace[j] for j in uncached],geometry=analytic_geometry)
                     for j,value in zip(uncached,proposals):analytical[j]=value
                 pending=[i for i,v in enumerate(analytical) if v is None]
                 gpu={}
@@ -796,4 +827,3 @@ def main():
 
 if __name__=="__main__":
     main()
-
