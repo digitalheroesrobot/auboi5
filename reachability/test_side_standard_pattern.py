@@ -22,7 +22,12 @@ class StandardPatternTests(unittest.TestCase):
         self.assertAlmostEqual(q["spray_time_s"],q["pass_time_s"])
         guide=guide_from_preview(r,v,f,l,[1],VIEW,cfg,PROFILE,5.,lambda:None)
         self.assertTrue(guide["spray_on"].all())
-        self.assertTrue(np.any(guide["impact_faces"]<0))
+        np.testing.assert_allclose(np.ptp(q["pass_station_mm"][:,:2],axis=0),0,atol=1e-8)
+        np.testing.assert_allclose(np.ptp(q["quat_xyzw"],axis=0),0,atol=1e-8)
+        self.assertIsNone(q["d1_branch"])
+        q["pass_verified_hit"][len(q["pass_clock_s"])//2]=False
+        guide=guide_from_preview(r,v,f,l,[1],VIEW,cfg,PROFILE,5.,lambda:None)
+        self.assertTrue(guide["spray_on"].all())
         np.testing.assert_array_equal(guide["impact_faces"]>=0,q["pass_verified_hit"])
 
     def test_atx_c_pass(self):

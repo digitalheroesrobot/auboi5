@@ -426,7 +426,21 @@ def scan(model, poses, product, robot, lo, hi, step, scene, *,
     coarse_order=sorted(coarse,key=lambda i:(-scores[i],abs(i-reference),i))
     remaining=set(eligible_stations)
     ranked={}
+    d1=np.array([i for i,p in enumerate(poses) if "d1_time_s" in p],dtype=int)
+    if len(d1):
+        from D1_Vertical import check_scene
+        times=np.array([poses[i]["d1_time_s"] for i in d1])
+        preferred=float(poses[d1[0]]["d1_start_m"])
+        world=local[d1]@product[:3,:3].T+offsets[d1,None]*[1,0,0]
+        if (hole_ik_only or len(d1)<3 or not np.isfinite(times).all() or times[0]!=0
+                or np.any(np.diff(times)<=0) or np.max(np.ptp(world[:,:2],axis=0))>1e-7
+                or not all(poses[i].get("spray_on") for i in d1)):
+            raise ValueError("D1 requires a complete fixed XY continuous spray passage")
     def station_order():
+        if len(d1):
+            for i in sorted(eligible_stations,key=lambda j:(abs(grid[j]-preferred),j)):
+                yield i,False
+            return
         if moving_side:
             # Every coarse location gets a bounded probe first. Then alternate
             # filling unsampled gaps with bounded refinement of measured hits.
@@ -546,11 +560,39 @@ def scan(model, poses, product, robot, lo, hi, step, scene, *,
             counts=diagnostics.setdefault(idx,dict.fromkeys(outcome_keys,0))
             entry = records.setdefault(idx,dict(index=idx,x_m=x,reach_bound_count=len(ids),
                 checked_ids=[],solutions=[],unresolved_ids=[]))
+            if len(d1):
+                part=np.intersect1d(ids,d1)
+                ids=np.setdiff1d(ids,d1)
+                rows=[]
+                if len(part)==len(d1):
+                    starts=x+offsets[d1]
+                    points=origin[d1]+(starts-product[0,3])[:,None]*axis
+                    def bounded_stop():
+                        stop()
+                        if time.monotonic()-start>=budget_s:raise TimeoutError("D1 scan budget")
+                    try:
+                        rows=check_scene(model,scene,points,rotations[d1],times,product,inv,
+                                         starts,bounded_stop,_checked,_wall_clear)
+                    except TimeoutError as exc:
+                        if str(exc)!="D1 scan budget":raise
+                        scene.verify()
+                        interrupted=str(exc)
+                        break
+                    entry["checked_ids"].extend(part.tolist())
+                    if rows:
+                        entry["solutions"].extend(dict(row,pose_index=int(i)) for i,row in zip(d1,rows))
+                        counts["passed_poses"]+=len(rows)
+                        progress(f"[D1] X={x:.6f} m: all {len(rows)} fixed-pose knots passed on one joint branch.")
+                    else:
+                        entry["unresolved_ids"].extend(part.tolist())
+                if not len(ids):
+                    if rows:break
+                    continue
             if probe and len(ids)>16:
                 ids=ids[np.linspace(0,len(ids)-1,16,dtype=int)]
             already=set(entry["checked_ids"])
             ids=np.array([i for i in ids if int(i) not in already],dtype=int)
-            if moving_side and not probe and len(ids)>128:
+            if not len(d1) and moving_side and not probe and len(ids)>128:
                 ids=_side_detail_ids(ids,poses,entry["solutions"])
             if not len(ids): continue
             # Work in bounded chunks: CPU workers never access ROS; all scene

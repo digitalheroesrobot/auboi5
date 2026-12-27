@@ -1,0 +1,112 @@
+"""Synthetic six-axis chain and moving scene. No ROS or physical robot."""
+import unittest
+import numpy as np
+from scipy.spatial.transform import Rotation
+from Axial_IK import AxialIK
+from Aubo_Axial_Analytic import NAMES
+from D1_Vertical import paths,limits,demand
+from ATX_Pose_Feasibility import scan
+from Compute_Backend import ComputeBackend
+
+
+def fixture():
+    pi=np.pi
+    angles=[[0,0,pi],[-pi/2,-pi/2,0],[-pi,0,0],[pi,0,pi/2],[-pi/2,0,0],[pi/2,0,0],[0,0,0]]
+    offsets=[[0,0,.12],[0,.12,0],[.41,0,0],[.38,0,0],[0,.1,0],[0,-.09,0],[0,0,.12]]
+    xml='<robot>'
+    for i,(r,p) in enumerate(zip(angles,offsets)):
+        name,kind=(NAMES[i],"revolute") if i<6 else ("tip","fixed")
+        xml+=f'<joint name="{name}" type="{kind}"><child link="{i+1}"/><parent link="{i}"/>'
+        xml+='<origin xyz="%s" rpy="%s"/>'%(' '.join(map(str,p)),' '.join(map(str,r)))
+        xml+='<axis xyz="0 0 1"/><limit lower="-3.14" upper="3.14"/></joint>'
+    return AxialIK(xml+'</robot>',"0","7",NAMES)
+
+
+class Scene:
+    model=dict(joints=NAMES,limits={j:dict(has_velocity_limits=True,max_velocity=1.,
+            has_acceleration_limits=True,max_acceleration=2.) for j in NAMES})
+    def place(self,m):self.x=m[0,3]
+    def valid(self,q):return not self.block or abs(self.x-.03)>1e-7
+    def verify(self):pass
+
+
+class Tests(unittest.TestCase):
+    def setUp(self):
+        self.model=fixture()
+        p,r,*_=self.model.fk(np.array([.2,-.6,.8,.3,1.1,.7]))
+        self.t=np.linspace(0,2,65)
+        self.xyz=p+np.cos(np.pi*self.t)[:,None]*[0,0,.018]
+        self.r=np.tile(r,(len(self.t),1,1))
+
+    def test_branch_and_dynamics(self):
+        bounds=limits(Scene.model)
+        trial=paths(self.model,self.xyz,self.r,self.t,bounds,lambda:None)
+        self.assertTrue(trial)
+        for ratio,margin,q in trial:
+            self.assertLessEqual(ratio,1)
+            np.testing.assert_allclose(q,q[::-1],atol=1e-8)
+            self.assertGreater(demand(q,self.t/100,bounds),1.)
+        self.xyz[19,2]=4.
+        self.assertFalse(paths(self.model,self.xyz,self.r,self.t,bounds,lambda:None))
+
+    def test_scan_atomic(self):
+        scene=Scene()
+        poses=[dict(nozzle_mm=(1000*p-[30*t,0,0]).tolist(),quat_xyzw=Rotation.from_matrix(r).as_quat().tolist(),
+                    special_kind="visible_side",spray_on=True,conveyor_offset_m=.03*t,d1_time_s=t,d1_start_m=0.)
+               for p,r,t in zip(self.xyz,self.r,self.t)]
+        for scene.block in (False,True):
+            result=scan(self.model,poses,np.eye(4),np.eye(4),0.,.06,.06,scene,
+                        workers=1,backend=ComputeBackend("cpu",log=lambda s:None),progress=lambda s:None,
+                        joint_names=NAMES,envelope=False)
+            self.assertEqual(result["best_pass_count"],0 if scene.block else len(poses))
+            self.assertFalse(result["executable"])
+
+    def test_panel_to_full_atx_run(self):
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        from core.trajectory_x_pose import generate_sparse_controls
+        from core.visible_side_conveyor import config
+        from core.atx_cyclic_side import confirmed_run
+        from test_visible_side import panel,VIEW
+        from test_visible_side_conveyor import MOTION,BOUNDS
+        from test_standard_special_patterns import PROFILE
+        v,f=panel()
+        labels=np.ones(len(f),int)
+        robot=np.eye(4)
+        robot[:3,:3]=np.eye(3)[:,[2,0,1]]@self.r[0].T
+        robot[:3,3]=[.16,-PROFILE["standoff_mm"]*.001,.05]-robot[:3,:3]@self.xyz[16]
+        cfg=dict(config(np.eye(4),MOTION,BOUNDS),robot_base=robot.tolist(),
+                 product_frame=np.eye(4).tolist(),workspace=[0.,.5],grid_step_m=.1)
+        geo=[]
+        spec=dict(Scene.model,urdf="",base="",tip="")
+        with patch.dict("sys.modules",{"core.aubo_atx":SimpleNamespace(active=lambda:True),
+                "core.aubo_preview":SimpleNamespace(load_model=lambda _: (spec,None))}),patch("Axial_IK.AxialIK",return_value=self.model):
+            poses,_=generate_sparse_controls(v,f,labels,labels>0,[1],PROFILE,5.,
+                surface_groups={1:1},methods={1:"side_surface"},tilt_deg=45.,stop=lambda:None,
+                progress_callback=lambda _:None,geometry_callback=geo.append,side_view=VIEW,
+                side_conveyor=cfg,side_pattern="robot_sync")
+        guide=geo[0]["special_guides"][0]
+        scene=Scene()
+        scene.block=False
+        result=scan(self.model,poses,np.eye(4),robot,0.,.5,.1,scene,workers=1,
+                    backend=ComputeBackend("cpu",log=lambda s:None),progress=lambda s:None,joint_names=NAMES)
+        run=confirmed_run(result,guide,poses,None)
+        self.assertTrue(run["d1_full"])
+        self.assertEqual(len(run["poses"]),len(poses))
+        self.assertTrue(run["_special_guide"]["conveyor_ready"])
+        self.assertFalse(run["c_partial"])
+        from core.atx_route_draft import select_sampled_groups,sparse_group_records,finish_sparse_groups
+        from core.atx_catalogue import context_signature
+        from core.atx_group_availability import export_windows
+        result.update(_standard_geometry=geo[0],surface_methods={"1":"visible_side"})
+        gid=guide["group_id"]
+        run=select_sampled_groups(result,availability={gid:{}},selected_windows={})["groups"][0]
+        self.assertIn(gid,export_windows(result,{},[gid],[run]))
+        sig=context_signature(v,f,labels,labels>0,PROFILE,5.,45.)
+        records=sparse_group_records(run,1.,np.eye(4),150.,sig)
+        dense=finish_sparse_groups(records,v,f,labels,labels>0,PROFILE,5.,45.,1.,np.eye(4),.03,20.,350.)
+        np.testing.assert_allclose([r["timestamp"] for r in dense],guide["conveyor_clock_s"])
+        self.assertTrue(all(r["spray_on"] for r in dense))
+        station=next(s for s in result["stations"] if s["solutions"])
+        station["solutions"].pop(len(poses)//2)
+        self.assertIsNone(confirmed_run(result,guide,poses,None))

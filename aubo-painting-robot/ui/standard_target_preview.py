@@ -97,7 +97,7 @@ class StandardTargetPreview(QDialog):
             if pattern.get("mode") in ("conveyor_sync","robot_sync"):
                 cv=pattern.get("relative_dose_cv_percent")
                 cv_text=f"{cv:.2f}%" if cv is not None else "unavailable"
-                stats.setText(stats.text()+f"\n{'D — Robot-aware sweep' if pattern['mode']=='robot_sync' else 'C — Adaptive conveyor-synchronized'}: {pattern['stroke_count']} strokes · "
+                stats.setText(stats.text()+f"\n{'D1 — Fixed-pose vertical sweep' if pattern['mode']=='robot_sync' else 'C — Adaptive conveyor-synchronized'}: {pattern['stroke_count']} strokes · "
                     f"{pattern['station_x_span_mm']:.3f} mm station X span · {pattern['pass_time_s']:.2f}s passage · "
                     f"{pattern['peak_tcp_speed_mm_s']:.1f} mm/s peak TCP · {pattern['path_length_mm']:.1f} mm TCP travel\n"
                     f"{display_coverage:.2f}% sampled moving coverage · {pattern['uncovered_witness_count']:,} uncovered · "
@@ -157,7 +157,7 @@ class StandardTargetPreview(QDialog):
                          "Green arrows show motion; cyan arrows show nozzle aim. Enable Repeated spray passes and Coverage map to inspect the entire product passage. "
                          "IK, walls, other robots, hooks, continuous collision and dynamics still require validation. Not executable.")
         if final_pattern and pattern.get("mode") in ("conveyor_sync","robot_sync"):
-            note.setText(("D: bounded X turns. Robot reach is evaluated during ATX. " if pattern["mode"]=="robot_sync" else "C: bounded conveyor-axis tracking, local-height smooth strokes and adaptive depth. ")+
+            note.setText(("D1: fixed XY and tool orientation, continuous spray. Geometry preview only. Full joint branch and sampled collision checks require ATX. " if pattern["mode"]=="robot_sync" else "C: bounded conveyor-axis tracking, local-height smooth strokes and adaptive depth. ")+
                          "Coverage map uses all selected visible CAD witnesses; relative dose is only an uncalibrated geometric proxy. "
                          "Product-frame spray path shows the actual relative path. Non-periodic preview; no robot execution authority.")
         if result["degenerate_face_count"]:

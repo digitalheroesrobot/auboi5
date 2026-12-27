@@ -429,7 +429,7 @@ def select_sampled_groups(catalogue, *, availability=None, selected_windows=None
             surface_methods={str(p):guide["kind"] for p in guide["surface_ids"]})
         previews.append(failure["preview_route"])
     for route in [*ready,*previews]:
-        if route.get("c_partial"):continue
+        if route.get("c_partial") or route.get("d1_full"):continue
         if route["group"] in special_by_group:
             guide=special_by_group[route["group"]]
             route["_special_guide"]=guide

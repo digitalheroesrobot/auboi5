@@ -80,6 +80,9 @@ def generate(vertices,faces,labels,allowed,selected,profile,spacing,groups,metho
         for p in g["surface_ids"]:
             groups[p]=gid;methods[p]=g["kind"]
         g["group_id"]=gid
+        d1=g.get("pattern",{}).get("mode")=="robot_sync"
+        if d1 and g["pattern"].get("d1_branch") is None:
+            raise ValueError(g["pattern"].get("message","D1 requires full AUBO IK before ATX."))
         for i in g["control_indices"]:
             if g.get("cyclic_preview"):
                 face=int(g["impact_faces"][i])
@@ -90,6 +93,9 @@ def generate(vertices,faces,labels,allowed,selected,profile,spacing,groups,metho
                     special_kind=g["kind"],spray_on=bool(g["spray_on"][i]),
                     conveyor_offset_m=float(g["conveyor_clock_s"][i]*side_conveyor["conveyor_mm_s"]/1000.),
                     conveyor_unplanned=not bool(g["cad_knot_valid"][i])))
+                if d1:
+                    poses[-1].update(d1_time_s=float(g["conveyor_clock_s"][i]),
+                                     d1_start_m=g["pattern"]["d1_branch"][2])
                 continue
             j=offset;offset+=1
             poses.append(dict(pose_id=len(poses)+1,surface_id=int(result["surface_ids"][j]),group_id=gid,
@@ -171,7 +177,7 @@ def materialize(route,rows,vertices,faces,labels,allowed,profile,factor,actor,co
         target=p+d*a;face=-1;patch=guide["surface_id"]
         if guide["kind"]=="visible_side":
             target,face=guide["impact_mm"][i],int(guide["impact_faces"][i])
-            if not allowed[face] or labels[face] not in guide["surface_ids"]:
+            if face<0 or not allowed[face] or labels[face] not in guide["surface_ids"]:
                 raise ValueError("Visible Side Surface target ownership changed; regenerate.")
             patch=int(labels[face])
         elif surface is not None:

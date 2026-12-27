@@ -15,78 +15,67 @@ MAX_SAMPLES=30000
 
 
 def robot_clock(xmin,xmax,zmin,zmax,speed,pitch,margin,step,upper,phase,cfg):
-    """D: inside turns, smooth double-frequency X return in a fixed corridor."""
+    """D1. Exact reversal knots, fixed world X/Y, moving product X."""
     width=xmax-xmin
     if width<=0 or zmax<=zmin:return None
     duration=width/speed
     amplitude=(zmax-zmin)/2-min(margin,.2*(zmax-zmin))
     strokes=max(1,math.ceil(width/pitch))
-    omega=np.pi*strokes/duration
-    swing=min(.49*cfg["corridor_mm"],1.35*cfg["minimum"]/(2*omega))
-    peak=math.hypot(amplitude*omega,2*omega*swing)
-    if peak+speed>upper:return None
-    n=max(4,math.ceil((peak+speed)*duration/step)+1,strokes*32+1)
-    if n>MAX_SAMPLES:return None
-    t=np.linspace(0.,duration,n)
-    x=xmax-speed*t-swing*np.sin(2*omega*t)
-    z=(zmin+zmax)/2+(-1 if phase else 1)*amplitude*np.cos(omega*t)
-    return t,x,z,strokes,width/strokes
+    peak=math.pi*strokes*amplitude/duration
+    relative=math.hypot(peak,speed)
+    if relative>upper:return None
+    per=max(32,math.ceil(relative*duration/(strokes*step)))
+    if strokes*per+1>2048:return None
+    t=np.linspace(0.,duration,strokes*per+1)
+    z=(zmin+zmax)/2+(-1.)**phase*amplitude*np.cos(np.pi*np.arange(len(t))/per)
+    return t,xmax-speed*t,z,strokes,width/strokes
 
 
 def robot_probe(cfg):
-    """Return a ranking heuristic only. All ATX scene checks remain mandatory."""
+    """Geometry-only previews lack a base. ATX requires a complete branch."""
     if "robot_base" not in cfg:return None
+    from core import compute_backend
     from core.aubo_atx import active
-    if not active():return None
+    if not active():raise ValueError("D1 requires the AUBO simulation model")
     from core.aubo_preview import load_model
     from pathlib import Path
     from Axial_IK import AxialIK
-    from Aubo_Axial_Analytic import dimensions,axial_branches,TURN
+    from D1_Vertical import paths,limits
+    from ATX_Pose_Feasibility import x_grid
+    from scipy.spatial.transform import Rotation
     spec,_=load_model(Path(__file__).resolve().parents[2])
     model=AxialIK(spec["urdf"],spec["base"],spec["tip"],spec["joints"])
-    geom=dimensions(model)
-    robot=np.linalg.inv(np.asarray(cfg["robot_base"]))
+    bounds=limits(spec)
+    robot=np.asarray(cfg["robot_base"])
+    inv=np.linalg.inv(robot)
     product=np.asarray(cfg["product_frame"])
-    def score(local,aim,t,cancel):
-        idx=np.unique(np.linspace(0,len(t)-1,min(25,len(t)),dtype=int))
-        xyz=local[idx]@product[:3,:3].T/1000+product[:3,3]
-        xyz[:,0]=cfg["conveyor_mm_s"]*t[idx]/1000+xyz[:,0]-product[0,3]
-        rot=robot[:3,:3]@product[:3,:3]
-        rotations=np.zeros((len(idx),3,3))
-        rotations[:,:,2]=aim[idx]@rot.T
-        lo,hi=cfg["workspace"]
-        hi-=cfg["conveyor_mm_s"]*t[-1]/1000
-        if hi<lo:return (0.,-1e9)
-        center=np.clip(np.asarray(cfg["robot_base"])[0,3]-np.median(xyz[:,0]),lo,hi)
-        best=(0.,-1e9)
-        for start in np.unique(np.clip(center+np.array([-.25,0.,.25]),lo,hi)):
-            q=model.center.copy()
-            count=0;peak=0.;prev=None
-            for i,(point,r) in enumerate(zip((xyz+[start,0,0])@robot[:3,:3].T+robot[:3,3],rotations)):
-                cancel()
-                if geom is None:
-                    sol=model.solve(point,r,q)
-                    choices=[] if sol is None else [sol[0]]
-                else:
-                    choices=axial_branches(model,point,r,geom,q[-1])
-                valid=[]
-                for u in choices:
-                    u=u+TURN*np.rint((q-u)/TURN)
-                    if np.all((u>=model.lower)&(u<=model.upper)):valid.append(u)
-                if not valid:
-                    prev=None
-                    continue
-                old=q
-                q=min(valid,key=lambda u:np.linalg.norm(u-old))
-                count+=1
-                if i:
-                    dt=t[idx[i]]-t[idx[i-1]]
-                    rate=(q-old)/dt
-                    if prev is not None:peak=max(peak,float(np.max(abs(rate-prev)))/dt)
-                    prev=rate
-            best=max(best,(count/len(idx),-peak))
+    grid=x_grid(*cfg["workspace"],cfg["grid_step_m"])
+    def search(local,aim,vertical,t,cancel):
+        offset=cfg["conveyor_mm_s"]*t/1000
+        xyz=local@product[:3,:3].T/1000+product[:3,3]
+        xyz[:,0]+=offset-product[0,3]
+        if np.max(np.ptp(xyz[:,:2],axis=0))>1e-7:return None
+        r=inv[:3,:3]@product[:3,:3]@Rotation.from_quat(periodic_quaternions(aim,vertical)).as_matrix()
+        valid=grid[grid+offset[-1]<=grid[-1]+1e-9]
+        if not len(valid):return None
+        center=robot[0,3]-xyz[0,0]
+        # Spread the first attempts across the grid, then exhaust remaining X.
+        sample=np.unique(np.linspace(0,len(valid)-1,min(13,len(valid)),dtype=int))
+        order=sorted(sample,key=lambda i:abs(valid[i]-center))
+        tried=set(order)
+        best=None
+        for j,i in enumerate(order+[i for i in range(len(valid)) if i not in tried]):
+            cancel()
+            if best is not None and j>=len(order):break
+            start=valid[i]
+            points=(xyz+[start,0,0])@inv[:3,:3].T+inv[:3,3]
+            choices=paths(model,points,r,t,bounds,cancel)
+            if choices:
+                ratio,margin,_=choices[0]
+                key=(ratio,-margin,float(start))
+                if best is None or key<best:best=key
         return best
-    return score
+    return search
 
 
 def sweep_clock(xmin,xmax,zmin,zmax,speed,pitch,margin,step,upper,phase=0,*,longitudinal_margin=None):
@@ -397,6 +386,11 @@ def generate(result,regional,v,f,p,fi,weights,mask,axis,vertical,outward,
     probe=robot_probe(config) if robot_mode else None
     def unavailable(message):
         return dict(status="STANDARD_PATTERN_UNAVAILABLE",executable=False,mode=mode,message=message)
+    if robot_mode and "product_frame" in config:
+        vertical=np.asarray(config["product_frame"])[:3,:3].T[:,2]
+        normal=np.cross(axis,vertical)
+        outward=normal if normal@outward>=0 else -normal
+        if abs(outward@camera.direction)<.1:return unavailable("D1 requires a vertical side view.")
     speed=float(config["conveyor_mm_s"]);upper=float(config["maximum"])
     lower=float(config["minimum"]);pitch=float(result["pitch_mm"])
     d=float(profile["standoff_mm"])
@@ -445,6 +439,7 @@ def generate(result,regional,v,f,p,fi,weights,mask,axis,vertical,outward,
         seen.add(key)
         entry=center-x[0]-span/2
         fields=("ray-depth guided",) if motion=="local" else (("ray-depth guided","envelope guided") if recovery else ("adaptive","full-CAD envelope"))
+        if robot_mode:fields=("fixed 0","fixed 25","fixed 50")
         for field in fields:
             cancel()
             aim=np.broadcast_to(-outward,(len(t),3)).copy()
@@ -454,7 +449,7 @@ def generate(result,regional,v,f,p,fi,weights,mask,axis,vertical,outward,
                 depth=depth_field(x,z,p,axis,vertical,outward,d+50.+clearance,float(t[1]-t[0]),
                                   tree=depth_tree,depths=depths)
             else:
-                depth=np.full(len(t),mesh_max+d+clearance)
+                depth=np.full(len(t),mesh_max+d+clearance+(float(field.split()[-1]) if robot_mode else 0.))
             if recovery:
                 aim=guided_pose_field(x,z,p,normals[fi],axis,vertical,outward,depth,float(t[1]-t[0]),depth_tree)
             local=x[:,None]*axis+z[:,None]*vertical+depth[:,None]*outward
@@ -487,7 +482,7 @@ def generate(result,regional,v,f,p,fi,weights,mask,axis,vertical,outward,
             stage_seconds["mechanical"]+=time.perf_counter()-begin
             if not mechanical.all() or np.max(rates)>upper+1e-8:continue
             fast=np.r_[rates[0],np.minimum(rates[:-1],rates[1:]),rates[-1]]>=lower-1e-8
-            eligible=np.flatnonzero(fast)
+            eligible=np.arange(len(t)) if robot_mode else np.flatnonzero(fast)
             active=np.zeros(len(t),bool);hit_distance=np.full(len(t),np.nan)
             if len(eligible):
                 begin=time.perf_counter()
@@ -498,22 +493,19 @@ def generate(result,regional,v,f,p,fi,weights,mask,axis,vertical,outward,
                 rows=eligible[ok];active[rows]=True
                 hit_distance[rows]=np.linalg.norm(hits[ok]-local[rows],axis=1)
                 stage_seconds["spray"]+=time.perf_counter()-begin
-            active[0]=False;active[-1]=False
+            if not robot_mode:active[0]=False;active[-1]=False
             if not active.any():continue
+            if robot_mode and probe is not None:
+                # AT2 requires real surface witnesses for every materialized row.
+                if np.linalg.norm(np.diff(local,axis=0),axis=1).sum()/t[-1]<lower:continue
             begin=time.perf_counter()
-            covered,coverage=_coverage(dict(nozzle_mm=local,direction=aim,spray_on=active),
+            covered,coverage=_coverage(dict(nozzle_mm=local,direction=aim,spray_on=np.ones_like(active) if robot_mode else active),
                 p,fi,weights,normals,surface,profile,cancel,tree=coverage_tree)
             stage_seconds["coverage"]+=time.perf_counter()-begin
             # If exact coverage is already worse, dose cannot change its
             # rank. Retain every viable candidate for fail-closed fallback.
             rank0=(bool(covered.all()),round(coverage,8))
-            if robot_mode:
-                reach,neg_acc=probe(local,aim,t,cancel) if probe else (1.,0.)
-                edges=np.flatnonzero(np.diff(np.r_[False,active,False])).reshape(-1,2)
-                longest=max(t[b-1]-t[a] for a,b in edges)
-                accel=float(np.max(np.linalg.norm(np.diff(station,n=2,axis=0),axis=1)))/(t[1]-t[0])**2
-                quality=coverage+min(longest,10.)-min(25.,accel/100.)+max(-30.,neg_acc)
-                rank0=(reach,quality)
+            if robot_mode:rank0=(bool(active.all()),*rank0)
             candidates.append((rank0,t,local,station,aim,active,covered,coverage,hit_distance,
                                distances,rates,entry,strokes,actual_pitch,field+" / "+motion,phase,mechanical))
             if best is None or rank0>best:
@@ -581,13 +573,15 @@ def generate(result,regional,v,f,p,fi,weights,mask,axis,vertical,outward,
     # If the final original full-resolution mechanical check rejects all of
     # those, fall back to the next exact-coverage tier, never waive the check.
     winner=None
+    branch=None
+    skip=int(config.get("d1_skip",0)) if robot_mode else 0
     for tier in sorted({a[0] for a in candidates},reverse=True):
         ranked=[]
         for a in candidates:
             if a[0]!=tier:continue
             _,t,local,station,aim,active,covered,coverage,hit_distance,distances,rates,entry,strokes,actual_pitch,field,phase,mechanical=a
             begin=time.perf_counter()
-            cv,mean=dose_proxy(p,normals[fi],weights,local,aim,t,active,profile,cancel)
+            cv,mean=dose_proxy(p,normals[fi],weights,local,aim,t,np.ones_like(active) if robot_mode else active,profile,cancel)
             stage_seconds["dose"]+=time.perf_counter()-begin
             # Ignore floating-point drift in constant-X trajectories.
             # At equal coverage and span, prefer uniform deposition, then
@@ -599,29 +593,32 @@ def generate(result,regional,v,f,p,fi,weights,mask,axis,vertical,outward,
         for _,a,cv,mean in sorted(ranked,key=lambda q:q[0],reverse=True):
             _,t,local,station,aim,active,covered,coverage,hit_distance,distances,rates,entry,strokes,actual_pitch,field,phase,mechanical=a
             cancel()
-            progress_event(progress,"geometry","C: final full-resolution CAD validation.")
+            progress_event(progress,"geometry",f"{mode}: final full-resolution CAD validation.")
             begin=time.perf_counter()
             exact,_,_,_=check(local,aim,False,d,surface,camera,allowed,normals,cancel)
             stage_seconds["final"]+=time.perf_counter()-begin
             checked_count+=len(local)
+            if exact.all() and probe is not None:
+                branch=probe(local,aim,vertical,t,cancel)
+                if branch is None:continue
+                if skip:
+                    skip-=1
+                    continue
             if exact.all():
                 mechanical=exact
                 winner=True
                 break
         if winner:break
     elapsed=time.perf_counter()-started
-    progress(f"[C PROFILE] total={elapsed:.3f}s; candidates={tried}; plane_rows={plane_count}; "
+    progress(f"[{mode} PROFILE] total={elapsed:.3f}s; candidates={tried}; plane_rows={plane_count}; "
              f"full_mechanical_rows={checked_count}; spray_rows={spray_count}; "
              + "; ".join(f"{k}={v:.3f}s" for k,v in stage_seconds.items()))
+    if not winner and probe is not None:return unavailable("D1: no full vertical passage passed CAD, IK and joint dynamics checks on the configured X grid.")
     if not winner:return unavailable("No conveyor-synchronised candidate passed sampled gun-clearance, TCP speed and verified spray-interval checks.")
     # D keeps the selected motion and sprays continuously, even off target.
     verified=active
     if robot_mode:
         active=np.ones(len(t),bool)
-        covered,coverage=_coverage(dict(nozzle_mm=local,direction=aim,spray_on=active),
-            p,fi,weights,normals,surface,profile,cancel,tree=coverage_tree)
-        cv,mean=dose_proxy(p,normals[fi],weights,local,aim,t,active,profile,cancel)
-        elapsed=time.perf_counter()-started
     duration=float(t[-1])
     regional_winner=field.startswith("CAD regional")
     if regional_winner:
@@ -639,7 +636,7 @@ def generate(result,regional,v,f,p,fi,weights,mask,axis,vertical,outward,
     on=active[:-1]&active[1:];spray_seconds=float(np.diff(t)[on].sum())
     source=np.asarray(regional["source_indices"] if "source_indices" in regional else
                       np.flatnonzero(np.isin(result["face_ids"],fi)),dtype=int)
-    return dict(status="STANDARD_PATTERN_PREVIEW",algorithm="ROBOT_SYNC_SIDE" if robot_mode else "ADAPTIVE_CONVEYOR_SYNCHRONIZED_SIDE",
+    return dict(status="STANDARD_PATTERN_PREVIEW",d1_branch=branch,algorithm="D1_FIXED_VERTICAL" if robot_mode else "ADAPTIVE_CONVEYOR_SYNCHRONIZED_SIDE",
         executable=False,mode=mode,periodic=False,nozzle_mm=station,direction=aim,
         quat_xyzw=quaternions,control_rows=starts,stroke_starts=stroke_rows,
         stroke_count=strokes,spray_on=active,clock_s=t,cycle_time_s=duration,

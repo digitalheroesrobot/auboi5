@@ -136,7 +136,10 @@ def select(catalogue,guide,poses,window):
     full=bool(ids and passed==ids and eligible)
     route["all_independent_poses_passed"]=full
     reason=metrics(guide)["status"]+f" Moving sparse controls: {len(passed)}/{len(ids)} passed; {len(attempted-passed)} unresolved; {len(ids-attempted)} not checked."
-    if full:reason+=" All independent poses passed; continuous motion not validated."
+    if full and guide["pattern"].get("mode")=="robot_sync":
+        missing=int(np.sum(guide["impact_faces"]<0))
+        reason+=f" D1 preview only. {missing} rows lack a verified surface target. Full draft requirements were not met."
+    elif full:reason+=" All independent poses passed; continuous motion not validated."
     pattern=guide["pattern"]
     if pattern.get("mode") in ("conveyor_sync","robot_sync"):
         route["side_pattern"]=pattern["mode"]
@@ -157,6 +160,7 @@ def confirmed_run(catalogue,guide,poses,window,*,choice=None):
             or catalogue.get("executable") is not False):
         return None
     label="D" if guide["pattern"]["mode"]=="robot_sync" else "C"
+    d1=label=="D"
     gid=guide["group_id"]
     ids=[j for j,p in enumerate(poses) if p["group_id"]==gid]
     source=[poses[i] for i in ids]
@@ -169,6 +173,10 @@ def confirmed_run(catalogue,guide,poses,window,*,choice=None):
     station=xyz+1000*offset[:,None]*np.asarray(cfg["axis"])
     x=station@np.asarray(cfg["axis"])
     active=np.asarray(guide["spray_on"]) & guide["cad_knot_valid"] & (guide["impact_faces"]>=0)
+    if d1:
+        # A turn can have zero world velocity. Missing target ownership
+        # remains preview-only until the downstream surface checks support it.
+        if not np.all(active) or np.any(guide["impact_faces"]<0):return None
     for j,p in enumerate(source):
         if (p.get("special_point_index")!=j or not p.get("spray_on") or p.get("conveyor_unplanned")
                 or not abs(p.get("conveyor_offset_m",np.inf)-offset[j])<=1e-9):
@@ -179,6 +187,10 @@ def confirmed_run(catalogue,guide,poses,window,*,choice=None):
     tcp=np.linalg.norm(np.diff(station,axis=0),axis=1)/dt
     edge=(guide["cad_segment_valid"] & (ds>1e-5) & (speed>=cfg["minimum"])
           & (speed<=cfg["maximum"]+1e-9) & (tcp>=cfg["minimum"]) & (tcp<=cfg["maximum"]+1e-9))
+    if d1:
+        if not np.allclose(guide["quat_xyzw"],guide["quat_xyzw"][0],atol=1e-7,rtol=0):return None
+        edge=guide["cad_segment_valid"] & (ds>1e-5) & (speed<=cfg["maximum"]+1e-9) & (tcp<=cfg["maximum"]+1e-9)
+        if ds.sum()/t[-1]<cfg["minimum"]-1e-8:return None
     distance=np.r_[0.,np.cumsum(ds)]
     grid=catalogue["world_x_m"]
     lo,hi=window if window is not None else (0,len(grid)-1)
@@ -193,10 +205,15 @@ def confirmed_run(catalogue,guide,poses,window,*,choice=None):
         for sol in s["solutions"]:
             i=sol["pose_index"]
             if i not in checked or i not in by_index:continue
+            if d1 and not (0<=sol.get("d1_ratio",np.inf)<=1 and sol.get("d1_margin_rad",0)>0):continue
             j=by_index[i]
             actual=grid[k]+offset[j]
             if active[j] and actual<=grid[hi]+1e-9 and abs(sol.get("actual_world_x_m",np.inf)-actual)<=1e-9:
                 passed[j]=True
+        if d1:
+            if n<=2048 and passed.all() and edge.all() and np.ptp(x)<1e-5:
+                spans.append((int(k),0,n-1))
+            continue
         # All knots must fit the AT2 row cap and the original X corridor.
         # Never splice adjacent stations or bridge OFF / unknown edges.
         a=0
@@ -248,6 +265,11 @@ def confirmed_run(catalogue,guide,poses,window,*,choice=None):
     for kind,checks in (("rows",reasons),("edges",edge_reasons)):
         for name,mask in checks.items():
             if mask.any():lines.append(f"{name}: {mask.sum()} {kind} (first at {np.flatnonzero(mask)[0]+1})")
+    if d1:
+        peak=max(sol["d1_ratio"] for sol in station_record["solutions"] if sol["pose_index"] in by_index)
+        lines=[f"D1 full passage · {n}/{n} sampled poses · X {grid[k]:.5f} m",
+               f"Peak sampled joint demand {100*peak:.1f}% of profile limits · {guide['pattern']['sampled_swept_coverage_percent']:.2f}% sampled coverage",
+               "Fixed tool pose, continuous spray, one IK branch. AT2/3/4 validation required."]
     part=slice(a,b+1)
     clock=t[part]-t[a]
     start=float(grid[k]+offset[a])
@@ -264,11 +286,12 @@ def confirmed_run(catalogue,guide,poses,window,*,choice=None):
              conveyor_drift_mm=x[part]-x[a],cad_segment_valid=guide["cad_segment_valid"][a:b],
              conveyor_status=f"{label} PARTIAL · {len(selected)}/{n} consecutive spray-on controls at passage X={grid[k]:.6f} m. "
                               "Remaining controls excluded. AT2/3/4 validation required; coating coverage not certified.")
+    if d1:g["conveyor_status"]=" ".join(lines)
     patches=guide["surface_ids"]
     menu=[(key,f"{label} · rows {i+1}–{j+1} · {distance[j]-distance[i]:.1f} mm · "
                f"{t[j]-t[i]:.3f} s · X {grid[h]+offset[i]:.5f}–{grid[h]+offset[j]:.5f} m")
           for key in options for h,i,j in [key]]
-    return dict(group=gid,start_x_m=start,end_x_m=end,passage_index=k,c_partial=True,side_pattern=guide["pattern"]["mode"],
+    return dict(group=gid,start_x_m=start,end_x_m=end,passage_index=k,c_partial=not d1,d1_full=d1,side_pattern=guide["pattern"]["mode"],
                 c_options=menu,c_choice=(k,a,b),run_analysis="\n".join(lines),
                 explicit_window=window is not None,total=n,poses=selected,source_poses=selected,
                 remaining_controls=[p for p in source if p["pose_id"] not in kept],

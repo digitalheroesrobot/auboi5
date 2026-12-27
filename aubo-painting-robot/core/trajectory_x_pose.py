@@ -260,8 +260,8 @@ def generate_and_scan(vertices,faces,labels,allowed,selected,profile,spacing,pro
         from core.visible_side_conveyor import config
         side_conveyor=config(product,motion,side_speed_bounds)
         if side_pattern=="robot_sync":
-            side_conveyor.update(robot_base=np.asarray(robot).tolist(),product_frame=np.asarray(product).tolist(),
-                                 workspace=[float(motion["workspace_x_min_m"]),float(motion["workspace_x_max_m"])])
+            side_conveyor.update(d1_skip=0,robot_base=np.asarray(robot).tolist(),product_frame=np.asarray(product).tolist(),
+                                 grid_step_m=float(motion["workspace_x_resolution_mm"])/1000.,workspace=[float(motion["workspace_x_min_m"]),float(motion["workspace_x_max_m"])])
     if manual_records is None and "side_surface" in methods.values():
         from core.atx_side_surface import schedule_config,separate_side_assignments
         side_config=schedule_config(motion,side_speed_bounds)
@@ -323,6 +323,33 @@ def generate_and_scan(vertices,faces,labels,allowed,selected,profile,spacing,pro
             cone=float(profile["spray_cone_angle_deg"]);cone_limit(cone)
             request["electrostatic_cone_deg"]=cone
         result=run_scan(request,vertices,faces,directory,cancel_event,progress_callback)
+        if side_conveyor is not None and side_pattern=="robot_sync":
+            # Retry a different complete clock/depth only after all sampled
+            # placements of the previous candidate failed. Share scan budget.
+            for skip in (1,2):
+                ids={i for i,p in enumerate(poses) if "d1_time_s" in p}
+                if not ids or result.get("interruption_reason") or any(
+                    ids.issubset({r["pose_index"] for r in station["solutions"] if "d1_ratio" in r})
+                    for station in result["stations"]):break
+                request["budget_s"]-=float(result["elapsed_s"])
+                if request["budget_s"]<=0:break
+                stop()
+                progress_callback(f"[D1] No full passage. Trying alternative {skip}.")
+                cfg=dict(side_conveyor,d1_skip=skip)
+                geometry=[]
+                try:
+                    trial,loss=generate_sparse_controls(vertices,faces,labels,allowed,selected,profile,spacing,
+                        surface_groups=surface_groups,methods=methods,tilt_deg=tilt_deg,stop=stop,
+                        progress_callback=progress_callback,geometry_callback=geometry.append,
+                        side_vertical=np.asarray(product)[:3,:3].T@[0.,0.,1.],hole_entry_views=hole_entry_views,
+                        side_view=side_view,side_conveyor=cfg,side_pattern=side_pattern)
+                except ValueError as exc:
+                    if not str(exc).startswith("D1: no full vertical passage"):raise
+                    break
+                preview_callback(trial)
+                request["poses"]=trial
+                result=run_scan(request,vertices,faces,directory,cancel_event,progress_callback)
+                standard_geometry,poses,rejected,side_conveyor=geometry,trial,loss,cfg
     else:
         with tempfile.TemporaryDirectory(prefix=robot_name+"_atx_") as tmp:
             root=Path(tmp)
