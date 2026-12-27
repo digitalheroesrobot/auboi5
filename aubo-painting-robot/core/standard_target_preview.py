@@ -349,95 +349,84 @@ def build_standard_target_preview(vertices, faces, labels, allowed, selected, pr
     nozzle=surface+d*normal
     gun_collision_removed=0
     gun_standoff_adjusted=0
+    spray_ray_removed=0
     gun_standoff_extra_mm=np.zeros(len(chosen),dtype=float)
     if len(chosen):
-        # Check the complete configured sprayer envelope (nozzle and rear body),
-        # not merely the TCP/nozzle point. Preserve each original impact point
-        # and spray axis while retracting in 10 mm increments up to +100 mm.
+        # One shared CAD locator/envelope serves both body-clearance and
+        # spray-axis checks. Validate each candidate once, rather than
+        # running a second ray pass over the same waypoint set.
         from core.fast_paint_coverage import VTKSurface
         gun_collision_surface=side_collision_surface or VTKSurface(v,f,profile,1.,solid_gun=True)
-        candidates=np.arange(len(chosen),dtype=int)
-        keep=np.ones(len(chosen),bool)
-        for local_index in candidates:
-            if cancel_event.is_set():raise RuntimeError("Standard waypoint preview cancelled.")
+        keep=np.ones(len(chosen),dtype=bool)
+        epsilon=max(4*gun_collision_surface.tol,1e-4)
+        base_control=len(circle_controls)+len(special_controls)
+
+        for local_index in range(len(chosen)):
+            if cancel_event.is_set():
+                raise RuntimeError("Standard waypoint preview cancelled.")
+
             axis=-normal[local_index]
-            if not gun_collision_surface.collides(nozzle[local_index],axis):
-                continue
-            accepted=False
-            for extra_mm in range(10,101,10):
-                if cancel_event.is_set():raise RuntimeError("Standard waypoint preview cancelled.")
-                candidate_nozzle=surface[local_index]+(d+extra_mm)*normal[local_index]
-                if gun_collision_surface.collides(candidate_nozzle,axis):
-                    continue
-                # The spray ray must reach the original impact point first;
-                # a different CAD face or an earlier obstruction is rejected.
-                hit=gun_collision_surface.first_hit(
-                    candidate_nozzle,
-                    surface[local_index]+normal[local_index]*max(4*gun_collision_surface.tol,1e-4))
-                if hit is None:
-                    continue
-                hit_point,hit_face=hit
-                expected_face=int(ids[chosen[local_index]])
-                hit_patch=(0<=int(hit_face)<len(labels) and labels[int(hit_face)]==labels[expected_face])
-                hit_at_target=np.linalg.norm(hit_point-surface[local_index])<=max(4*gun_collision_surface.tol,0.05)
-                if hit_patch and hit_at_target:
-                    nozzle[local_index]=candidate_nozzle
-                    gun_standoff_extra_mm[local_index]=float(extra_mm)
-                    gun_standoff_adjusted+=1
-                    accepted=True
-                    break
-            if not accepted:
+            candidate_nozzle=nozzle[local_index]
+            extra_mm=0
+            clear=not gun_collision_surface.collides(candidate_nozzle,axis)
+
+            # Preserve the original impact and spray direction. Only retract
+            # along the same normal, in 10 mm increments, up to +100 mm.
+            if not clear:
+                for extra_mm in range(10,101,10):
+                    if cancel_event.is_set():
+                        raise RuntimeError("Standard waypoint preview cancelled.")
+                    candidate_nozzle=surface[local_index]+(d+extra_mm)*normal[local_index]
+                    if not gun_collision_surface.collides(candidate_nozzle,axis):
+                        clear=True
+                        break
+
+            if not clear:
                 keep[local_index]=False
-        gun_collision_removed=int(np.count_nonzero(~keep))
-        if gun_collision_removed:
-            removed_global=len(circle_controls)+len(special_controls)+np.flatnonzero(~keep)
+                gun_collision_removed+=1
+                continue
+
+            # The spray-axis ray must intersect the intended target patch at
+            # the original impact point as its first CAD hit. Extend slightly
+            # INTO the surface so a valid endpoint is not left outside CAD.
+            hit=gun_collision_surface.first_hit(
+                candidate_nozzle,
+                surface[local_index]-normal[local_index]*epsilon)
+            if hit is None:
+                keep[local_index]=False
+                spray_ray_removed+=1
+                continue
+
+            hit_point,hit_face=hit
+            expected_face=int(ids[chosen[local_index]])
+            same_patch=(0<=int(hit_face)<len(labels)
+                        and labels[int(hit_face)]==labels[expected_face])
+            reaches_target=(np.linalg.norm(hit_point-surface[local_index])
+                            <=max(4*gun_collision_surface.tol,0.05))
+            if not (same_patch and reaches_target):
+                keep[local_index]=False
+                spray_ray_removed+=1
+                continue
+
+            if extra_mm:
+                nozzle[local_index]=candidate_nozzle
+                gun_standoff_extra_mm[local_index]=float(extra_mm)
+                gun_standoff_adjusted+=1
+
+        removed=~keep
+        if removed.any():
+            removed_global=base_control+np.flatnonzero(removed)
             owner[np.isin(owner,removed_global)]=-1
             chosen=chosen[keep]
             normal=normal[keep]
             surface=surface[keep]
             nozzle=nozzle[keep]
             gun_standoff_extra_mm=gun_standoff_extra_mm[keep]
-        progress_event(progress_callback,"geometry",
-            f"Full sprayer clearance: {gun_standoff_adjusted:,} waypoints retracted in 10 mm steps (maximum +100 mm); {gun_collision_removed:,} still-colliding or occluded waypoints removed; {len(candidates)-gun_collision_removed:,} retained.")
 
-    # The nozzle-direction arrow represents the physical spray axis. Its ray
-    # must reach the intended target as its FIRST CAD intersection. A hit on
-    # another face before the target means this waypoint is geometrically blocked.
-    spray_ray_removed=0
-    if len(chosen):
-        ray_keep=np.ones(len(chosen),dtype=bool)
-        ray_surface=gun_collision_surface if len(chosen) and 'gun_collision_surface' in locals() else None
-        if ray_surface is None:
-            from core.fast_paint_coverage import VTKSurface
-            ray_surface=VTKSurface(v,f,profile,1.,solid_gun=True)
-        for local_index in range(len(chosen)):
-            if cancel_event.is_set():raise RuntimeError("Standard waypoint preview cancelled.")
-            epsilon=max(4*ray_surface.tol,1e-4)
-            hit=ray_surface.first_hit(
-                nozzle[local_index],
-                surface[local_index]-normal[local_index]*epsilon)
-            if hit is None:
-                ray_keep[local_index]=False
-                continue
-            hit_point,hit_face=hit
-            expected_face=int(ids[chosen[local_index]])
-            same_patch=(0<=int(hit_face)<len(labels)
-                        and labels[int(hit_face)]==labels[expected_face])
-            reaches_target=np.linalg.norm(hit_point-surface[local_index])<=max(4*ray_surface.tol,0.05)
-            if not (same_patch and reaches_target):
-                ray_keep[local_index]=False
-        spray_ray_removed=int(np.count_nonzero(~ray_keep))
-        if spray_ray_removed:
-            removed_global=len(circle_controls)+len(special_controls)+np.flatnonzero(~ray_keep)
-            owner[np.isin(owner,removed_global)]=-1
-            chosen=chosen[ray_keep]
-            normal=normal[ray_keep]
-            surface=surface[ray_keep]
-            nozzle=nozzle[ray_keep]
-            gun_standoff_extra_mm=gun_standoff_extra_mm[ray_keep]
         progress_event(progress_callback,"geometry",
-            f"Spray-axis arrow visibility: {spray_ray_removed:,} waypoints removed because the arrow ray did not reach its intended CAD target as the first intersection.")
-
+            f"Sprayer validation: {gun_standoff_adjusted:,} waypoints retracted in 10 mm steps (maximum +100 mm); "
+            f"{gun_collision_removed:,} unrecoverable body collisions and {spray_ray_removed:,} blocked spray rays removed; "
+            f"{len(chosen):,} retained.")
     # Build a proper right-handed tool frame with +Z pointing toward CAD.
     z=-normal
     ref=np.eye(3)[np.argmin(abs(z),axis=1)]
