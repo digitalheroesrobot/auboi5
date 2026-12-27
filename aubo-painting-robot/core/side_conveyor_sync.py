@@ -218,6 +218,40 @@ def separated_rows(local,aim,outward,mesh_max,d,surface,profile):
     return parallel & (depth>=d+max(4*surface.tol,1e-5)) & (depth-front>2*tolerance)
 
 
+def spray_clock(t,xyz,aim,active,axis,cfg):
+    """Propose a smoother clock BEFORE ATX checks, never edit saved arrivals.
+
+    Curvature includes the displacement of a virtual point 320 mm up the
+    spray axis. The 150 mm/s² planning allowance is a heuristic, not a
+    replacement for joint bounds, AT2 or AT4.
+    """
+    dt=np.diff(t).copy()
+    ds=np.linalg.norm(np.diff(xyz,axis=0),axis=1)
+    on=active[:-1]&active[1:]&(ds>1e-5)
+    starts,ends=np.flatnonzero(np.diff(np.r_[False,on,False])).reshape(-1,2).T
+    v=float(cfg["conveyor_mm_s"])
+    cap=min(float(cfg["preferred"]),float(cfg["maximum"])-v)
+    if cap<=cfg["minimum"]:return t
+    for i,j in zip(starts,ends):
+        if j-i<3:continue
+        length=ds[i:j]
+        path=np.c_[xyz[i:j+1],320.*aim[i:j+1]]
+        tangent=np.diff(path,axis=0)/length[:,None]
+        curvature=2*np.linalg.norm(np.diff(tangent,axis=0),axis=1)/(length[1:]+length[:-1])
+        # Bound both tangential acceleration and normal acceleration.
+        accel=150.
+        rate=np.clip(np.sqrt(accel/np.maximum(curvature,1e-10)),cfg["minimum"],cap)
+        rate=np.r_[rate[0],rate,rate[-1]]
+        s=np.r_[0.,length.cumsum()]
+        for _ in range(2):
+            rate=np.sqrt(np.minimum.accumulate(rate**2-2*accel*s)+2*accel*s)[::-1]
+            s=s[-1]-s[::-1]
+        proposed=2*length/(rate[1:]+rate[:-1])
+        # Never accelerate past the original proposal or its angular cap.
+        dt[i:j]=np.maximum(dt[i:j],proposed)
+    return np.r_[0.,dt.cumsum()]
+
+
 def retime_regional(route,axis,config,step):
     """Retain regional CAD geometry and time it in the moving world frame.
 
@@ -416,6 +450,7 @@ def generate(result,regional,v,f,p,fi,weights,mask,axis,vertical,outward,
             timed=retime_regional(route,axis,config,step)
             if timed is not None:
                 t,local,aim,active,regional_starts=timed
+                t=spray_clock(t,local,aim,active,axis,config)
                 regional_starts_by_clock[id(t)]=regional_starts
                 entry=center-float((local[0]@axis))
                 station=local+(entry+speed*t)[:,None]*axis
