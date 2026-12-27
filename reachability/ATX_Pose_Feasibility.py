@@ -374,6 +374,11 @@ def scan(model, poses, product, robot, lo, hi, step, scene, *,
                for i,score in enumerate(scores) if not score}
     passed = [[] for _ in poses]
     hints = {}
+    # Request-local IK candidate cache for camera-visible side poses only.
+    # Cached joints still pass exact CPU FK, wall clearance and current-station
+    # collision validation before they can be admitted.
+    side_pose_ids = {i for i,p in enumerate(poses) if p.get("special_kind") == "visible_side"}
+    side_ik_cache = {}
     pool = ProcessPoolExecutor(max_workers=workers,mp_context=multiprocessing.get_context("spawn"),
                                initializer=_init,initargs=(model,)) if workers>1 else None
     interrupted=None
@@ -414,8 +419,35 @@ def scan(model, poses, product, robot, lo, hi, step, scene, *,
                 positions=origin[chunk]+(actual_x-product[0,3])*axis
                 rs=rotations[chunk]
                 seeds=[hints.get(int(i),scene.arm) for i in chunk]
-                analytical=(_analytic_fast_pass(model,[(p,r,[seed]) for p,r,seed in zip(positions,rs,seeds)],
-                              scene,stop,hole_ik_only=hole_ik_only) if engine=="v2" else [None]*len(chunk))
+                analytical=[None]*len(chunk)
+                cached_indices=[]
+                if engine=="v2" and side_pose_ids:
+                    for j,pose_index in enumerate(chunk):
+                        pose_index=int(pose_index)
+                        if pose_index not in side_pose_ids:continue
+                        key=(np.asarray(positions[j],dtype=np.float64).tobytes()+
+                             np.asarray(rs[j],dtype=np.float64).tobytes())
+                        candidate=side_ik_cache.get(key)
+                        if candidate is None:continue
+                        # Do not reuse a previous collision reply or skip FK.
+                        verified=_checked(model,candidate,positions[j],rs[j])
+                        if verified is not None and _wall_clear(scene,verified["joints_rad"]):
+                            cached_indices.append((j,verified))
+                if cached_indices:
+                    cached_joints=[value["joints_rad"] for _,value in cached_indices]
+                    valid_many=getattr(scene,"valid_many",None)
+                    cached_valid=(valid_many(cached_joints) if valid_many is not None else
+                                  [scene.valid(q) for q in cached_joints])
+                    if len(cached_valid)!=len(cached_indices):
+                        raise RuntimeError("Incomplete ATX cached-side collision batch")
+                    for (j,value),ok in zip(cached_indices,cached_valid):
+                        if ok:analytical[j]=value
+                uncached=[j for j,value in enumerate(analytical) if value is None]
+                if engine=="v2" and uncached:
+                    proposals=_analytic_fast_pass(model,
+                        [(positions[j],rs[j],[seeds[j]]) for j in uncached],
+                        scene,stop,hole_ik_only=hole_ik_only)
+                    for j,value in zip(uncached,proposals):analytical[j]=value
                 pending=[i for i,v in enumerate(analytical) if v is None]
                 gpu={}
                 if pending:
@@ -457,6 +489,10 @@ def scan(model, poses, product, robot, lo, hi, step, scene, *,
                                 entry["solutions"].append(dict(pose_index=i,**value,**({"actual_world_x_m":actual_x} if moving[i] else {})))
                                 passed[i].append(idx)
                                 hints[i]=np.asarray(value["joints_rad"])
+                                if i in side_pose_ids:
+                                    key=(np.asarray(positions[begin+j],dtype=np.float64).tobytes()+
+                                         np.asarray(rs[begin+j],dtype=np.float64).tobytes())
+                                    side_ik_cache[key]=np.asarray(value["joints_rad"],dtype=np.float64).copy()
                     continue
                 # First try the existing exact joint hint/GPU seed; expensive
                 # alternate branches are only needed for failed or colliding poses.
