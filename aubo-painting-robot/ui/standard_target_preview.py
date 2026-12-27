@@ -43,7 +43,7 @@ class StandardTargetPreview(QDialog):
                 elif route["kind"]=="visible_side":
                     from core.visible_side_conveyor import vertical_summary
                     if route.get("reciprocating"):
-                        desc=f"Visible Side Surface {route['surface_ids']}: one CAD-validated depth/height curve · fixed lateral coordinate · exact up/down reciprocation"
+                        desc=f"Visible Side Surface {route['surface_ids']}: {route.get('vertical_strokes', 0)} alternating up/down CAD passes · continuous surface-following turns · {route.get('sampled_coverage_percent', 0):.2f}% sampled visible-side coverage"
                     else:
                         desc=f"Visible Side Surface {route['surface_ids']}: {route['vertical_strokes']} vertical passes · {len(route['shared_transitions'])} checked dual-surface transitions"
                         desc+=" · "+vertical_summary(route)
