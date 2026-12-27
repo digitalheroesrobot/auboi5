@@ -641,7 +641,7 @@ def hole_preview_guide(v,f,labels,allowed,patch,cross,norms,profile,spacing,even
     return best
 
 
-def design_special_guides(v,f,labels,allowed,selected,methods,groups,profile,spacing,event,progress,*,hole_entry_views=None,side_view=None,side_conveyor=None):
+def design_special_guides(v,f,labels,allowed,selected,methods,groups,profile,spacing,event,progress,*,hole_entry_views=None,side_view=None,side_conveyor=None,side_preview_only=False):
     """Generate independent front, rim and hole operations."""
     from core.fast_paint_coverage import VTKSurface
     from core.standard_waypoints import progress_event
@@ -655,10 +655,14 @@ def design_special_guides(v,f,labels,allowed,selected,methods,groups,profile,spa
     routes=[]; consumed=set(); groups=dict(groups)
     sides={p for p in selected if methods.get(p)=="visible_side"}
     if sides:
-        # One ATX generator for both Standard Waypoints and automatic ATX.
-        from core.visible_side_conveyor import generate
-        side_routes,visible=generate(v,f,labels,allowed,sides,groups,profile,spacing,side_view,
-            surface,event,progress,side_conveyor)
+        if side_preview_only:
+            from core.visible_side_preview import generate_reciprocating_preview
+            side_routes,visible=generate_reciprocating_preview(v,f,labels,allowed,sides,groups,profile,spacing,side_view,surface,event)
+        else:
+            # Production/ATX retains its existing conveyor-synchronous generator.
+            from core.visible_side_conveyor import generate
+            side_routes,visible=generate(v,f,labels,allowed,sides,groups,profile,spacing,side_view,
+                surface,event,progress,side_conveyor)
         for g in side_routes:g.pop("_visible_witnesses",None)
         routes.extend(side_routes);consumed.update(sides)
         for p in sides-visible:groups.pop(p,None)
