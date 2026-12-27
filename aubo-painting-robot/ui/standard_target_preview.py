@@ -124,6 +124,23 @@ class StandardTargetPreview(QDialog):
                     lines=np.column_stack((np.full(len(edges),2),edges,edges+1)).ravel()
                     self.circle_actors.append(self.plot.add_mesh(pv.PolyData(xyz,lines=lines),
                         color=color,line_width=2,render=False))
+            if route["kind"]=="visible_side" and route.get("continuous") and len(xyz)>2:
+                # Distinguish path progression from nozzle-aim direction.
+                delta=np.diff(xyz,axis=0)
+                lengths=np.linalg.norm(delta,axis=1)
+                valid=np.flatnonzero(lengths>1e-8)
+                if len(valid):
+                    stride=max(1,len(valid)//14)
+                    chosen=valid[::stride]
+                    centers=(xyz[chosen]+xyz[chosen+1])*.5
+                    directions=delta[chosen]/lengths[chosen,None]
+                    cloud=pv.PolyData(centers)
+                    cloud["direction"]=directions
+                    arrow=pv.Arrow(tip_length=.42,tip_radius=.16,shaft_radius=.045,
+                                   tip_resolution=12,shaft_resolution=8,scale=1.)
+                    glyphs=cloud.glyph(orient="direction",scale=False,factor=self.arrow_length*.9,geom=arrow)
+                    self.circle_actors.append(self.plot.add_mesh(glyphs,color="#f5c96a",
+                        lighting=False,render=False))
         self.circles.toggled.connect(self._circles)
         self.ray_actors=[]
         self.spray_on=np.asarray(result.get("spray_on",np.ones(n,bool)),bool)
