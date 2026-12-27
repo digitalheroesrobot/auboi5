@@ -187,6 +187,7 @@ class StandardWaypointDialog(QDialog):
         self.hole_entry_button.setVisible(False)
         layout.view_row.addWidget(self.hole_entry_button)
         self.side_pattern=QComboBox()
+        self.side_pattern.setAccessibleName("Side surface pattern")
         self.side_pattern.addItem("C — Adaptive conveyor-synchronized", "conveyor_sync")
         self.side_pattern.addItem("Vertical repeating zigzag", "vertical")
         self.side_pattern.addItem("Horizontal repeating zigzag", "horizontal")
@@ -519,7 +520,7 @@ class StandardWaypointDialog(QDialog):
         if self._allow_special_patterns and any(m=="hole" for m in self.selected_methods().values()):
             message+=" · Hole entry locked to selection view"
         has_side="visible_side" in self.selected_methods().values()
-        self.side_pattern.setVisible(self._allow_special_patterns and has_side and not self.geometry_group_mode)
+        self.side_pattern.setVisible(self._allow_special_patterns and has_side)
         if has_side:
             message+=" · Side targets limited to current camera view at confirmation"
         if self.geometry_group_mode:
