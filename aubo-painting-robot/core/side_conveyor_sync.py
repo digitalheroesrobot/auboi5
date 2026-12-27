@@ -117,6 +117,7 @@ def generate(result,regional,v,f,p,fi,weights,mask,axis,vertical,outward,
                     rows=eligible[ok];active[rows]=True
                     hit_distance[rows]=np.linalg.norm(hits[ok]-local[rows],axis=1)
                 active[0]=False;active[-1]=False
+                if not active.any():continue
                 covered,coverage=_coverage(dict(nozzle_mm=local,direction=aim,spray_on=active),
                     p,fi,weights,normals,surface,profile,cancel)
                 cv,mean=dose_proxy(p,normals[fi],weights,local,aim,t,active,profile,cancel)
@@ -126,7 +127,7 @@ def generate(result,regional,v,f,p,fi,weights,mask,axis,vertical,outward,
                           distances,rates,entry,strokes,actual_pitch,field,phase,cv,mean,mechanical)
                     progress_event(progress,"geometry",f"Conveyor sync: {coverage:.3f}% sampled coverage; "
                         f"{int((~covered).sum())} uncovered; {tried} CAD candidates.")
-    if best is None:return unavailable("No fixed-X candidate passed the complete sampled gun-clearance and TCP speed checks.")
+    if best is None:return unavailable("No fixed-X candidate passed sampled gun-clearance, TCP speed and verified spray-interval checks.")
     (_,t,local,station,aim,active,covered,coverage,hit_distance,distances,rates,
      entry,strokes,actual_pitch,field,phase,cv,mean,mechanical)=best
     duration=float(t[-1])
@@ -149,7 +150,7 @@ def generate(result,regional,v,f,p,fi,weights,mask,axis,vertical,outward,
         pass_cycle_index=np.zeros(len(t),dtype=int),selected_pose_field=field+f" / phase {phase}",
         pose_candidates_checked=tried,all_selected_witnesses_covered=bool(covered.all()),
         sampled_gun_clearance_passed=True,spray_distance_range_mm=(
-            float(np.nanmin(hit_distance)),float(np.nanmax(hit_distance))) if active.any() else None,
+            float(np.min(hit_distance[active])),float(np.max(hit_distance[active]))) if active.any() else None,
         station_depth_range_mm=float(np.ptp(station@outward)),pass_direction=aim,pass_hit_distance_mm=hit_distance,
         pass_clock_s=t,pass_station_mm=station,pass_product_local_mm=local,
         pass_conveyor_offset_mm=entry+speed*t,pass_mechanical_valid=mechanical,pass_spray_on=active,

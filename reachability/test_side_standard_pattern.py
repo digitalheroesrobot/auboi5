@@ -91,6 +91,13 @@ class StandardPatternTests(unittest.TestCase):
             q["pass_conveyor_offset_mm"][:,None]*np.asarray(cfg["axis"])[None,:],atol=1e-8)
         self.assertFalse(np.any(q["pass_spray_on"]&~q["pass_mechanical_valid"]))
         self.assertFalse(q["pass_spray_on"][0]);self.assertFalse(q["pass_spray_on"][-1])
+        self.assertTrue(q["pass_spray_on"].any())
+        from core.atx_cyclic_side import guide_from_preview
+        guide=guide_from_preview(r,v,f,l,[1],VIEW,cfg,PROFILE,5.,lambda:None)
+        np.testing.assert_array_equal(guide["spray_on"],q["pass_spray_on"])
+        np.testing.assert_array_equal(guide["control_indices"],np.arange(len(q["pass_clock_s"])))
+        self.assertFalse(guide["conveyor_ready"])
+        self.assertTrue(np.all(guide["impact_faces"][~guide["spray_on"]]==-1))
 
     def test_unavailable_and_cancelled_remain_non_executable(self):
         out=standardize({}, {}, None,None,None,None,None,None,None,None,None,threading.Event())

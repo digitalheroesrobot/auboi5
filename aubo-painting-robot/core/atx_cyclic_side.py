@@ -35,7 +35,10 @@ def guide_from_preview(result, vertices, faces, labels, side_ids, view, cfg, pro
     # spray phases remain available in pattern diagnostics, but do not filter
     # or reorder the waypoint sequence sent to the independent ATX scan.
     pattern_active = np.asarray(pattern["pass_spray_on"], bool)
-    active = np.ones(len(xyz), dtype=bool)
+    # C preserves actual spray gating; all motion samples, including OFF,
+    # still enter the independent ATX IK/collision scan. Historical repeating
+    # patterns retain their existing report semantics.
+    active = pattern_active.copy() if pattern.get("mode")=="conveyor_sync" else np.ones(len(xyz), dtype=bool)
     valid = pattern["pass_mechanical_valid"]
     cycles = pattern["pass_cycle_index"]
     axis = np.asarray(cfg["axis"],float)
@@ -48,7 +51,8 @@ def guide_from_preview(result, vertices, faces, labels, side_ids, view, cfg, pro
     idx = np.arange(len(xyz), dtype=int)
     # Only original spray-active samples are required to carry a verified
     # selected-face impact. Other cyclic samples are still passed to ATX as
-    # poses, with no fabricated CAD face ownership; ATX treats all as active.
+    # poses, with no fabricated CAD face ownership; their motion is checked
+    # independently of the spray state.
     impact = xyz.copy()
     hit_faces = np.full(len(xyz),-1,int)
     surface = VTKSurface(vertices,faces,profile,1.,solid_gun=True)
