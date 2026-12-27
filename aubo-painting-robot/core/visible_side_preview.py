@@ -40,6 +40,17 @@ def generate_reciprocating_preview(vertices, faces, labels, allowed, selected,
         cancel()
         ids = np.asarray(scope["visible_face_ids"], int)
         selected_ids = set(scope["surface_ids"])
+
+        # Treat every selected visible CAD patch in this scope as ONE logical
+        # surface for guide validation. Preserve the original mesh, face IDs,
+        # normals, visibility mask and coverage witnesses; only the temporary
+        # label array passed to _guide is unified. This prevents artificial
+        # patch-ID seams from triggering the dual-face corner spray test.
+        guide_labels = labels.copy()
+        merged_label = -1
+        guide_labels[ids] = merged_label
+        guide_selection = {merged_label}
+
         tracks = _reference_tracks(scope, tri, view, normals, pitch, step, tol, cancel)
         tracks.sort(key=lambda run: float(np.mean([p @ view.horizontal for p, _ in run])))
 
@@ -55,7 +66,7 @@ def generate_reciprocating_preview(vertices, faces, labels, allowed, selected,
                     for i, run in enumerate(ordered)
                 ]
                 route, reason = _connect_tracks(
-                    oriented, tri, ids, labels, normals, selected_ids,
+                    oriented, tri, ids, guide_labels, normals, guide_selection,
                     view, surface, profile, step, tol, cancel)
                 if route is not None and route.get("continuous"):
                     length = float(np.linalg.norm(
@@ -110,6 +121,9 @@ def generate_reciprocating_preview(vertices, faces, labels, allowed, selected,
         lateral_values = np.asarray([
             p @ view.horizontal for run in oriented for p, _ in run
         ])
+        # Restore user-facing surface identity after logical-surface validation.
+        route["surface_id"] = min(selected_ids)
+        route["surface_ids"] = sorted(selected_ids)
         route.update(
             preview_only=True,
             executable=False,
