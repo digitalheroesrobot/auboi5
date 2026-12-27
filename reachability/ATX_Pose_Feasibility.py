@@ -54,12 +54,31 @@ def _job(task):
     return _solve(_MODEL, task)
 
 
+class _DeferredPlacement:
+    """Do not relocate a CAD object until an actual validity query is needed."""
+    def __init__(self,scene,ensure):
+        self.scene=scene
+        self.ensure=ensure
+
+    def __getattr__(self,name):
+        return getattr(self.scene,name)
+
+    def valid(self,q):
+        self.ensure()
+        return self.scene.valid(q)
+
+    def valid_many(self,qs):
+        self.ensure()
+        many=getattr(self.scene,"valid_many",None)
+        return many(qs) if many is not None else [self.scene.valid(q) for q in qs]
+
+
 def _wall_clear(scene,q):
     check=getattr(scene,"waypoint_wall_clear",None)
     return check is None or check(q)
 
 
-def _analytic_fast_pass(model,tasks,scene,stop,*,hole_ik_only=False):
+def _analytic_fast_pass(model,tasks,scene,stop,*,hole_ik_only=False,trace=None):
     """Use exact finite AUBO axial branches before iterative multi-start IK.
 
     Only the verified native coaxial chain is eligible. The nearest wall-clear in-limit
@@ -69,6 +88,7 @@ def _analytic_fast_pass(model,tasks,scene,stop,*,hole_ik_only=False):
     from Compute_Backend import _native_chain
     from Aubo_Axial_Analytic import dimensions, axial_branches, TURN
     accepted=[None]*len(tasks)
+    if trace is None:trace=[[0] for _ in tasks]
     if not _native_chain(model) or len(model.lower)!=6:return accepted
     geom=dimensions(model)
     if geom is None:return accepted
@@ -87,10 +107,11 @@ def _analytic_fast_pass(model,tasks,scene,stop,*,hole_ik_only=False):
             ranked.append((float(np.linalg.norm(q-ref)),q))
         if not ranked:continue
         for _,q in sorted(ranked,key=lambda item:item[0]):
-            if not _wall_clear(scene,q):continue
             value=_checked(model,q,p,r)
-            if value is not None:
-                indices.append(i);verified.append(value);break
+            if value is None:continue
+            trace[i][0]=max(trace[i][0],1)
+            if not _wall_clear(scene,q):continue
+            indices.append(i);verified.append(value);break
     if verified:
         joints=[v["joints_rad"] for v in verified]
         many=getattr(scene,"valid_many",None)
@@ -99,19 +120,22 @@ def _analytic_fast_pass(model,tasks,scene,stop,*,hole_ik_only=False):
         if len(valid)!=len(verified):raise RuntimeError("Incomplete ATX collision batch")
         for i,value,ok in zip(indices,verified,valid):
             stop()
+            if not (hole_ik_only and not getattr(scene,"workplace_id",None)):
+                trace[i][0]=max(trace[i][0],2)
             if ok:accepted[i]=value
     return accepted
 
 
-def _fast_batch(model, tasks, scene, pool, workers, stop, *, hole_ik_only=False, initial_accepted=None):
+def _fast_batch(model, tasks, scene, pool, workers, stop, *, hole_ik_only=False, initial_accepted=None, trace=None):
     """Same ordered seeds/admission as V1, but stop solving a pose upon PASS.
 
     Each pose is independent; a round may solve/check multiple poses against
     the SAME verified station. Never cache a collision reply or skip CPU FK.
     """
     count=len(tasks)
+    if trace is None:trace=[[0] for _ in tasks]
     accepted=(initial_accepted.copy() if initial_accepted is not None else
-              _analytic_fast_pass(model,tasks,scene,stop,hole_ik_only=hole_ik_only))
+              _analytic_fast_pass(model,tasks,scene,stop,hole_ik_only=hole_ik_only,trace=trace))
     pending=[i for i,v in enumerate(accepted) if v is None]
     # V1 deduplicates within the fallback seed list (not against the first).
     seen=[[] for _ in tasks]
@@ -132,8 +156,10 @@ def _fast_batch(model, tasks, scene, pool, workers, stop, *, hole_ik_only=False,
                     if any(np.linalg.norm(q-a)<1e-4 for a in seen[i]):continue
                     seen[i].append(q)
                 value=_checked(model,q,tasks[i][0],tasks[i][1])
-                if value is not None and _wall_clear(scene,q):
-                    indices.append(i);verified.append(value)
+                if value is not None:
+                    trace[i][0]=max(trace[i][0],1)
+                    if _wall_clear(scene,q):
+                        indices.append(i);verified.append(value)
         if verified:
             joints=[v["joints_rad"] for v in verified]
             if hole_ik_only and not getattr(scene,"workplace_id",None):
@@ -146,6 +172,8 @@ def _fast_batch(model, tasks, scene, pool, workers, stop, *, hole_ik_only=False,
             if len(valid)!=len(verified):raise RuntimeError("Incomplete ATX collision batch")
             for i,value,ok in zip(indices,verified,valid):
                 stop()
+                if not (hole_ik_only and not getattr(scene,"workplace_id",None)):
+                    trace[i][0]=max(trace[i][0],2)
                 if ok:accepted[i]=value
         pending=[i for i in pending if accepted[i] is None]
         if not pending:break
@@ -313,17 +341,38 @@ def scan(model, poses, product, robot, lo, hi, step, scene, *,
     offsets=np.asarray([p.get("conveyor_offset_m",0.) for p in poses],float)
     if not np.isfinite(offsets).all() or np.any(offsets<0):raise ValueError("Invalid conveyor pose offsets")
     moving=np.array(["conveyor_offset_m" in p for p in poses],bool)
+    moving_side=engine=="v2" and not hole_ik_only and any(
+        moving[i] and p.get("special_kind")=="visible_side" for i,p in enumerate(poses))
+    adaptive_rotations={}
+    if electrostatic is not None and len(model.lower)==6 and not hole_ik_only:
+        from Electrostatic_Pose import options
+        mesh,cone=electrostatic
+        frame=inv[:3,:3]@product[:3,:3]
+        for i,p in enumerate(poses):
+            stop()
+            if p.get("manual_pose_only") or p.get("hole_route") or p.get("special_kind"):continue
+            adaptive_rotations[i]=[frame@r for r in options(mesh,local[i],
+                np.asarray(p["surface_mm"])*.001,int(p["face"]),
+                Rotation.from_quat(p["quat_xyzw"]).as_matrix(),cone)]
+        progress("[ATX] Adaptive electrostatic: bounded CAD-visible footprint orientation recovery")
+    adaptive_reach=np.array([any(np.linalg.norm(r[:,2]-rotations[i,:,2])>1e-10
+        for r in adaptive_rotations.get(i,())) for i in range(len(poses))],dtype=bool)
+    preferred_x=float(product[0,3])
     if envelope:
         center, radius, axial = hand_reach_bound(model)
         radius+=1e-5+abs(axial)*1e-4
-        if electrostatic is not None:radius+=2*abs(axial) # conservative over all tilt axes
+        radii=np.full(len(poses),radius)
+        radii[adaptive_reach]+=2*abs(axial)
         relative = origin-axial*rotations[:,:,2]-center
         along = relative@axis
+        if moving_side:
+            # Wrist-centre projection, including actual conveyor offsets.
+            preferred_x=float(product[0,3]-np.median(along+offsets))
         perp = np.sum((relative-along[:,None]*axis)**2,axis=1)
-        cap = np.sqrt(np.maximum(0.,radius**2-perp))
+        cap = np.sqrt(np.maximum(0.,radii**2-perp))
         lower = product[0,3]-along-cap
         upper = product[0,3]-along+cap
-        eligible = (perp<=radius**2+1e-9)
+        eligible = (perp<=radii**2+1e-9)
     else:
         lower=np.full(len(poses),lo); upper=np.full(len(poses),hi); eligible=np.ones(len(poses),bool)
     lower=lower-offsets;upper=np.where(moving,np.minimum(upper-offsets,hi-offsets),upper)
@@ -336,11 +385,44 @@ def scan(model, poses, product, robot, lo, hi, step, scene, *,
     # The conservative range still covers the full configured X grid.
     coarse=set(eligible_stations[j] for j in np.linspace(
         0,len(eligible_stations)-1,min(13,len(eligible_stations)),dtype=int)) if eligible_stations else set()
-    coarse_order=sorted(coarse,key=lambda i:(-scores[i],abs(i-len(grid)/2)))
+    reference=int(np.argmin(abs(grid-preferred_x))) if moving_side else len(grid)/2
+    if moving_side and eligible_stations:
+        coarse.add(max(eligible_stations,key=lambda i:(scores[i],-abs(i-reference),-i)))
+    coarse_order=sorted(coarse,key=lambda i:(-scores[i],abs(i-reference),i))
     remaining=set(eligible_stations)
     ranked={}
     def station_order():
-        for j,i in enumerate(coarse_order): yield i,not (moving.any() and j==0)
+        if moving_side:
+            # Every coarse location gets a bounded probe first. Then alternate
+            # filling unsampled gaps with bounded refinement of measured hits.
+            # No candidate is discarded because a probe failed.
+            for i in coarse_order:yield i,True
+            while True:
+                pending=[i for i in eligible_stations
+                    if len(records.get(i,{}).get("checked_ids",()))<scores[i]]
+                if not pending:return
+                unknown=[i for i in pending if i not in ranked]
+                if unknown:
+                    known=np.array(sorted(ranked),dtype=int)
+                    if len(known):
+                        v=np.array(unknown,dtype=int)
+                        right=np.clip(np.searchsorted(known,v),0,len(known)-1)
+                        left=np.maximum(right-1,0)
+                        distance=np.minimum(abs(v-known[left]),abs(v-known[right]))
+                        i=max(zip(unknown,distance),key=lambda pair:
+                            (pair[1],scores[pair[0]],-abs(pair[0]-reference),-pair[0]))[0]
+                    else:
+                        i=max(unknown,key=lambda i:(scores[i],-abs(i-reference),-i))
+                    yield i,True
+                candidates=[i for i in pending if i in ranked
+                    and len(records[i]["checked_ids"])<scores[i]
+                    and (ranked[i]>0 or not unknown)]
+                if candidates:
+                    i=max(candidates,key=lambda i:(ranked[i],len(records[i]["checked_ids"]),
+                        -abs(i-reference),-i))
+                    yield i,False
+            return
+        for i in coarse_order: yield i,True
         while remaining:
             if ranked:
                 known=np.array(sorted(ranked))
@@ -355,18 +437,6 @@ def scan(model, poses, product, robot, lo, hi, step, scene, *,
             yield i,False
 
     backend = backend or get_backend()
-    adaptive_rotations={}
-    if electrostatic is not None and len(model.lower)==6 and not hole_ik_only:
-        from Electrostatic_Pose import options
-        mesh,cone=electrostatic
-        frame=inv[:3,:3]@product[:3,:3]
-        for i,p in enumerate(poses):
-            stop()
-            if p.get("manual_pose_only") or p.get("hole_route") or p.get("special_kind"):continue
-            adaptive_rotations[i]=[frame@r for r in options(mesh,local[i],
-                np.asarray(p["surface_mm"])*.001,int(p["face"]),
-                Rotation.from_quat(p["quat_xyzw"]).as_matrix(),cone)]
-        progress("[ATX] Adaptive electrostatic: bounded CAD-visible footprint orientation recovery")
     workers = max(1,min(int(workers),8,os.cpu_count() or 1))
     progress(f"[ATX {engine.upper()}] {len(poses)} sparse poses; {len(grid)} configured X samples; {workers} CPU IK workers; {backend.name} optional seeds")
     if hole_ik_only:progress("[ATX HOLE] Provisional IK and fixed workplace checks; CAD collision validation required at AT2." if getattr(scene,"workplace_id",None) else "[ATX HOLE] Provisional IK only; no collision service or X scene placement. Full collision validation required at AT2.")
@@ -405,6 +475,9 @@ def scan(model, poses, product, robot, lo, hi, step, scene, *,
                                initializer=_init,initargs=(model,)) if workers>1 else None
     interrupted=None
     prior_entry=None
+    diagnostics={}
+    prior_diagnostic=None
+    outcome_keys=("ik_unresolved_poses","wall_blocked_poses","collision_blocked_poses","passed_poses")
     try:
         for idx,probe in station_order():
             stop()
@@ -413,12 +486,16 @@ def scan(model, poses, product, robot, lo, hi, step, scene, *,
             x = float(grid[idx])
             ids = np.flatnonzero(mask(x))
             prior_entry=copy.deepcopy(records.get(idx))
+            prior_diagnostic=copy.deepcopy(diagnostics.get(idx))
+            counts=diagnostics.setdefault(idx,dict.fromkeys(outcome_keys,0))
             entry = records.setdefault(idx,dict(index=idx,x_m=x,reach_bound_count=len(ids),
                 checked_ids=[],solutions=[],unresolved_ids=[]))
             if probe and len(ids)>16:
                 ids=ids[np.linspace(0,len(ids)-1,16,dtype=int)]
             already=set(entry["checked_ids"])
             ids=np.array([i for i in ids if int(i) not in already],dtype=int)
+            if moving_side and not probe and len(ids)>128:
+                ids=ids[np.linspace(0,len(ids)-1,128,dtype=int)]
             if not len(ids): continue
             # Work in bounded chunks: CPU workers never access ROS; all scene
             # checks happen in the parent under the same verified placement.
@@ -426,22 +503,38 @@ def scan(model, poses, product, robot, lo, hi, step, scene, *,
             # Group the exact product stations, never round a moving pose to
             # a nearby sampled X. Ordinary poses retain their original batch.
             chunks=[]
-            for displacement in np.unique(offsets[ids]):
-                same=ids[offsets[ids]==displacement]
-                chunks.extend((float(displacement),same[j:j+chunk_size]) for j in range(0,len(same),chunk_size))
+            ordered=ids[np.argsort(offsets[ids],kind="stable")]
+            boundaries=np.r_[0,np.flatnonzero(np.diff(offsets[ordered])!=0)+1,len(ordered)]
+            for begin,end in zip(boundaries[:-1],boundaries[1:]):
+                same=ordered[begin:end]
+                chunks.extend((float(offsets[same[0]]),same[j:j+chunk_size])
+                              for j in range(0,len(same),chunk_size))
+            # IK proposals are independent of the scene: group different exact
+            # conveyor offsets on the GPU, but never group their collision replies.
+            gpu_cache={};gpu_done=set()
+            block_for={int(i):j//128 for j,i in enumerate(ids)} if moving_side else {}
             placed=None
             for displacement,chunk in chunks:
                 stop()
                 if time.monotonic()-start >= budget_s: break
                 actual_x=x+displacement
-                if placed!=actual_x and not hole_ik_only:
-                    if placed is not None:scene.verify()
-                    transform=product.copy();transform[0,3]=actual_x
-                    scene.place(inv@transform);placed=actual_x
+                def ensure_placement():
+                    nonlocal placed
+                    if placed!=actual_x and not hole_ik_only:
+                        if placed is not None and not getattr(scene,"place_verifies_previous",False):
+                            scene.verify()
+                        transform=product.copy();transform[0,3]=actual_x
+                        scene.place(inv@transform);placed=actual_x
+                if moving_side and getattr(scene,"atx_deferred_placement",False):
+                    check_scene=_DeferredPlacement(scene,ensure_placement)
+                else:
+                    ensure_placement()
+                    check_scene=scene
                 positions=origin[chunk]+(actual_x-product[0,3])*axis
                 rs=rotations[chunk]
                 seeds=[hints.get(int(i),scene.arm) for i in chunk]
                 analytical=[None]*len(chunk)
+                trace=[[0] for _ in chunk]
                 cached_indices=[]
                 if engine=="v2" and side_pose_ids and not hole_ik_only:
                     for j,pose_index in enumerate(chunk):
@@ -453,26 +546,40 @@ def scan(model, poses, product, robot, lo, hi, step, scene, *,
                         if candidate is None:continue
                         # Do not reuse a previous collision reply or skip FK.
                         verified=_checked(model,candidate,positions[j],rs[j])
-                        if verified is not None and _wall_clear(scene,verified["joints_rad"]):
-                            cached_indices.append((j,verified))
+                        if verified is not None:
+                            trace[j][0]=max(trace[j][0],1)
+                            if _wall_clear(check_scene,verified["joints_rad"]):
+                                cached_indices.append((j,verified))
                 if cached_indices:
                     cached_joints=[value["joints_rad"] for _,value in cached_indices]
-                    valid_many=getattr(scene,"valid_many",None)
+                    valid_many=getattr(check_scene,"valid_many",None)
                     cached_valid=(valid_many(cached_joints) if valid_many is not None else
-                                  [scene.valid(q) for q in cached_joints])
+                                  [check_scene.valid(q) for q in cached_joints])
                     if len(cached_valid)!=len(cached_indices):
                         raise RuntimeError("Incomplete ATX cached-side collision batch")
                     for (j,value),ok in zip(cached_indices,cached_valid):
+                        trace[j][0]=max(trace[j][0],2)
                         if ok:analytical[j]=value
                 uncached=[j for j,value in enumerate(analytical) if value is None]
                 if engine=="v2" and uncached:
                     proposals=_analytic_fast_pass(model,
                         [(positions[j],rs[j],[seeds[j]]) for j in uncached],
-                        scene,stop,hole_ik_only=hole_ik_only)
+                        check_scene,stop,hole_ik_only=hole_ik_only,trace=[trace[j] for j in uncached])
                     for j,value in zip(uncached,proposals):analytical[j]=value
                 pending=[i for i,v in enumerate(analytical) if v is None]
                 gpu={}
-                if pending:
+                if pending and moving_side and backend.cp is not None:
+                    for block in sorted({block_for[int(chunk[j])] for j in pending}):
+                        if block in gpu_done:continue
+                        gpu_done.add(block)
+                        batch=ids[128*block:128*(block+1)]
+                        goals=origin[batch]+(x+offsets[batch]-product[0,3])[:,None]*axis
+                        proposed=axial_gpu_seed_batch(model,goals,rotations[batch],
+                            [hints.get(int(i),scene.arm) for i in batch],backend,stop)
+                        if len(proposed)==len(batch):
+                            gpu_cache.update(zip(map(int,batch),proposed))
+                    gpu={j:gpu_cache[int(chunk[j])] for j in pending if int(chunk[j]) in gpu_cache}
+                elif pending:
                     proposed=axial_gpu_seed_batch(model,positions[pending],rs[pending],
                         [seeds[i] for i in pending],backend,stop)
                     if len(proposed)==len(pending):gpu=dict(zip(pending,proposed))
@@ -489,8 +596,9 @@ def scan(model, poses, product, robot, lo, hi, step, scene, *,
                         stop()
                         if time.monotonic()-start >= budget_s:break
                         part=chunk[begin:begin+cpu_chunks]
-                        values=_fast_batch(model,tasks[begin:begin+cpu_chunks],scene,pool,workers,stop,
-                            hole_ik_only=hole_ik_only,initial_accepted=analytical[begin:begin+cpu_chunks])
+                        values=_fast_batch(model,tasks[begin:begin+cpu_chunks],check_scene,pool,workers,stop,
+                            hole_ik_only=hole_ik_only,initial_accepted=analytical[begin:begin+cpu_chunks],
+                            trace=trace[begin:begin+cpu_chunks])
                         for j,(i,value) in enumerate(zip(part,values)):
                             i=int(i)
                             if value is None and i in adaptive_rotations and time.monotonic()-start<budget_s:
@@ -502,9 +610,14 @@ def scan(model, poses, product, robot, lo, hi, step, scene, *,
                                     stop()
                                     if time.monotonic()-start>=budget_s:break
                                     checked=_checked(model,q,p,rs_alt[k])
-                                    if checked is not None and _wall_clear(scene,q) and scene.valid(q):
-                                        value=dict(checked,electrostatic_footprint_proposal=True);break
+                                    if checked is not None:
+                                        trace[begin+j][0]=max(trace[begin+j][0],1)
+                                        if _wall_clear(check_scene,q):
+                                            trace[begin+j][0]=max(trace[begin+j][0],2)
+                                            if check_scene.valid(q):
+                                                value=dict(checked,electrostatic_footprint_proposal=True);break
                             entry["checked_ids"].append(i)
+                            counts[outcome_keys[3 if value is not None else trace[begin+j][0]]]+=1
                             if value is None:
                                 entry["unresolved_ids"].append(i)
                             else:
@@ -553,6 +666,8 @@ def scan(model, poses, product, robot, lo, hi, step, scene, *,
         # station, never partially admitted results from this visit.
         if prior_entry is None:records.pop(idx,None)
         else:records[idx]=prior_entry
+        if prior_diagnostic is None:diagnostics.pop(idx,None)
+        else:diagnostics[idx]=prior_diagnostic
         interrupted=str(exc)
         progress(f"[ATX COLLISION] {interrupted}; scan stopped with verified partial results only. Unchecked poses remain unknown.")
     finally:
@@ -575,8 +690,9 @@ def scan(model, poses, product, robot, lo, hi, step, scene, *,
         side_passed=sum(sum(sol["pose_index"] in side_pose_ids for sol in entry["solutions"]) for entry in stations)
         progress("[ATX SIDE DIAGNOSTIC] scan totals: checked=%d passed=%d unresolved=%d; per-pose passed-stations min/median/max=%s"%
                  (side_checked,side_passed,side_unresolved,
-                  np.array2string(np.asarray([len(passed[i]) for i in sorted(side_pose_ids)]).astype(int)
-                                  if side_pose_ids else np.zeros(0,dtype=int))))
+                  np.array2string(np.array([np.min([len(passed[i]) for i in side_pose_ids]),
+                      np.median([len(passed[i]) for i in side_pose_ids]),
+                      np.max([len(passed[i]) for i in side_pose_ids])]))))
     return dict(status="ATX_HOLE_IK_PROVISIONAL" if hole_ik_only else "ATX_POSE_FEASIBILITY_ONLY",
         **({"collision_validation":"DEFERRED_TO_AT2"} if hole_ik_only else {}),executable=False,best_zone_sampled_m=zone,
         poses=poses,world_x_m=grid.tolist(),reach_bound_counts=scores,stations=stations,
@@ -585,6 +701,13 @@ def scan(model, poses, product, robot, lo, hi, step, scene, *,
         complete=complete and interrupted is None,**({"interruption_reason":interrupted} if interrupted else {}),best_x_m=best["x_m"] if best and best["solutions"] else None,
         best_pass_count=len(best["solutions"]) if best else 0,
         sampled_intervals=[intervals(grid,p) for p in passed],
+        **(dict(diagnostic_totals={key:sum(c[key] for c in diagnostics.values()) for key in outcome_keys},
+                station_diagnostics=[dict(index=i,x_m=float(grid[i]),**c) for i,c in sorted(diagnostics.items())],
+                search_progress=dict(eligible_stations=len(eligible_stations),
+                    probed_stations=sum(bool(s["checked_ids"]) for s in stations),
+                    fully_checked_eligible_stations=sum(s["reach_bound_count"]>0 for s in complete_stations),
+                    remaining_pose_station_checks=sum(scores)-sum(len(s["checked_ids"]) for s in stations)))
+            if engine=="v2" else {}),
         backend=backend.name,gpu_batches=backend.gpu_calls,workers=workers,
         pose_mode="adaptive" if electrostatic is not None else "precision",
         elapsed_s=time.monotonic()-start,joint_names=JOINTS if joint_names is None else list(joint_names),

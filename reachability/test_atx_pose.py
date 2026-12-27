@@ -108,6 +108,83 @@ class TestATX(unittest.TestCase):
                     workers=1,backend=backend,envelope=False,progress=lambda _:None,engine="v2")
         self.assertEqual(r["stations"],outputs[0]["stations"])
 
+    def test_moving_side_gpu_batch_and_exact_station_coverage(self):
+        from types import SimpleNamespace
+        class RecordingScene(Scene):
+            def __init__(self):
+                super().__init__();self.placements=[]
+            def place(self,m):
+                self.x=float(m[0,3]);self.placements.append(self.x)
+            def valid(self,q):
+                return abs(q[0]-self.x)<1e-8
+        poses=[dict(pose(20),special_kind="visible_side",conveyor_offset_m=i*.001)
+               for i in range(40)]
+        batches=[];logs=[];scene=RecordingScene()
+        def gpu(model,p,r,seeds,backend,stop):
+            batches.append(len(p))
+            return np.column_stack((p,np.zeros((len(p),4))))
+        with patch("ATX_Pose_Feasibility.axial_gpu_seed_batch",side_effect=gpu):
+            result=scan(SimModel(),poses,np.eye(4),np.eye(4),0.,.1,.05,scene,
+                workers=1,backend=SimpleNamespace(cp=object(),name="GPU",gpu_calls=0),
+                envelope=False,progress=logs.append)
+        self.assertTrue(result["complete"])
+        self.assertFalse(result["executable"])
+        self.assertGreater(max(batches),1)
+        self.assertTrue(any("Coarse probe" in line and "16/16" in line for line in logs))
+        self.assertEqual(result["search_progress"]["remaining_pose_station_checks"],0)
+        for station in result["stations"]:
+            self.assertEqual(len(station["solutions"]),station["reach_bound_count"])
+            for solution in station["solutions"]:
+                offset=poses[solution["pose_index"]]["conveyor_offset_m"]
+                self.assertAlmostEqual(solution["actual_world_x_m"],station["x_m"]+offset)
+        self.assertEqual(result["diagnostic_totals"]["passed_poses"],
+                         sum(len(s["solutions"]) for s in result["stations"]))
+
+    def test_side_deferred_placement_never_skips_collision_query(self):
+        class DeferredScene(Scene):
+            atx_deferred_placement=True
+            def __init__(self):
+                super().__init__();self.placements=0;self.checks=0
+            def place(self,m):
+                super().place(m);self.placements+=1
+            def valid(self,q):
+                self.checks+=1
+                return False
+        poses=[dict(pose(0),special_kind="visible_side",conveyor_offset_m=0.,
+                    nozzle_mm=[2000.,0.,0.])]
+        scene=DeferredScene()
+        def run():
+            return scan(SimModel(),poses,np.eye(4),np.eye(4),0.,0.,.005,scene,
+                workers=1,backend=ComputeBackend("cpu",log=lambda _:None),
+                envelope=False,progress=lambda _:None)
+        r=run()
+        self.assertEqual(scene.placements,0)
+        self.assertEqual(r["diagnostic_totals"]["ik_unresolved_poses"],1)
+        poses[0]["nozzle_mm"]=[0.,0.,0.]
+        r=run()
+        self.assertEqual(scene.placements,1)
+        self.assertGreater(scene.checks,0)
+        self.assertEqual(r["diagnostic_totals"]["collision_blocked_poses"],1)
+        self.assertEqual(r["best_pass_count"],0)
+
+    def test_adaptive_radius_not_extended_for_fixed_side(self):
+        class SixAxisModel:
+            center=np.zeros(6)
+            lower=np.full(6,-2.)
+            upper=np.full(6,2.)
+        control=dict(nozzle_mm=[0.,150.,0.],surface_mm=[0.,150.,0.],
+                     quat_xyzw=[0.,0.,0.,1.],face=0)
+        with patch("ATX_Pose_Feasibility.hand_reach_bound",
+                   return_value=(np.zeros(3),.1,.2)), \
+             patch("Electrostatic_Pose.options",return_value=[
+                 Rotation.from_euler("y",45.,degrees=True).as_matrix()]):
+            result=scan(SixAxisModel(),[control,dict(control,special_kind="visible_side")],
+                np.eye(4),np.eye(4),0.,0.,.005,Scene(),workers=1,
+                backend=ComputeBackend("cpu",log=lambda _:None),budget_s=0.,
+                progress=lambda _:None,electrostatic=(object(),50.))
+        self.assertIsNotNone(result["reach_bound_x_m"][0])
+        self.assertIsNone(result["reach_bound_x_m"][1])
+
     def test_incomplete_collision_batch_never_passes(self):
         class Missing(Scene):
             def valid_many(self,qs):return []

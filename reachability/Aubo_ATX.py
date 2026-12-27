@@ -51,6 +51,11 @@ def geometry_matches(actual, faces, expected, expected_faces, tolerance=1e-7):
     if (actual.ndim!=2 or actual.shape[1]!=3 or len(actual)==0 or not np.isfinite(actual).all()
             or faces.shape!=expected_faces.shape or np.any(faces<0) or np.any(faces>=len(actual))):
         return False
+    # Common case: MoveIt preserves the verified CAD ordering. Avoid building
+    # two KD trees and sorting triangles for identical ordered geometry.
+    if actual.shape==expected.shape and np.array_equal(faces,expected_faces) and np.all(
+            np.linalg.norm(actual-expected,axis=1)<=tolerance):
+        return True
     tree=cKDTree(expected)
     d,ix=tree.query(actual)
     if np.any(d>tolerance) or np.any(cKDTree(actual).query(expected)[0]>tolerance):return False
@@ -75,6 +80,7 @@ class DiscoveryPending(RuntimeError):
 
 class Scene:
     """Own one unique CAD object in an otherwise empty isolated planning scene."""
+    place_verifies_previous=True
     def __init__(self,node,vertices,faces,expected,*,stop=lambda: None,allow_empty_product=False):
         from moveit_msgs.srv import GetPlanningScene,ApplyPlanningScene,GetStateValidity
         from rcl_interfaces.srv import GetParameters
@@ -251,6 +257,7 @@ class Scene:
         for name,(matrix,size) in self.walls.items():
             self.check_wall(objects[name],matrix,size)
         if self.target is not None:self.check_product(objects[self.id],self.target)
+        return scene
 
     def check_wall(self,obj,matrix,size):
         from shape_msgs.msg import SolidPrimitive
@@ -325,7 +332,30 @@ class Scene:
         from geometry_msgs.msg import Point,Pose
         if self.vertices is None:raise RuntimeError("No CAD geometry supplied to this planning scene")
         target=rigid(target)
-        self.verify()
+        live=self.verify()
+        if getattr(self,"atx_fast_move",False) and self.target is not None:
+            previous=next(o for o in live.world.collision_objects if o.id==self.id)
+            message=CollisionObject()
+            if hasattr(message,"MOVE") and hasattr(message,"pose") and hasattr(previous,"pose"):
+                # Header frame was verified as an identity alias of robot base.
+                # Keep the live mesh pose and vertices unchanged; move only the object.
+                matrix=rigid(target@np.linalg.inv(self.target)@pose_matrix(previous.pose))
+                message.id=self.id;message.header.frame_id=self.model["base"];message.operation=message.MOVE
+                message.pose.position.x,message.pose.position.y,message.pose.position.z=map(float,matrix[:3,3])
+                message.pose.orientation.x,message.pose.orientation.y,message.pose.orientation.z,message.pose.orientation.w=map(
+                    float,Rotation.from_matrix(matrix[:3,:3]).as_quat())
+                self.dirty=True
+                try:
+                    self.apply(message)
+                except RuntimeError as exc:
+                    if str(exc)!="MoveIt rejected collision scene update":raise
+                    # Only retry an explicit rejection after verifying old geometry.
+                    self.verify()
+                    self.atx_fast_move=False
+                else:
+                    self.target=target.copy()
+                    self.verify()
+                    return
         # Bake the selected rigid transform into the CAD vertices. This is
         # identical geometry and avoids Humble message-version pose ambiguity.
         obj=CollisionObject()
@@ -405,6 +435,10 @@ def main():
                     electrostatic=(FootprintMesh(mesh["vertices"]/1000.,mesh["faces"]),cone)
             scene.configure_workplace(request["robot_name"],robot,bases=request["cell_bases"])
             scene.waypoint_wall_clear=lambda q: scene.cell_guard.wall.conflict(robot,q) is None
+            # Wall clearance is static; defer the exact product placement until
+            # a collision query, and use verified pose-only moves when supported.
+            scene.atx_fast_move=True
+            scene.atx_deferred_placement=True
             m=scene.model
             model=AxialIK(m["urdf"],m["base"],m["tip"],m["joints"])
             scene.valid_many=lambda qs:collision_requests(node,scene,scene.valid_client,scene.request,qs,stop)

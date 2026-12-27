@@ -48,6 +48,7 @@ class AuboTests(unittest.TestCase):
         validate_geometry(v,f)
         order=[2,0,3,1]
         inv=np.argsort(order)
+        self.assertTrue(geometry_matches(v,f,v,f))
         self.assertTrue(geometry_matches(v[order],inv[f][::-1],v,f))
         self.assertFalse(geometry_matches(v+.001,f,v,f))
         self.assertFalse(geometry_matches(v,np.array([[0,1,2],[1,2,3]]),v,f))
