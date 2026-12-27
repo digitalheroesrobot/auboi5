@@ -331,6 +331,28 @@ def validate_hole_ik_only(poses):
             raise ValueError("Provisional Hole ATX cannot include ordinary CAD poses")
 
 
+def _side_detail_ids(ids,poses,solutions):
+    """Spend the next bounded visit near a verified spray point, in path order."""
+    passed={s["pose_index"] for s in solutions}
+    anchors=[i for i in passed if poses[i].get("special_kind")=="visible_side"
+             and poses[i].get("spray_on") and "special_point_index" in poses[i]]
+    if not anchors:
+        return ids[np.linspace(0,len(ids)-1,128,dtype=int)]
+    # Use the longest untested spray block touching a passed knot. Previously
+    # tested rows stay excluded. No other rows are removed from future visits.
+    candidates=np.asarray([i for i in ids if poses[i].get("special_kind")=="visible_side"
+                           and poses[i].get("spray_on")],int)
+    if not len(candidates):return ids[:128]
+    spans=np.split(candidates,np.flatnonzero(np.diff(candidates)!=1)+1)
+    def score(span):
+        return (int(span[0]-1 in passed or span[-1]+1 in passed),len(span))
+    span=max(spans,key=score)
+    chosen=span[-128:] if span[-1]+1 in passed else span[:128]
+    if len(chosen)==128:return chosen
+    other=ids[~np.isin(ids,chosen)]
+    return np.sort(np.r_[chosen,other[:128-len(chosen)]])
+
+
 def scan(model, poses, product, robot, lo, hi, step, scene, *,
          workers=4, backend=None, stop=lambda: None, progress=print,
          budget_s=240., envelope=True, engine="v2", hole_ik_only=False, joint_names=None, electrostatic=None):
@@ -529,7 +551,7 @@ def scan(model, poses, product, robot, lo, hi, step, scene, *,
             already=set(entry["checked_ids"])
             ids=np.array([i for i in ids if int(i) not in already],dtype=int)
             if moving_side and not probe and len(ids)>128:
-                ids=ids[np.linspace(0,len(ids)-1,128,dtype=int)]
+                ids=_side_detail_ids(ids,poses,entry["solutions"])
             if not len(ids): continue
             # Work in bounded chunks: CPU workers never access ROS; all scene
             # checks happen in the parent under the same verified placement.
