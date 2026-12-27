@@ -10,7 +10,18 @@ import numpy as np
 def generate_reciprocating_preview(vertices, faces, labels, allowed, selected,
                                    groups, profile, spacing, view_config,
                                    surface, event):
-    from core.visible_side import visible_components, _section_runs, _guide
+    from core.visible_side import visible_components, _sections, _sample, _runs, _guide
+
+    def section_runs(triangles, face_ids, axis, level, tolerance,
+                     camera_view, face_normals, sample_step, cancel):
+        """Intersect the real mesh section, sample its chains, then visibility-filter."""
+        chains = _sections(triangles, face_ids, axis, level, tolerance, cancel)
+        result = []
+        for chain in chains:
+            cancel()
+            sampled = _sample(chain, sample_step)
+            result.extend(_runs(sampled, camera_view, face_normals, cancel))
+        return result
 
     def cancel():
         if event.is_set():
@@ -39,11 +50,11 @@ def generate_reciprocating_preview(vertices, faces, labels, allowed, selected,
         # side. The section plane then spans only depth and height.
         lo = float(lateral.min())
         level = lo + min(max(step, pitch*0.05), max(0., float(lateral.max()-lo))*0.05)
-        runs = _section_runs(tri, ids, view.horizontal, level, tol,
+        runs = section_runs(tri, ids, view.horizontal, level, tol,
                              view, normals, step, cancel)
         if not runs:
             # Retry the exact boundary section; never fabricate a bridge.
-            runs = _section_runs(tri, ids, view.horizontal, lo, tol,
+            runs = section_runs(tri, ids, view.horizontal, lo, tol,
                                  view, normals, step, cancel)
         if not runs:
             raise ValueError(f"Side Surface {scope['surface_ids']}: no continuous CAD section at the fixed lateral coordinate.")
