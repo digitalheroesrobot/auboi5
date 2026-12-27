@@ -45,8 +45,10 @@ def robot_probe(cfg):
     from scipy.spatial.transform import Rotation
     spec,_=load_model(Path(__file__).resolve().parents[2])
     model=AxialIK(spec["urdf"],spec["base"],spec["tip"],spec["joints"])
+    from Vertical_Workspace import identity,read,priority
     bounds=limits(spec)
     robot=np.asarray(cfg["robot_base"])
+    workspace=read(identity(spec,robot))
     inv=np.linalg.inv(robot)
     product=np.asarray(cfg["product_frame"])
     grid=x_grid(*cfg["workspace"],cfg["grid_step_m"])
@@ -69,7 +71,15 @@ def robot_probe(cfg):
         # Spread the first attempts across the grid, then exhaust remaining X.
         sample=np.unique(np.linspace(0,len(valid)-1,min(13,len(valid)),dtype=int))
         order=sorted(sample,key=lambda i:abs(valid[i]-center))
+        # Cached 5-DOF estimates are hints only. A full fixed tool pose and
+        # moving-scene verification are still required at every selected knot.
+        hints=priority(workspace,xyz,product[:3,:3]@aim[0],valid)
+        # Keep the same first tier and deterministic winner when reloading
+        # an ATX catalogue after a new workspace study.
         tried=set(order)
+        order.sort(key=lambda i:hints.index(i) if i in hints else len(hints))
+        remaining=[i for i in range(len(valid)) if i not in tried]
+        remaining.sort(key=lambda i:hints.index(i) if i in hints else len(hints))
         best=None
         if report is not None:
             # Intersect the necessary wrist reach intervals for every knot.
@@ -81,7 +91,7 @@ def robot_probe(cfg):
             reachable=(room.min()>=0)&(valid>=np.max(-along-cap)-1e-9)&(valid<=np.min(-along+cap)+1e-9)
             if not reachable.any() and diagnostics is not None:
                 diagnostics["reason"]="outside wrist reach at every X"
-        for j,i in enumerate(order+[i for i in range(len(valid)) if i not in tried]):
+        for j,i in enumerate(order+remaining):
             cancel()
             if best is not None and j>=len(order):break
             start=valid[i]
