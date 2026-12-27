@@ -286,7 +286,7 @@ def _turn(a,b,d,pitch,step,surface,camera,allowed,normals,cancel):
         else:aim=unit(np.sin((1-blend)*angular)[:,None]*a0+np.sin(blend*angular)[:,None]*a1)
         valid,hit,face,reason=check(p,aim,False,d,surface,camera,allowed,normals,cancel)
         if not valid.all():continue
-        paint,impact,fi,_=check(p,aim,True,d,surface,camera,allowed,normals,cancel)
+        paint,impact,fi,_=check(p,aim,True,d,surface,camera,allowed,normals,cancel,mechanical_checked=True)
         # A whole turn is either painting or a known spray-off transfer.
         active=bool(paint.all())
         return dict(nozzle_mm=p,direction=aim,sample_valid=valid,impact_mm=impact if active else hit,
@@ -317,7 +317,17 @@ def conveyor_stroke_order(strokes,axis):
     return sorted(strokes,key=key)
 
 
-def _assemble(strokes,first_up,d,pitch,step,surface,camera,allowed,normals,cancel,strict=False,*,conveyor_order=False):
+def _assemble(strokes,first_up,d,pitch,step,surface,camera,allowed,normals,cancel,strict=False,*,conveyor_order=False,turn_cache=None):
+    def transition(a,b):
+        if turn_cache is None:
+            return _turn(a,b,d,pitch,step,surface,camera,allowed,normals,cancel)
+        # One pitch pass, one immutable CAD. Include both endpoint tangents
+        # and aims, including reversal, exactly as consumed by _turn.
+        key=(a["nozzle_mm"][-2:].tobytes(),b["nozzle_mm"][:2].tobytes(),
+             a["direction"][-1].tobytes(),b["direction"][0].tobytes())
+        if key not in turn_cache:
+            turn_cache[key]=_turn(a,b,d,pitch,step,surface,camera,allowed,normals,cancel)
+        return turn_cache[key]
     rows=defaultdict(list);breaks=[];stroke_starts=[];controls=[];previous=None;n=0;transfers=0;omitted=[]
     def add(s,active,kind,region_id):
         nonlocal n
@@ -345,19 +355,19 @@ def _assemble(strokes,first_up,d,pitch,step,surface,camera,allowed,normals,cance
             up=entry_cost(0)<=entry_cost(-1)
         s=stroke if up else _reverse(stroke)
         if previous is not None:
-            turn,ok=_turn(previous,s,d,pitch,step,surface,camera,allowed,normals,cancel)
+            turn,ok=transition(previous,s)
             if not ok and strict:
                 # Try opposite entry before withholding the stroke from this
                 # continuous candidate. All source witnesses stay in coverage.
                 other=_reverse(s)
-                turn,ok=_turn(previous,other,d,pitch,step,surface,camera,allowed,normals,cancel)
+                turn,ok=transition(previous,other)
                 if not ok:
                     omitted.append(i);continue
                 s=other;up=not up
             if turn is not None:
                 # Endpoints are already represented in the strokes, avoiding
                 # zero-duration duplicate samples and orientation jumps.
-                for k in turn:turn[k]=turn[k][1:-1]
+                turn={k:v[1:-1] for k,v in turn.items()}
                 if len(turn["nozzle_mm"]):
                     add(turn,turn["spray_on"],"turn",rid);transfers+=1
             elif not ok:breaks.append(n)
@@ -430,13 +440,29 @@ def _coverage(route,p,fi,weights,normals,surface,profile,cancel,*,tree=None):
     covered=np.zeros(len(p),bool)
     tangent=math.tan(math.radians(float(profile["spray_cone_angle_deg"])/2))
     depth=float(profile["standoff_mm"])+100.
-    for q,a,on in zip(route["nozzle_mm"],route["direction"],route["spray_on"]):
-        cancel()
-        if on:
-            hit=cone_hit_indices(q,a,p,fi,normals,tree,covered,tangent,depth,
-                                 depth*math.hypot(1.,tangent),surface,cancel)
-            covered[hit]=True
-            if covered.all():break
+    # Coverage is a union. Visit spaced poses first, then fill every gap
+    # until all witnesses pass. Never approximate or discard a witness.
+    rows=np.flatnonzero(route["spray_on"])
+    remaining=len(p)
+    indices=None
+    points,faces,seen=p,fi,covered
+    radius=depth*math.hypot(1.,tangent)
+    for stride in (16,8,4,2,1):
+        batch=rows[::stride] if stride==16 else rows[stride::2*stride]
+        for j in batch:
+            cancel()
+            if len(points)>=128 and remaining*2<len(points):
+                indices=np.flatnonzero(~covered)
+                points,faces=p[indices],fi[indices]
+                tree=cKDTree(points)
+                seen=np.zeros(len(points),bool)
+            hit=cone_hit_indices(route["nozzle_mm"][j],route["direction"][j],
+                                 points,faces,normals,tree,seen,tangent,depth,radius,surface,cancel)
+            seen[hit]=True
+            if indices is not None:covered[indices[hit]]=True
+            remaining-=len(hit)
+            if not remaining:break
+        if not remaining:break
     return covered,100.*float(weights[covered].sum())/max(float(weights.sum()),1e-12)
 
 
@@ -474,6 +500,7 @@ def connect(result,vertices,faces,labels,side_ids,view,config,surface,profile,sp
     primary=area>=.12*math.pi*(float(result["footprint_mm"])/2)**2
     primary[np.argmax(area)]=True
     # Bounded pitch refinement only when needed; no point-connector fallback.
+    witness_tree=cKDTree(p)
     for factor in (1.,.72):
         strokes=[];unresolved=[];local_count=0
         try:
@@ -498,19 +525,20 @@ def connect(result,vertices,faces,labels,side_ids,view,config,surface,profile,sp
                 # Don't repeat identical orderings.
                 if any(a[1] is not b[1] for a,b in zip(strokes,ordered)):
                     orders.append((True,ordered))
+            turn_cache={}
             for global_order,ordered in orders:
                 for first in (True,False):
-                    full=_assemble(ordered,first,d,pitch,step,surface,camera,allowed,normals,cancel,conveyor_order=global_order)
+                    full=_assemble(ordered,first,d,pitch,step,surface,camera,allowed,normals,cancel,conveyor_order=global_order,turn_cache=turn_cache)
                     routes=[full]
                     if full is not None and not full["sampled_cad_valid"]:
                         # A clean continuous partial proposal is preferable to
                         # an artificial connector across unsafe gaps. Also retain
                         # the full candidate for diagnosis if no safe route exists.
-                        routes.append(_assemble(ordered,first,d,pitch,step,surface,camera,allowed,normals,cancel,strict=True,conveyor_order=global_order))
+                        routes.append(_assemble(ordered,first,d,pitch,step,surface,camera,allowed,normals,cancel,strict=True,conveyor_order=global_order,turn_cache=turn_cache))
                     for route in routes:
                         if route is None:continue
                         _timing(route,axis,config,pitch)
-                        covered,coverage=_coverage(route,p,fi,w,normals,surface,profile,cancel)
+                        covered,coverage=_coverage(route,p,fi,w,normals,surface,profile,cancel,tree=witness_tree)
                         fractions=np.array([
                             100.*float(w[r["witness_indices"]][covered[r["witness_indices"]]].sum())/
                             max(float(w[r["witness_indices"]].sum()),1e-12) for r in reg])
@@ -544,7 +572,7 @@ def connect(result,vertices,faces,labels,side_ids,view,config,surface,profile,sp
     # Every original generated point comes from the frozen witness set.
     # Report point coverage as well as area coverage; retain unresolved IDs.
     original=np.asarray(result["surface_mm"])[source]
-    distances,nearest=cKDTree(p).query(original) if len(source) else (np.empty(0),np.empty(0,int))
+    distances,nearest=witness_tree.query(original) if len(source) else (np.empty(0),np.empty(0,int))
     point_covered=(distances<=max(8*tol,1e-5)) & route["coverage_witness_passed"][nearest]
     route.update(original_target_covered=point_covered,
         original_targets_covered=int(point_covered.sum()),
