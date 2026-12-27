@@ -219,7 +219,8 @@ def _preview_fragments(tracks,tri,labels,normals,component,view,surface,profile,
     return route
 
 
-def _guide(nodes,phases,tri,labels,normals,selected,view,surface,profile,step,cancel):
+def _guide(nodes,phases,tri,labels,normals,selected,view,surface,profile,step,cancel,
+           allow_swept_normal_transition=False):
     """Offset exact surface points, including bisector arcs at real shared edges."""
     from core.standard_special_patterns import Guide,_interpolate_checks
     d=float(profile["standoff_mm"])
@@ -265,7 +266,12 @@ def _guide(nodes,phases,tri,labels,normals,selected,view,surface,profile,step,ca
             if angle>math.radians(.1):
                 # Only a common geometric point permits an orientation-only
                 # corner turn. Never interpolate blindly between disjoint faces.
-                if np.linalg.norm(p-old)>1e-4:return None,"non-shared surface transition"
+                # Preview mode may traverse a continuously sampled curved
+                # surface: move to the next real CAD point, then rotate the
+                # nozzle there through checked intermediate orientations.
+                # Production/ATX keeps the stricter shared-edge requirement.
+                if np.linalg.norm(p-old)>1e-4 and not allow_swept_normal_transition:
+                    return None,"non-shared surface transition"
                 if angle>=math.pi-1e-6:return None,"opposing surface directions"
                 count=max(2,int(math.ceil(offset*angle/min(step,2.))),int(math.ceil(math.degrees(angle)/2.)))
                 if count%2:count+=1
