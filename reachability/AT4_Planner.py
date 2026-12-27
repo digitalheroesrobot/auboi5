@@ -832,12 +832,13 @@ def paint_candidate(ref, poses, check, model, limits, offset, velocity, stop, ik
                                      "Missing ordered source waypoint","Painting endpoints",
                                      "TCP corridor","TCP cruise","TCP speed","Retimed spray geometry"))
                        for e in errors):
-                    # First recover using a whole-stroke constrained fit.
+                    # Try smooth fixed-time fits first for adaptive exteriors.
                     # Avoid seeding a known discontinuous local IK branch;
                     # the stationary AT2 solution is already continuous.
                     global_seed=stationary if ratios[edge,joint]>2. else q
-                    recovered=constrained_recovery(global_seed)
-                    if recovered is not None: return recovered
+                    if not exterior_adaptive:
+                        recovered=constrained_recovery(global_seed)
+                        if recovered is not None: return recovered
                     if optimization_deadline is None: optimization_deadline=time.monotonic()+60.
                     for spline in optimize_fixed_time_spline(ts,targets,global_seed,model,limits,stop,log,
                                                            optimization_deadline,source_times=ref.get("_at4_ordered_source_times")):
@@ -846,6 +847,9 @@ def paint_candidate(ref, poses, check, model, limits, offset, velocity, stop, ik
                         except PlanRejected as exc:
                             errors.append(str(exc))
                             log(f"[AT4 SMOOTH] global candidate rejected: {exc}")
+                    if exterior_adaptive:
+                        recovered=constrained_recovery(global_seed)
+                        if recovered is not None: return recovered
                 # The painting parameters never change. Only redundant joint
                 # configurations are smoothed and exactly reprojected.
                 for candidate in smooth_compensated_joints(ts,q,targets,model,stop,ik,log):
@@ -999,6 +1003,15 @@ def moving_pose_reference(points, poses, model, duration, speed, stop, spacing=.
                 or any(z.shape!=(len(gt),joint_count()) or not np.isfinite(z).all() for z in (gq,gv,ga))
                 or not np.allclose(gq[[0,-1]],q[[0,-1]],atol=1e-8,rtol=0)):
             raise PlanRejected("Invalid adaptive side joint guide")
+        # AT2 serializes seconds to 12 decimal places. Use the exact ATX
+        # boundaries for both clocks before union with the sampling grid.
+        # Never round, merge or remove interior source witnesses.
+        gt=gt.copy()
+        clock=clock.copy()
+        gt[[0,-1]]=clock[[0,-1]]=[0.,duration]
+        if (np.any(np.diff(gt)<=0) or np.any(np.diff(clock)<=0)
+                or np.any(ds/np.diff(clock)>side_max_speed+1e-8)):
+            raise PlanRejected("Invalid adaptive timing after endpoint alignment")
         spline=BPoly.from_derivatives(gt,np.stack([gq,gv,ga],axis=1))
         # Preserve every original certified joint and source time. Sample the
         # same exact stationary curve, rather than imposing uniform TCP speed.
