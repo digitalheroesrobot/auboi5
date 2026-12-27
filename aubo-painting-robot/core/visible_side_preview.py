@@ -67,7 +67,7 @@ def generate_reciprocating_preview(vertices, faces, labels, allowed, selected,
                 ]
                 route, reason = _connect_tracks(
                     oriented, tri, ids, guide_labels, normals, guide_selection,
-                    view, surface, profile, step, tol, cancel)
+                    view, surface, profile, step, tol, cancel, preview=True)
                 if route is not None and route.get("continuous"):
                     length = float(np.linalg.norm(
                         np.diff(route["nozzle_mm"], axis=0), axis=1).sum())
