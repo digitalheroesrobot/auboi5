@@ -42,8 +42,11 @@ class StandardTargetPreview(QDialog):
                     desc=f"Flange Side Surface {route['surface_id']}: {route['side_passes']} rim rings"
                 elif route["kind"]=="visible_side":
                     from core.visible_side_conveyor import vertical_summary
-                    desc=f"Visible Side Surface {route['surface_ids']}: {route['vertical_strokes']} vertical passes · {len(route['shared_transitions'])} checked dual-surface transitions"
-                    desc+=" · "+vertical_summary(route)
+                    if route.get("reciprocating"):
+                        desc=f"Visible Side Surface {route['surface_ids']}: one CAD-validated depth/height curve · fixed lateral coordinate · exact up/down reciprocation"
+                    else:
+                        desc=f"Visible Side Surface {route['surface_ids']}: {route['vertical_strokes']} vertical passes · {len(route['shared_transitions'])} checked dual-surface transitions"
+                        desc+=" · "+vertical_summary(route)
                     if route.get("conveyor_config"):
                         desc+=" · "+route["conveyor_status"]
                         if route.get("conveyor_ready"):
@@ -113,10 +116,11 @@ class StandardTargetPreview(QDialog):
                 self.circle_actors.append(self.plot.add_mesh(pv.PolyData(xyz,lines=lines),
                     color="#24d5ee",line_width=2,render=False))
         for route in special:
-            xyz=preview_world_points(route["nozzle_mm"],product)
+            path_mm=route.get("nozzle_mm_reciprocating",route["nozzle_mm"])
+            xyz=preview_world_points(path_mm,product)
             # Segment paint state belongs to the current phase: never color
             # the radial return or axial insertion as painting.
-            active=np.asarray(route["spray_on"],bool)
+            active=np.asarray(route.get("spray_on_reciprocating",route["spray_on"]),bool)
             for painting,color in ((True,"#24d5ee"),(False,"#ffb85c")):
                 edges=np.flatnonzero((active[1:]&active[:-1])==painting)
                 edges=edges[~np.isin(edges+1,route.get("break_before",[]))]
