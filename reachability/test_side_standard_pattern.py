@@ -75,6 +75,20 @@ class StandardPatternTests(unittest.TestCase):
         self.assertLessEqual(np.max(np.abs(np.diff(z)/np.diff(t))),350.)
         self.assertIsNone(sweep_clock(-60.,60.,0.,100.,30.,1.,25.,2.5,350.))
 
+    def test_c_local_height_and_tracking_clock(self):
+        from core.side_conveyor_sync import adaptive_clock
+        # Left half lower than right half: turn heights must adapt locally.
+        x=np.repeat(np.linspace(-150.,150.,301),2)
+        z=np.column_stack((np.zeros(301),np.where(x[::2]<0,40.,160.))).ravel()
+        t,u,h,n,pitch=adaptive_clock(-150.,150.,0.,160.,30.,55.,10.,2.5,350.,0,
+            x,z,longitudinal_margin=40.,tracking_mm=60.)
+        self.assertTrue(np.all(np.diff(t)>0))
+        self.assertTrue(np.all(np.diff(u)<0))
+        self.assertAlmostEqual(np.ptp(u+30.*t),60.)
+        self.assertLessEqual(np.max(np.hypot(np.diff(h),np.diff(u+30.*t))/np.diff(t)),350.+1e-8)
+        self.assertLess(np.max(h[u<-100.]),100.)
+        self.assertGreater(np.max(h[u>100.]),150.)
+
     def test_c_recovery_margin_and_guided_aim(self):
         from scipy.spatial import cKDTree
         from core.side_conveyor_sync import sweep_clock,guided_pose_field
@@ -102,7 +116,7 @@ class StandardPatternTests(unittest.TestCase):
         self.assertIn("generation_stage_seconds",q)
         self.assertGreaterEqual(q["full_mechanical_rows"],len(q["pass_clock_s"]))
         self.assertFalse(q["executable"]);self.assertFalse(q["periodic"])
-        self.assertLess(q["station_x_span_mm"],1e-8)
+        self.assertLessEqual(q["station_x_span_mm"],60.+1e-8)
         self.assertLessEqual(q["peak_tcp_speed_mm_s"],cfg["maximum"]+1e-8)
         self.assertTrue(q["sampled_gun_clearance_passed"])
         self.assertEqual(len(q["coverage_witness_passed"]),len(r["coverage_surface_mm"]))

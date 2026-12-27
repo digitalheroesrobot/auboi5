@@ -84,7 +84,7 @@ def metrics(guide):
         cv_text=f"{cv:.2f}%" if cv is not None else "unavailable"
         return dict(length=length,time=seconds,window=p["pass_time_s"],speed=length/seconds if seconds>0 else None,
             status=(f"C adaptive conveyor-synchronized · {p['stroke_count']} strokes · "
-                    f"{p['station_x_span_mm']:.3f} mm fixed-X span · "
+                    f"{p['station_x_span_mm']:.3f} mm station X span · "
                     f"{p['sampled_swept_coverage_percent']:.2f}% sampled selected visible coverage; "
                     f"{p['uncovered_witness_count']:,} uncovered witnesses · "
                     f"relative geometric dose CV {cv_text} · "

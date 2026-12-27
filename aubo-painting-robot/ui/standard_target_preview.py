@@ -157,7 +157,7 @@ class StandardTargetPreview(QDialog):
                          "Green arrows show motion; cyan arrows show nozzle aim. Enable Repeated spray passes and Coverage map to inspect the entire product passage. "
                          "IK, walls, other robots, hooks, continuous collision and dynamics still require validation. Not executable.")
         if final_pattern and pattern.get("mode")=="conveyor_sync":
-            note.setText("C: fixed conveyor-axis station, smooth vertical strokes and adaptive depth. "
+            note.setText("C: bounded conveyor-axis tracking, local-height smooth strokes and adaptive depth. "
                          "Coverage map uses all selected visible CAD witnesses; relative dose is only an uncalibrated geometric proxy. "
                          "Product-frame spray path shows the actual relative path. Non-periodic preview; no robot execution authority.")
         if result["degenerate_face_count"]:

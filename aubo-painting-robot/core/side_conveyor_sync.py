@@ -6,7 +6,7 @@ No trajectory execution, periodic return, or film thickness is certified.
 import math
 import time
 import numpy as np
-from scipy.ndimage import gaussian_filter1d
+from scipy.ndimage import gaussian_filter1d, maximum_filter1d
 from scipy.spatial import cKDTree
 from core.side_regional_sweep import check, _coverage, unit
 from core.side_adaptive_nozzle import periodic_quaternions
@@ -27,6 +27,74 @@ def sweep_clock(xmin,xmax,zmin,zmax,speed,pitch,margin,step,upper,phase=0,*,long
     x=right-speed*t
     z=(zmin+zmax)/2+(-1 if phase else 1)*amplitude*np.cos(math.pi*strokes*t/duration)
     return t,x,z,strokes,(right-left)/strokes
+
+
+def adaptive_clock(xmin,xmax,zmin,zmax,speed,pitch,margin,step,upper,phase,
+                   projected_x,projected_z,*,longitudinal_margin,tracking_mm=0.):
+    """Smooth near-constant-speed strokes with local turn heights.
+
+    Product X is monotone. The station can track the conveyor by at most
+    tracking_mm over this one passage. No periodic return is implied.
+    """
+    if tracking_mm<0 or speed<=0 or pitch<=0 or step<=0 or upper<=0:
+        return None
+    left,right=xmin-longitudinal_margin,xmax+longitudinal_margin
+    width=right-left
+    if width<=0:return None
+    duration=(width+tracking_mm)/speed
+    strokes=max(1,math.ceil(width/pitch))
+    ramp=.12
+    turns_x=np.linspace(right,left,strokes+1)
+    order=np.argsort(projected_x)
+    px=np.asarray(projected_x)[order];pz=np.asarray(projected_z)[order]
+    # Include the full adjacent stroke footprint at each reversal. Where
+    # no selected witness is present, retain the nearest occupied section.
+    radius=width/strokes+margin
+    turns=[]
+    for j,x in enumerate(turns_x):
+        lo=np.searchsorted(px,x-radius);hi=np.searchsorted(px,x+radius,side="right")
+        if lo==hi:
+            k=int(np.clip(np.searchsorted(px,x),0,len(px)-1))
+            lo=np.searchsorted(px,px[k]-radius);hi=np.searchsorted(px,px[k]+radius,side="right")
+        top=(j+phase)%2==0
+        turns.append(float(np.max(pz[lo:hi])+margin if top else np.min(pz[lo:hi])-margin))
+    turns=np.asarray(turns)
+    # Integrated raised-cosine velocity ramps: zero velocity/acceleration
+    # at each reversal; constant velocity through most of each stroke.
+    peak_z=np.max(np.abs(np.diff(turns)))*strokes/(duration*(1-ramp))
+    if np.hypot(peak_z,tracking_mm/duration)>upper+1e-9:return None
+    n=max(2,math.ceil(duration*(upper+speed)/step)+1)
+    if n>MAX_SAMPLES:return None
+    t=np.linspace(0.,duration,n)
+    x=right-width*t/duration
+    u=t*strokes/duration
+    i=np.minimum(u.astype(int),strokes-1)
+    f=np.clip(u-i,0.,1.)
+    a=np.minimum(f,1-f)
+    edge=.5*(a-ramp/np.pi*np.sin(np.pi*a/ramp))
+    blend=np.where(a<ramp,edge,a-ramp/2)/(1-ramp)
+    blend=np.where(f>.5,1-blend,blend)
+    z=turns[i]+(turns[i+1]-turns[i])*blend
+    return t,x,z,strokes,width/strokes
+
+
+def repair_depth(local,aim,mechanical,outward,mesh_max,d,clearance,dt,surface):
+    """Locally retract failed rows; never alter or waive CAD acceptance."""
+    depth=local@outward
+    # For a tilted cylinder account for the outward projection of its
+    # circumscribed radius. A positive correction is spread smoothly.
+    axial=aim@outward
+    radial=np.sqrt(np.maximum(0.,1-axial*axial))
+    front=np.zeros(len(local))
+    for height,radius,center in getattr(surface,"gun_sections",()):
+        front=np.maximum(front,(-center)*axial+
+                         height/2*np.abs(axial)+radius*radial)
+    safe=mesh_max+np.maximum(d,front+2*clearance)+clearance
+    correction=np.where(mechanical,0.,np.maximum(safe-depth,10.))
+    window=max(1,2*int(.06/dt)+1)
+    spread=maximum_filter1d(correction,size=window,mode="nearest")
+    smooth=gaussian_filter1d(spread,max(1.,.06/dt),mode="nearest")
+    return local+np.maximum(correction,smooth)[:,None]*outward
 
 
 def depth_field(x,z,p,axis,vertical,outward,standoff,dt,*,tree=None,depths=None):
@@ -176,20 +244,30 @@ def generate(result,regional,v,f,p,fi,weights,mask,axis,vertical,outward,
     # Preserve the original search. If coverage is partial, test a bounded
     # recovery bank with enough longitudinal margin for the widest spray cone.
     extended=max(margin,(d+100.)*math.tan(math.radians(float(profile["spray_cone_angle_deg"])/2)))
-    bank=[(factor,phase,margin,False) for factor in (1.,1.5,2.,3.) for phase in (0,1)]
-    bank += [(factor,phase,extended,True) for factor in (1.,1.5,2.) for phase in (0,1)]
-    for factor,phase,xmargin,recovery in bank:
+    bank=[(factor,phase,margin,False,"cosine",0.) for factor in (1.,1.5,2.,3.) for phase in (0,1)]
+    # Bounded new recovery search. Use the configured corridor as a scale;
+    # even the tracking candidate stays within a 60 mm longitudinal span.
+    tracking=min(60.,max(0.,3*float(config.get("corridor_mm",20.))))
+    bank += [(factor,phase,extended,True,"local",span)
+             for factor,span in ((1.,0.),(1.,tracking),(1.5,tracking)) for phase in (0,1)]
+    bank += [(factor,phase,extended,True,"cosine",0.) for factor in (1.,1.5,2.) for phase in (0,1)]
+    projected_x,projected_z=p@axis,p@vertical
+    for factor,phase,xmargin,recovery,motion,span in bank:
         if recovery and best is not None and best[0]:break
         cancel()
-        proposal=sweep_clock(xmin,xmax,zmin,zmax,speed,pitch*factor,margin,step,upper,phase,
-                             longitudinal_margin=xmargin)
+        if motion=="local":
+            proposal=adaptive_clock(xmin,xmax,zmin,zmax,speed,pitch*factor,margin,step,upper,phase,
+                projected_x,projected_z,longitudinal_margin=xmargin,tracking_mm=span)
+        else:
+            proposal=sweep_clock(xmin,xmax,zmin,zmax,speed,pitch*factor,margin,step,upper,phase,
+                                 longitudinal_margin=xmargin)
         if proposal is None:continue
         t,x,z,strokes,actual_pitch=proposal
-        key=(strokes,phase,xmargin,recovery)
+        key=(strokes,phase,xmargin,recovery,motion,span)
         if key in seen:continue
         seen.add(key)
-        entry=center-x[0]
-        fields=("ray-depth guided","envelope guided") if recovery else ("adaptive","full-CAD envelope")
+        entry=center-x[0]-span/2
+        fields=("ray-depth guided",) if motion=="local" else (("ray-depth guided","envelope guided") if recovery else ("adaptive","full-CAD envelope"))
         for field in fields:
             cancel()
             aim=np.broadcast_to(-outward,(len(t),3)).copy()
@@ -217,8 +295,20 @@ def generate(result,regional,v,f,p,fi,weights,mask,axis,vertical,outward,
             if len(rows):
                 ok,_,_,_=check(local[rows],aim[rows],False,d,surface,camera,allowed,normals,cancel)
                 mechanical[rows]=ok
+            if motion=="local" and not mechanical.all():
+                for _ in range(2):
+                    cancel()
+                    local=repair_depth(local,aim,mechanical,outward,mesh_max,d,clearance,float(t[1]-t[0]),surface)
+                    station=local+(entry+speed*t)[:,None]*axis
+                    distances=np.linalg.norm(np.diff(station,axis=0),axis=1)
+                    rates=distances/np.diff(t)
+                    if np.max(rates)>upper+1e-8:break
+                    # Recheck ALL rows: smoothing can also move prior passes.
+                    checked_count+=len(local)
+                    mechanical,_,_,_=check(local,aim,False,d,surface,camera,allowed,normals,cancel)
+                    if mechanical.all():break
             stage_seconds["mechanical"]+=time.perf_counter()-begin
-            if not mechanical.all():continue
+            if not mechanical.all() or np.max(rates)>upper+1e-8:continue
             fast=np.r_[rates[0],np.minimum(rates[:-1],rates[1:]),rates[-1]]>=lower-1e-8
             eligible=np.flatnonzero(fast)
             active=np.zeros(len(t),bool);hit_distance=np.full(len(t),np.nan)
@@ -241,7 +331,7 @@ def generate(result,regional,v,f,p,fi,weights,mask,axis,vertical,outward,
             # rank. Retain every viable candidate for fail-closed fallback.
             rank0=(bool(covered.all()),round(coverage,8))
             candidates.append((rank0,t,local,station,aim,active,covered,coverage,hit_distance,
-                               distances,rates,entry,strokes,actual_pitch,field,phase,mechanical))
+                               distances,rates,entry,strokes,actual_pitch,field+" / "+motion,phase,mechanical))
             if best is None or rank0>best:
                 best=rank0
                 progress_event(progress,"geometry",f"Conveyor sync: {coverage:.3f}% sampled coverage; "
@@ -276,7 +366,7 @@ def generate(result,regional,v,f,p,fi,weights,mask,axis,vertical,outward,
     progress(f"[C PROFILE] total={elapsed:.3f}s; candidates={tried}; plane_rows={plane_count}; "
              f"full_mechanical_rows={checked_count}; spray_rows={spray_count}; "
              + "; ".join(f"{k}={v:.3f}s" for k,v in stage_seconds.items()))
-    if not winner:return unavailable("No fixed-X candidate passed sampled gun-clearance, TCP speed and verified spray-interval checks.")
+    if not winner:return unavailable("No conveyor-synchronised candidate passed sampled gun-clearance, TCP speed and verified spray-interval checks.")
     duration=float(t[-1])
     starts=np.unique(np.clip(np.searchsorted(t,np.linspace(0.,duration,strokes+1)),0,len(t)-1))
     on=active[:-1]&active[1:];spray_seconds=float(np.diff(t)[on].sum())
@@ -308,6 +398,6 @@ def generate(result,regional,v,f,p,fi,weights,mask,axis,vertical,outward,
         relative_dose_mean=mean,peak_tcp_speed_mm_s=float(rates.max()),spray_time_s=spray_seconds,
         generation_elapsed_s=elapsed,generation_stage_seconds=stage_seconds,
         candidate_plane_rows=plane_count,full_mechanical_rows=checked_count,
-        passage_margin_mm=margin,longitudinal_margin_mm=max(0.,(speed*duration-(xmax-xmin))/2),
-        message="Product-synchronised fixed-X preview; not periodic or executable. "
+        passage_margin_mm=margin,longitudinal_margin_mm=max(0.,(float(np.ptp(local@axis))-(xmax-xmin))/2),
+        message="Product-synchronised bounded-X preview; not periodic or executable. "
         "Arrival synchronisation, spray timing, robot IK, collisions, dynamics and return-to-start require separate validation.")
