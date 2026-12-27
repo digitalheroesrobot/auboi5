@@ -17,7 +17,7 @@ from scipy.ndimage import gaussian_filter1d
 from scipy.spatial.transform import Rotation, Slerp
 
 from AT4_Progress import NullProgress
-from Painting_Timing import (PlanRejected,
+from Painting_Timing import (PlanRejected, supplement_clock,
     validate_bounds, validation_samples, validate_paint_geometry, clean_positions, _bounded_joint_path, bore_surface_distance, surface_path_points, SIDE_ADAPTIVE_PROFILE, SIDE_MAX_SPEED_M_S, EXTERIOR_ADAPTIVE_PROFILE)
 from Fixed_X_Dynamics import surface_sample_validator, hole_sample_validator
 from Painting_Dynamics import hole_corner_allowance
@@ -531,7 +531,8 @@ def paint_candidate(ref, poses, check, model, limits, offset, velocity, stop, ik
         if ref.get("_at4_immutable_conveyor_clock") and (np.shape(source_times)!=np.shape(ref["_at4_ordered_source_times"]) or not np.allclose(source_times,ref["_at4_ordered_source_times"],atol=1e-9,rtol=0)):
             raise PlanRejected("Camera-visible conveyor source clock changed")
         plan=dict(ref,spline=spline,times=spline.x,positions=spline(spline.x),
-                  _at4_source_times=np.unique(np.r_[ts,[] if source_times is None else source_times]))
+                  _at4_source_times=np.unique(np.r_[ts,ref.get("_at4_guide_times",[]),
+                                                   [] if source_times is None else source_times]))
         if source_times is not None:
             plan["_at4_ordered_source_times"]=source_times
         with progress.stage("Preparing dense painting validation samples"):
@@ -971,7 +972,7 @@ def moving_pose_reference(points, poses, model, duration, speed, stop, spacing=.
     q=clean_positions(points)
     poses=np.asarray(poses,float)
     ds=np.linalg.norm(np.diff(surface_path_points(poses,surface_distance_m),axis=0),axis=1)
-    if len(q)<2 or not np.isfinite(poses).all() or np.any(ds<1e-8) or duration<=0:
+    if len(q)<2 or not np.isfinite(poses).all() or np.any(ds<1e-8) or not np.isfinite(duration) or duration<=0:
         raise PlanRejected("Degenerate selected AT2 pose path")
     length=float(ds.sum())
     effective=length/duration
@@ -998,7 +999,7 @@ def moving_pose_reference(points, poses, model, duration, speed, stop, spacing=.
             ga=np.asarray(side_guide["side_joint_accelerations_rad_s2"],float)
         except (KeyError,ValueError,TypeError) as exc:
             raise PlanRejected("Malformed adaptive side joint guide") from exc
-        if (gt.ndim!=1 or not 2<=len(gt)<=2048 or not np.isfinite(gt).all()
+        if (gt.ndim!=1 or not np.isfinite(gt).all() or not 2<=len(gt)<=2048
                 or abs(gt[0])>1e-9 or abs(gt[-1]-duration)>1e-8 or np.any(np.diff(gt)<=0)
                 or any(z.shape!=(len(gt),joint_count()) or not np.isfinite(z).all() for z in (gq,gv,ga))
                 or not np.allclose(gq[[0,-1]],q[[0,-1]],atol=1e-8,rtol=0)):
@@ -1013,14 +1014,19 @@ def moving_pose_reference(points, poses, model, duration, speed, stop, spacing=.
                 or np.any(ds/np.diff(clock)>side_max_speed+1e-8)):
             raise PlanRejected("Invalid adaptive timing after endpoint alignment")
         spline=BPoly.from_derivatives(gt,np.stack([gq,gv,ga],axis=1))
-        # Preserve every original certified joint and source time. Sample the
-        # same exact stationary curve, rather than imposing uniform TCP speed.
-        knots=np.unique(np.r_[gt,clock]);ts=np.unique(np.r_[knots,np.linspace(0.,duration,max(2,math.ceil(duration/.005)+1))])
+        # Source times own the fitting grid. Keep the original guide spline
+        # and independently validate every guide knot, even near a source.
+        knots = supplement_clock(clock, gt)
+        count = max(2, math.ceil(duration/.005)+1)
+        if count > 30000:
+            raise PlanRejected("Adaptive moving pose proposal exceeds knot budget")
+        ts = supplement_clock(knots, np.linspace(0., duration, count))
         if len(ts)>30000:raise PlanRejected("Adaptive side moving pose proposal exceeds knot budget")
         seed=spline(ts);fk=list(zip(*batch_fk_cpu(model,seed,stop)[:2]))
         return dict(times=ts,positions=seed,spline=spline,duration=duration,paint=True,
             cruise_speed=speed,ramp=0.,speed_profile=adaptive_profile,side_max_speed=side_max_speed,
-            _at4_reference_fk=fk,_at4_pose_proposal=True,_at4_ordered_source_times=clock)
+            _at4_reference_fk=fk,_at4_pose_proposal=True,_at4_ordered_source_times=clock,
+            _at4_guide_times=gt)
     else:
         divisions=[max(1,math.ceil(d/spacing)) for d in ds]
         if sum(divisions)>30000: raise PlanRejected("ATX moving pose proposal exceeds knot budget")

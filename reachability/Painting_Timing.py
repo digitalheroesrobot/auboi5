@@ -19,6 +19,19 @@ class PlanRejected(ValueError):
     pass
 
 
+def supplement_clock(required, optional):
+    """Keep exact source times. Skip auxiliary fit knots within 1 us of a source."""
+    required = np.asarray(required, float)
+    optional = np.asarray(optional, float)
+    if (required.ndim != 1 or len(required) < 2 or not np.isfinite(required).all()
+            or np.any(np.diff(required) <= 0) or optional.ndim != 1
+            or not np.isfinite(optional).all()):
+        raise PlanRejected("Invalid spline sampling clock")
+    right = np.clip(np.searchsorted(required, optional), 1, len(required)-1)
+    gap = np.minimum(optional-required[right-1], required[right]-optional)
+    return np.union1d(required, optional[gap >= 1e-6])
+
+
 def clean_positions(points, model=None):
     q = np.asarray(points, dtype=float)
     if q.ndim != 2 or q.shape[1] != joint_count() or not len(q) or not np.isfinite(q).all():
@@ -257,7 +270,9 @@ def retime(points, model, velocity, acceleration, *, paint_speed=None, jerk=None
         from scipy.optimize import brentq
         knots = [brentq(lambda t: float(_profile(t,duration,ramp,speed)[0])-x,0.,duration)
                  for x in s[1:-1]]
-        times = np.unique(np.round(np.r_[times,knots,ramp,duration-ramp]*1e9).astype(np.int64))/1e9
+        mandatory = np.unique(np.r_[0., knots, ramp, duration-ramp, duration])
+        times = supplement_clock(mandatory, times)
+        times = np.unique(np.round(times*1e9).astype(np.int64))/1e9
         times[-1]=round(duration*1e9)/1e9
         u,v,a = _profile(np.clip(times,0.,duration),duration,ramp,speed)
         pos,vel,acc,spline=_controller_spline(path,times,u,v,a,length)

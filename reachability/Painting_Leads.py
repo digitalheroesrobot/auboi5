@@ -12,7 +12,7 @@ from scipy.optimize import least_squares
 from scipy.spatial.transform import Rotation
 import time
 from Painting_Timing import (PlanRejected, clean_positions, validate_bounds,
-                             _bounded_joint_path)
+                             _bounded_joint_path, supplement_clock)
 
 def short_surface_stroke(poses, speed):
     """Additional recovery only for short, high-speed exterior sections."""
@@ -83,8 +83,10 @@ def lead_candidates(points, model, velocity, acceleration, jerk, *, speeds=(.15,
         for mode,path in (("NATURAL_CUBIC",CubicSpline(s,q,axis=0,bc_type="natural")),
                           ("BOUNDED_C2",_bounded_joint_path(s,q))):
             # Preserve exact source knots with a dense constant-speed core.
-            u=np.unique(np.r_[s,np.linspace(0.,s[-1],max(3,int(np.ceil(s[-1]/speed/.004))+1))])
-            core_t=u/speed
+            uniform = np.linspace(0., s[-1]/speed, max(3, int(np.ceil(s[-1]/speed/.004))+1))
+            core_t = supplement_clock(s/speed, uniform)
+            u = np.clip(core_t*speed, 0., s[-1])
+            u[np.searchsorted(core_t, s/speed)] = s
             core_q=path(u); core_v=path(u,1)*speed; core_a=path(u,2)*speed**2
             if (np.any(np.abs(core_v)>velocity) or np.any(np.abs(core_a)>acceleration)):
                 continue
