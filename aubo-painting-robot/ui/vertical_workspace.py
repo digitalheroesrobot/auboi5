@@ -74,7 +74,7 @@ class VerticalWorkspace(QDialog):
         layout.addLayout(row)
         self.yaw=spin("Aim yaw from +X (°)",side*90,-180,180)
         self.tilt=spin("Elevation (°)",0,-85,85)
-        self.height=spin("Required stroke",max(1,zmax-zmin),1,5000)
+        self.stroke_height_spin=spin("Required stroke",max(1,zmax-zmin),1,5000)
         self.speed=spin("Mean mm/s",speed,1,350)
         self.run=QPushButton("Analyse / reuse cache")
         self.run.clicked.connect(lambda:self.start(False))
@@ -89,10 +89,10 @@ class VerticalWorkspace(QDialog):
         layout.addWidget(self.bar)
         row=QHBoxLayout()
         layout.addLayout(row)
-        self.metric=QComboBox()
-        self.metric.addItems(["Feasibility","Stroke height","Mean speed","Joint margin","Minimum singular value"])
-        self.metric.currentIndexChanged.connect(self.draw)
-        row.addWidget(self.metric)
+        self.metric_combo=QComboBox()
+        self.metric_combo.addItems(["Feasibility","Stroke height","Mean speed","Joint margin","Minimum singular value"])
+        self.metric_combo.currentIndexChanged.connect(self.draw)
+        row.addWidget(self.metric_combo)
         self.legend=QLabel()
         row.addWidget(self.legend)
         self.refine=QPushButton("Refine selected XY")
@@ -106,7 +106,7 @@ class VerticalWorkspace(QDialog):
         self.plot.set_background("#12202e")
         self.info=QLabel("Select Analyse, then click a stroke to inspect the joint motion.")
         layout.addWidget(self.info)
-        self.height.valueChanged.connect(self.draw)
+        self.stroke_height_spin.valueChanged.connect(self.draw)
         self.speed.valueChanged.connect(self.draw)
         self.actors={}
         self.plot.enable_mesh_picking(callback=self.pick,show_message=False,show=False,left_clicking=True,use_actor=True)
@@ -167,7 +167,7 @@ class VerticalWorkspace(QDialog):
         self.plot.add_axes()
         if self.data:
             rows=self.data["rows"]
-            mode=self.metric.currentIndex()
+            mode=self.metric_combo.currentIndex()
             key=["height","height","speed","margin","sigma"][mode]
             maximum=max(r[key] for r in rows)
             self.legend.setText("Green meets both · Yellow slow · Orange short · Red no run" if not mode else
@@ -177,12 +177,12 @@ class VerticalWorkspace(QDialog):
                     fraction=r[key]/maximum
                     color=(1.-fraction,fraction,.25)
                 else:
-                    color=("#f05252" if not r["height"] else "#fa9030" if r["height"]*1000+1e-6<self.height.value()
+                    color=("#f05252" if not r["height"] else "#fa9030" if r["height"]*1000+1e-6<self.stroke_height_spin.value()
                            else "#facc15" if r["speed"]*1000<self.speed.value() else "#32cd88")
                 ends=np.array([[r["x"],r["y"],r[k]] for k in ("low","high")])*1000
                 actor=self.plot.add_mesh(pv.Line(*ends),color=color,line_width=6,render=False)
                 self.actors[actor.GetAddressAsString("")]=r
-            best=max(rows,key=lambda r:(r["height"]*1000>=self.height.value(),r["speed"]*1000>=self.speed.value(),r["height"],r["margin"]))
+            best=max(rows,key=lambda r:(r["height"]*1000>=self.stroke_height_spin.value(),r["speed"]*1000>=self.speed.value(),r["height"],r["margin"]))
             if best["height"]:self.select(best)
             else:self.info.setText("No continuous stroke in this sampled box.")
         self.plot.reset_camera()
