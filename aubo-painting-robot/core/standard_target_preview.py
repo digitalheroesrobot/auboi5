@@ -239,10 +239,12 @@ def build_standard_target_preview(vertices, faces, labels, allowed, selected, pr
         p=np.empty((0,3));ids=np.empty(0,int);weights=np.empty(0)
     if cancel_event.is_set():raise RuntimeError("Standard waypoint preview cancelled.")
     side_ids=set(side_patch_ids)
+    side_collision_surface=None
     if side_ids:
         from core.fast_paint_coverage import VTKSurface
         from core.visible_side import CameraView
         camera_surface=special_surface or VTKSurface(v,f,profile,1.,solid_gun=True)
+        side_collision_surface=camera_surface
         camera=CameraView(side_view,v,camera_surface)
         is_side=np.isin(labels[ids],list(side_ids))
         keep=np.ones(len(ids),bool)
@@ -345,6 +347,28 @@ def build_standard_target_preview(vertices, faces, labels, allowed, selected, pr
     normal=witness_normal[chosen]
     surface=p[chosen]
     nozzle=surface+d*normal
+    side_collision_removed=0
+    if len(chosen) and side_ids:
+        # Remove only side-surface nozzle poses whose complete gun envelope
+        # intersects the CAD body. The gun axis points from nozzle to impact.
+        side_control=np.isin(labels[ids[chosen]],list(side_ids))
+        candidates=np.flatnonzero(side_control)
+        keep=np.ones(len(chosen),bool)
+        for local_index in candidates:
+            if cancel_event.is_set():raise RuntimeError("Standard waypoint preview cancelled.")
+            if side_collision_surface.collides(nozzle[local_index],-normal[local_index]):
+                keep[local_index]=False
+        side_collision_removed=int(np.count_nonzero(~keep))
+        if side_collision_removed:
+            removed_global=len(circle_controls)+len(special_controls)+np.flatnonzero(~keep)
+            owner[np.isin(owner,removed_global)]=-1
+            chosen=chosen[keep]
+            normal=normal[keep]
+            surface=surface[keep]
+            nozzle=nozzle[keep]
+        progress_event(progress_callback,"geometry",
+            f"Visible side targets: removed {side_collision_removed:,} nozzle waypoints colliding with the CAD body; {len(candidates)-side_collision_removed:,} retained.")
+
     # Build a proper right-handed tool frame with +Z pointing toward CAD.
     z=-normal
     ref=np.eye(3)[np.argmin(abs(z),axis=1)]
@@ -400,4 +424,5 @@ def build_standard_target_preview(vertices, faces, labels, allowed, selected, pr
         standoff_mm=d,cone_deg=cone,incidence_deg=90.,footprint_mm=2*radius,
         pitch_mm=pitch,overlap_percent=overlap,coverage_core_radius_mm=core_radius,
         resolution_mm=resolution,selected_surface_ids=selected,
+        side_collision_removed=side_collision_removed,
         surface_groups=groups)
