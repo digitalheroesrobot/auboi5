@@ -209,9 +209,16 @@ def generate(vertices,faces,labels,allowed,selected,profile,spacing,groups,metho
     for p in set(special)-set(result["selected_surface_ids"]):
         groups.pop(p,None);methods.pop(p,None)
 
-    # One method owns one unique group ID. The side-surface path deliberately
-    # retains its existing grouping implementation until that method is complete.
+    side_guide=None
+    if side_ids:
+        from core.atx_cyclic_side import guide_from_preview
+        side_guide=guide_from_preview(result,vertices,faces,labels,side_ids,side_view,side_conveyor,profile,spacing,stop)
+
+    # One method owns one unique group ID. Include the unfinished side guide
+    # in the consumed set so its existing group-allocation behavior is unchanged.
     consumed={p for g in original_guides for p in g["surface_ids"]}
+    if side_guide is not None:
+        consumed.update(side_guide["surface_ids"])
     used={groups[p] for p in selected if p in groups and p not in consumed}
     reserved=set(groups.values())
     next_method_group=max(reserved, default=0)+1
@@ -323,9 +330,7 @@ def generate(vertices,faces,labels,allowed,selected,profile,spacing,groups,metho
         p["pose_id"]=i
 
     # Preserve the unfinished side method's existing preview/group behavior.
-    if side_ids:
-        from core.atx_cyclic_side import guide_from_preview
-        side_guide=guide_from_preview(result,vertices,faces,labels,side_ids,side_view,side_conveyor,profile,spacing,stop)
+    if side_guide is not None:
         gid=groups[side_guide["surface_id"]]
         if gid in used:
             gid=1
