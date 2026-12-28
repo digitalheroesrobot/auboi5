@@ -762,7 +762,8 @@ def finish_sparse_groups(records,vertices,faces,labels,allowed,profile,spacing,t
     """Materialize saved ATX groups only at normal Finish Spray Path.
 
     Preserve every saved control and its chosen X window. Separate checked
-    bore arcs become independent spray groups, never spray-on gap bridges.
+    bore arcs may retain distinct stroke IDs, but all belong to the same Hole
+    method group and remain SPRAY ON; never fabricate an unverified connector.
     Interpolate with existing CAD checks; no scheduler or reranking.
     For positive windows, use the minimum as the manual Hole starting
     cruise, or the normal configured cruise for other methods; increase
@@ -974,6 +975,15 @@ def finish_sparse_groups(records,vertices,faces,labels,allowed,profile,spacing,t
         # old unclassified catalogues keep their original policy.
         curvature_surface=curvature_surface_route(route,strokes)
         separate_bore_arcs=len(strokes)>1 and any(s.get("internal") for s in strokes)
+        method_values=set(route.get("surface_methods",{}).values())
+        source_poses=route.get("source_poses",[])
+        hole_method=(separate_bore_arcs
+            or bool(method_values & {"hole","internal_bore","bore","internal"})
+            or any(p.get("hole_route") is True or p.get("_hole_route") is True
+                   or p.get("special_kind") in ("hole","internal_bore") for p in source_poses))
+        flange_method=(bool(method_values & {"flange","flange_side","flange_face","flange_method"})
+            or any(p.get("special_kind") in ("flange","flange_side") for p in source_poses))
+        one_method_group=hole_method or flange_method
         if len(strokes)>1 and not separate_bore_arcs and not side_parts:
             strokes=join_strokes(strokes,search,lambda:None)
         retained={i for s in strokes for p in s["points"] for i in p.get("atx_pose_ids",[])}
@@ -990,10 +1000,12 @@ def finish_sparse_groups(records,vertices,faces,labels,allowed,profile,spacing,t
         # Each arc keeps the original sampled availability window. This is
         # independent feasibility, not a combined conveyor timing guarantee.
         for index,stroke in enumerate(strokes):
-            group_id=rows[0]["group_id"] if index==0 else next_group
+            group_id=rows[0]["group_id"] if index==0 or one_method_group else next_group
             stroke_id=rows[0]["stroke_id"] if index==0 else next_stroke
             if index:
-                next_group+=1;next_stroke+=1
+                if not one_method_group:
+                    next_group+=1
+                next_stroke+=1
             # AT2 and AT4 now use wall impact length for explicit bore arcs.
             length=(float(np.linalg.norm(np.diff([p["surface_mm"] for p in stroke["points"]],axis=0),axis=1).sum())
                     if stroke.get("internal") else arc(stroke["points"]))
