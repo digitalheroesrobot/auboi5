@@ -33,10 +33,14 @@ def rank_group(groups,catalogue,gid,conveyor,minimum,maximum,stop=lambda:None,pr
                 stop()
                 seconds=(hi-lo)/conveyor
                 if seconds<=0:continue
-                speed=length/seconds
-                if speed>maximum+1e-9:continue
+                required=length/seconds
+                if required>maximum+1e-9:continue
+                # The selected X interval is an availability window, not a
+                # requirement to consume every millisecond. Respect the
+                # configured minimum cruise and finish earlier when possible.
+                speed=max(float(minimum),required)
                 yield dict(group=gid,start_x_m=lo,end_x_m=hi,window_s=seconds,
-                    speed_mm_s=min(speed,maximum),painting_time_s=length/min(speed,maximum),
+                    speed_mm_s=speed,painting_time_s=length/speed,
                     length_mm=length,covered_pose_ids=sorted(ids),total=g["pose_count"],strokes=c["strokes"])
     candidates=list(options([g]))
     if not candidates:
@@ -175,8 +179,9 @@ def group_speed_bounds(rows,minimum,maximum,*,start_x,conveyor_mm_s,source_mm_fa
     methods={painting_method_key(r) for r in rows}
     if len(methods)>1:
         raise ValueError("ATX group must contain one painting method; method changes are separate implicit-OFF boundaries.")
-    hole=bool(rows) and all(r.get("_hole_route") or
-        r.get("surface_point_source")=="HOLE_INSERTION_PLANE" for r in rows)
+    hole=bool(rows) and all(r.get("_hole_route") or r.get("_internal_bore_route")
+        or r.get("surface_point_source") in ("HOLE_INSERTION_PLANE","INTERNAL_BORE_SURFACE")
+        for r in rows)
     if not any(any(k in r for k in TIMING_FIELDS) for r in rows):
         return (float(minimum),float(minimum)) if hole else (preferred,preferred)
     try:
@@ -197,16 +202,16 @@ def group_speed_bounds(rows,minimum,maximum,*,start_x,conveyor_mm_s,source_mm_fa
     if any(r.get(CALCULATED_SPEED_FIELD) is True for r in rows):
         if not all(r.get(CALCULATED_SPEED_FIELD) is True for r in rows):
             raise ValueError("Incomplete calculated ATX timing; reapply the area.")
-        if not math.isclose(nominal,window,rel_tol=0,abs_tol=1e-7):
-            raise ValueError("Calculated ATX speed must consume its assigned painting slot; reapply the area.")
+        # The assigned conveyor window is an upper bound. A route may finish
+        # earlier when the configured minimum cruise exceeds length/window.
         if source_mm_factor is not None:
             key="surface_point_product" if all(r.get("surface_point_source")=="INTERNAL_BORE_SURFACE" for r in rows) else "nozzle_point_product"
             points=np.asarray([r[key] for r in rows],float)
             # Every adjacent waypoint in this one-method ATX route is
             # sprayed, including connectors between stroke/group IDs.
             length=float(np.linalg.norm(np.diff(points,axis=0),axis=1).sum())*source_mm_factor
-            if not math.isclose(length/window,preferred,rel_tol=1e-6,abs_tol=1e-5):
-                raise ValueError("Calculated ATX trajectory length/speed changed; reapply the area.")
+            if not math.isclose(length/nominal,preferred,rel_tol=1e-6,abs_tol=1e-5):
+                raise ValueError("Calculated ATX trajectory length/painting time changed; reapply the area.")
         if any(SELECTED_START_FIELD in r for r in rows) and not all(
                 SELECTED_START_FIELD in r and math.isclose(float(r[SELECTED_START_FIELD]),start_x,abs_tol=1e-9,rel_tol=0) for r in rows):
             raise ValueError("ATX selected start X changed; reapply the selected area.")
@@ -299,6 +304,13 @@ def select_sampled_groups(catalogue, *, availability=None, selected_windows=None
             return [common] if common==rows else []
         if not any(internal(i) for i in common):
             return [common]
+        if geometry is None:
+            # A loaded catalogue retains the exact source stroke/point indices
+            # but not its private dense CAD guide. Keep every common internal
+            # bore anchor together here; Finish Spray Path will regenerate the
+            # guide and certify one full-mesh SPRAY-ON connector. Live catalogues
+            # still rank independently connected arcs below.
+            return [common] if all(internal(i) for i in rows) else []
         from itertools import groupby
         runs=[]
         for _,stroke in groupby(sorted(rows),key=lambda i:(poses[i]["surface_id"],poses[i].get("standard_stroke_index"))):
@@ -465,6 +477,9 @@ def sparse_group_records(route,factor,actor,reference_speed,signature):
         points.append(dict(nozzle=p["nozzle_mm"],surface=p["surface_mm"],normal=n,quat=q,
                            face=p["face"],patch_id=p["surface_id"]))
     raw_strokes=route.get("_standard_strokes") or []
+    # select_sampled_groups stores its private guide catalogue by index.
+    # Iterate the stroke objects, not the integer dictionary keys.
+    raw_strokes=list(raw_strokes.values()) if isinstance(raw_strokes,dict) else list(raw_strokes)
     internal_flags=[bool(s.get("internal") or str(s.get("pattern","")).startswith("internal_"))
                     for s in raw_strokes]
     if any(internal_flags) and not all(internal_flags):
@@ -1107,7 +1122,7 @@ def finish_sparse_groups(records,vertices,faces,labels,allowed,profile,spacing,t
                 if seconds<=0:raise ValueError(f"Group {gid}: invalid conveyor window.")
                 required=length/seconds
                 if required>maximum+1e-9:raise ValueError(f"Group {gid}: calculated required speed {required:.3f} mm/s exceeds configured maximum {maximum:.3f} mm/s. Change the X area or conveyor speed; no substitute speed used.")
-                speed=required
+                speed=max(float(minimum),required)
                 timing=dict(window_s=seconds,painting_time_s=length/speed)
             dense=draft_records(dict(route,group=group_id,strokes=[stroke],speed_mm_s=speed,**timing),
                                 factor,actor,spacing)
