@@ -1183,7 +1183,7 @@ def f_side_item(group,job,source,transform,x,settings,model,timing,stop):
              _at4_ordered_source_times=t,_f_locked=True)
     def check(i,alpha,joints,point,rotation):
         stop()
-        # F uses the measured first-hit depth at each source, including links.
+        # F uses first-hit depth or plane distance over verified flange openings.
         # The GUI repeats full CAD ray/gun checks on every exported sample.
         if not np.isfinite(point).all() or not np.isfinite(rotation).all():
             raise PlanRejected("Nonfinite F sample")

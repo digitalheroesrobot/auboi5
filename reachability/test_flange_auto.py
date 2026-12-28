@@ -105,3 +105,37 @@ class CircularExport(unittest.TestCase):
             if nominal is not None:path["flange_standoff_mm"]=nominal
             clearance(path,np.eye(4),mesh,lambda:None)
             self.assertEqual(path["met"],ok)
+
+    def test_verified_bolt_opening_only(self):
+        from core.flange_openings import bolt_openings
+        n=48
+        v,f,labels=flange_mesh(n,inner=10.)
+        v[:n,0]+=35.
+        v=np.vstack([v,v[:n]-[0,0,20]])
+        wall=np.array([[i,(i+1)%n,3*n+i] for i in range(n)])
+        def detect(faces,ids):
+            return bolt_openings(v,faces,ids,ids==1,[1])
+        self.assertFalse(detect(f,labels))
+        f=np.vstack([f,wall])
+        labels=np.r_[labels,np.full(n,3)]
+        holes=detect(f,labels)
+        self.assertEqual(len(holes),1)
+        def check(surface,x=35.,z=50.,flange=True):
+            surface.flange_openings=holes
+            path=dict(display_mm=np.array([[x,0,z]]),world_quat_xyzw=[[1.,0,0,0]],met=True)
+            if flange:path["flange_standoff_mm"]=50.
+            clearance(path,np.eye(4),surface,lambda:None)
+            return path
+        surface=VTKSurface(v,f,PROFILE,1.)
+        result=check(surface)
+        self.assertTrue(result["met"])
+        self.assertTrue(result["opening_crossing"][0])
+        self.assertEqual(result["spray_mm"][0],50.)
+        self.assertFalse(check(surface,x=90.)["met"])
+        self.assertFalse(check(surface,z=55.)["met"])
+        self.assertFalse(check(surface,z=100.,flange=False)["met"])
+        obstruction=np.vstack([v,[[30,-5,10],[40,-5,10],[35,5,10]]])
+        blocked=VTKSurface(obstruction,np.vstack([f,np.arange(len(v),len(v)+3)]),PROFILE,1.)
+        self.assertFalse(check(blocked)["met"])
+        v[:n,0]-=35.
+        self.assertFalse(detect(f,labels))

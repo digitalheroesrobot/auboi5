@@ -378,6 +378,10 @@ class FlangeScope(QDialog):
             label(f"Conveyor {data['motion']['workspace_conveyor_speed_mm_s']:.2f} mm/s"
                   f" · X {x[0]:.1f} → {x[-1]:.1f} mm · Window time {t[0]:.3f} → {t[-1]:.3f} s"
                   f" · {len(t):,} poses · Spray ON throughout")
+        if path and data.get("bolt_openings"):
+            label(f"Verified bolt openings · {data['bolt_openings']} · "
+                  f"{np.count_nonzero(path.get('opening_crossing',[]))} poses over openings "
+                  "(flange plane distance, no surface hit)")
         if passed:
             label(data["at4"]["paint_summary"])
         else:

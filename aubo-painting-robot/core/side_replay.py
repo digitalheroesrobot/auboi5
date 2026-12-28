@@ -53,6 +53,8 @@ def job(path,report,spec,station,base,bases,product,motion,maximum):
     if "flange_standoff_mm" in path:
         settings["nominal_mm"]=float(path["flange_standoff_mm"])
         plan["flange_standoff_mm"]=settings["nominal_mm"]
+        if "opening_crossing" in path:
+            plan["sections"][0]["opening_crossing"]=path["opening_crossing"]
     return group,transform,settings
 
 

@@ -123,8 +123,11 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,spacing,event
                            inspection=result)
     result.update(rings=sum(g["face_passes"] for g in routes),
                   guides=[g["nozzle_mm"] for g in routes])
+    from core.flange_openings import bolt_openings
+    openings=bolt_openings(vertices,faces,labels,allowed,selected)
+    result["bolt_openings"]=len(openings)
     try:
-        return _inspect(result,routes,vertices,faces,profile,product,robot_base,vertical_config,
+        return _inspect(result,routes,vertices,faces,profile,openings,product,robot_base,vertical_config,
                         robot_name,event,stop,progress,distance)
     except (ValueError,RuntimeError,OSError,ImportError) as exc:
         stop()
@@ -132,7 +135,7 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,spacing,event
         return result
 
 
-def _inspect(result,routes,vertices,faces,profile,product,robot_base,vertical_config,
+def _inspect(result,routes,vertices,faces,profile,openings,product,robot_base,vertical_config,
              robot_name,event,stop,progress,distance):
     from core.aubo_preview import load_model
     from core.aubo_workplace import saved_bases
@@ -140,6 +143,7 @@ def _inspect(result,routes,vertices,faces,profile,product,robot_base,vertical_co
     from Axial_IK import AxialIK
     from D1_Vertical import limits
     surface=VTKSurface(np.asarray(vertices),np.asarray(faces),profile,1.,solid_gun=True)
+    surface.flange_openings=openings
     curve=guide_curve(routes)
     workspace=Path(__file__).resolve().parents[2]
     spec,_=load_model(workspace)
