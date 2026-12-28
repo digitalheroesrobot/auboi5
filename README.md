@@ -545,7 +545,7 @@ PYTHONPATH=. python3 -m unittest discover -s test -v
 cd ~/aubo_ros_ws/aubo-painting-robot
 venv/bin/python -m unittest discover -s tests -p "test_aubo*.py" -v
 cd ~/aubo_ros_ws/reachability
-PYTHONPATH=../src/auboi5_painting_moveit:../aubo-painting-robot python3 -m unittest test_aubo_atx test_aubo_motion -v
+PYTHONPATH=../src/auboi5_painting_moveit:../aubo-painting-robot python3 -m unittest test_aubo_atx test_aubo_motion test_side_cycle -v
 ```
 
 For tests against the pinned vendor model, set `AUBO_TEST_MODEL_DIR` to a
