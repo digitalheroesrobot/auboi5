@@ -649,7 +649,7 @@ def hole_preview_guide(v,f,labels,allowed,patch,cross,norms,profile,spacing,even
 
 
 def design_special_guides(v,f,labels,allowed,selected,methods,groups,profile,spacing,event,progress,*,hole_entry_views=None,side_view=None,side_conveyor=None,side_preview_only=False):
-    """Generate independent front, rim and hole operations."""
+    """Generate checked Hole guides and independent or combined Flange methods."""
     from core.fast_paint_coverage import VTKSurface
     from core.standard_waypoints import progress_event
     cross,norms=_mesh_geometry(v,f)
