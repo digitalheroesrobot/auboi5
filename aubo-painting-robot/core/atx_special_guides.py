@@ -37,7 +37,156 @@ def recommendations(vertices, faces, labels, methods):
     return out
 
 
-def generate(vertices,faces,labels,allowed,selected,profile,spacing,groups,methods,views,stop,progress,side_view=None,side_conveyor=None,side_pattern="vertical"):
+def _method_key(kind):
+    if kind in ("flange", "flange_side"):
+        return "flange"
+    if kind == "hole":
+        return "hole"
+    return kind
+
+
+def _merge_method_guides(method, entries, vertices, faces, labels, allowed,
+                         profile, spacing, tilt_deg, stop, progress):
+    """Join same-method guides into one continuously sprayed, collision-checked path.
+
+    Flange guides may be reordered/reversed by the existing checked connector.
+    Bore guides retain their entry/exit direction; they are connected in a
+    feasible nearest-next order or rejected. No OFF waypoint or unverified
+    connector is introduced.
+    """
+    if len(entries) == 1:
+        old_index, guide = entries[0]
+        return dict(guide), {
+            (old_index, i): i for i in range(len(guide["nozzle_mm"]))
+        }
+
+    from scipy.spatial.transform import Rotation
+    from core.atx_group_connection import ConnectionSearch, join_strokes, arc
+
+    patches = sorted({int(p) for _, g in entries for p in g["surface_ids"]})
+    search = ConnectionSearch(vertices, faces, labels, allowed, patches,
+                              profile, spacing, tilt_deg, stop)
+
+    strokes = []
+    for old_index, guide in entries:
+        xyz = np.asarray(guide["nozzle_mm"], dtype=float)
+        quat = np.asarray(guide["quat_xyzw"], dtype=float)
+        states = np.asarray(guide["spray_on"], dtype=bool)
+        if xyz.ndim != 2 or xyz.shape[1] != 3 or quat.shape != (len(xyz), 4) or states.shape != (len(xyz),):
+            raise ValueError(f"{method.title()} guide has inconsistent waypoint arrays.")
+        if len(xyz) < 2 or not states.all():
+            raise ValueError(
+                f"{method.title()} method must contain at least two waypoints and remain SPRAY ON throughout."
+            )
+        points = []
+        for i, (nozzle, orientation) in enumerate(zip(xyz, quat)):
+            token = (old_index, i)
+            point = dict(
+                nozzle_mm=nozzle.tolist(),
+                quat_xyzw=orientation.tolist(),
+                surface_id=int(guide["surface_id"]),
+                atx_pose_ids=[token],
+                _special_phase=str(guide["phases"][i]),
+                direction=np.asarray(guide["direction"][i], dtype=float).tolist(),
+            )
+            if i in (0, len(xyz)-1):
+                witness = search.witness(nozzle, orientation)
+                if witness is None:
+                    raise ValueError(
+                        f"{method.title()} guide endpoint is not a valid full-mesh spray witness; "
+                        "a continuous ON connection cannot be certified."
+                    )
+                point.update(witness)
+                point["atx_pose_ids"] = [token]
+                point["_special_phase"] = str(guide["phases"][i])
+                point["direction"] = np.asarray(guide["direction"][i], dtype=float).tolist()
+            points.append(point)
+        strokes.append(dict(surface=int(guide["surface_id"]), points=points, internal=(method == "hole")))
+
+    if method == "flange":
+        joined = join_strokes(strokes, search, stop, progress, allow_partial=False)
+        if not joined or joined[0].get("connected_stroke_count") != len(strokes):
+            raise ValueError(
+                "Flange front/rim guides could not be joined by a complete full-mesh-checked "
+                "SPRAY-ON path. No separate OFF group was created."
+            )
+        joined_points = joined[0]["points"]
+    else:
+        # Preserve the bore entry/exit direction. A transfer is accepted only
+        # when the existing full-mesh connector certifies every intermediate
+        # nozzle pose against the selected bore surfaces.
+        remaining = list(range(len(strokes)))
+        current = remaining.pop(0)
+        joined_points = list(strokes[current]["points"])
+        while remaining:
+            best = None
+            for candidate in remaining:
+                stop()
+                tail = strokes[candidate]["points"]
+                bridge = search.connect(joined_points[-1], tail[0])
+                if bridge is None:
+                    continue
+                cost = arc([joined_points[-1], *bridge, tail[0]])
+                if best is None or cost < best[0]:
+                    best = (cost, candidate, bridge)
+            if best is None:
+                raise ValueError(
+                    "Selected bore guides cannot be connected as one continuous SPRAY-ON hole method "
+                    "without leaving the checked bore surfaces. Select a connected bore route."
+                )
+            _, candidate, bridge = best
+            tail = strokes[candidate]["points"]
+            if (not bridge
+                    and np.linalg.norm(np.asarray(joined_points[-1]["nozzle_mm"]) -
+                                       np.asarray(tail[0]["nozzle_mm"])) < 1e-8
+                    and abs(float(np.dot(joined_points[-1]["quat_xyzw"], tail[0]["quat_xyzw"]))) > 1.-1e-9):
+                shared = dict(joined_points[-1], atx_pose_ids=sorted(
+                    set(joined_points[-1].get("atx_pose_ids", []) + tail[0].get("atx_pose_ids", []))))
+                joined_points[-1] = shared
+                joined_points.extend(tail[1:])
+            else:
+                joined_points.extend(bridge)
+                joined_points.extend(tail)
+            remaining.remove(candidate)
+
+    token_to_index = {}
+    for index, point in enumerate(joined_points):
+        for token in point.get("atx_pose_ids", []):
+            token_to_index[tuple(token)] = index
+
+    controls = []
+    for old_index, guide in entries:
+        for control_index in np.asarray(guide["control_indices"], dtype=int):
+            token = (old_index, int(control_index))
+            if token not in token_to_index:
+                raise ValueError(f"{method.title()} connection lost a source ATX control.")
+            controls.append((token_to_index[token], old_index, int(control_index)))
+    controls.sort(key=lambda item: (item[0], item[1], item[2]))
+
+    merged = dict(entries[0][1])
+    merged.update(
+        kind=method,
+        surface_id=int(entries[0][1]["surface_id"]),
+        surface_ids=patches,
+        nozzle_mm=np.asarray([p["nozzle_mm"] for p in joined_points], dtype=float),
+        direction=np.asarray([
+            p.get("direction", Rotation.from_quat(p["quat_xyzw"]).as_matrix()[:, 2])
+            for p in joined_points
+        ], dtype=float),
+        quat_xyzw=np.asarray([p["quat_xyzw"] for p in joined_points], dtype=float),
+        spray_on=np.ones(len(joined_points), dtype=bool),
+        control_indices=np.asarray([item[0] for item in controls], dtype=int),
+        phases=[p.get("_special_phase", "method_connector") for p in joined_points],
+        break_before=[],
+        connected=True,
+        connector_point_count=sum(not p.get("atx_pose_ids") for p in joined_points),
+        connected_stroke_count=len(entries),
+    )
+    return merged, token_to_index
+
+
+def generate(vertices,faces,labels,allowed,selected,profile,spacing,groups,methods,views,stop,progress,
+             side_view=None,side_conveyor=None,side_pattern="vertical",tilt_deg=45.):
     from core.standard_target_preview import build_standard_target_preview
     from core.standard_special_patterns import SPECIAL_METHODS
     special=sorted(p for p in selected if methods[p] in SPECIAL_METHODS)
@@ -54,69 +203,145 @@ def generate(vertices,faces,labels,allowed,selected,profile,spacing,groups,metho
         methods={p:methods[p] for p in special},hole_entry_views=views,side_view=side_view,side_conveyor=side_conveyor,progress_callback=progress,
         connect_side_paths=bool(side_ids),standard_side_pattern=side_pattern if side_ids else None)
     groups=dict(groups);methods=dict(methods)
-    guides=list(result["special_paths"])
-    # A compacted preview cannot be paired positionally with a dense guide.
-    # Never silently shift pose ownership across a blocked ray or group.
-    if sum(len(g["control_indices"]) for g in guides)!=result["special_control_count"]:
+    original_guides=list(result["special_paths"])
+    if sum(len(g["control_indices"]) for g in original_guides)!=result["special_control_count"]:
         raise ValueError("ATX guide contains blocked spray rays. Review Standard Waypoints before applying.")
-    if side_ids:
-        from core.atx_cyclic_side import guide_from_preview
-        guides.append(guide_from_preview(result,vertices,faces,labels,side_ids,side_view,side_conveyor,profile,spacing,stop))
     for p in set(special)-set(result["selected_surface_ids"]):
         groups.pop(p,None);methods.pop(p,None)
-    # Sampled coating coverage is diagnostic; retain every generated control,
-    # including disconnected preview fragments for independent ATX assessment.
-    consumed={p for g in guides for p in g["surface_ids"]}
+
+    # One method owns one unique group ID. The side-surface path deliberately
+    # retains its existing grouping implementation until that method is complete.
+    consumed={p for g in original_guides for p in g["surface_ids"]}
     used={groups[p] for p in selected if p in groups and p not in consumed}
     reserved=set(groups.values())
-    poses=[];offset=result["circle_control_count"]
-    # Each integrated operation stays whole; unrelated paths sharing its
-    # original group are independent jobs, not artificial spray-on connectors.
-    for gi,g in enumerate(guides):
-        gid=groups[g["surface_id"]]
+    next_method_group=max(reserved, default=0)+1
+    method_group_ids={}
+    old_group_ids={}
+    for old_index,g in enumerate(original_guides):
+        method=_method_key(g["kind"])
+        if method in ("hole","flange"):
+            if method not in method_group_ids:
+                while next_method_group in reserved:
+                    next_method_group+=1
+                method_group_ids[method]=next_method_group
+                reserved.add(next_method_group)
+                next_method_group+=1
+            gid=method_group_ids[method]
+            if not np.asarray(g.get("spray_on"),dtype=bool).all():
+                raise ValueError(
+                    f"{method.title()} method guide contains an OFF phase. "
+                    "Every waypoint in one method must remain SPRAY ON."
+                )
+        else:
+            gid=groups[g["surface_id"]]
+            if gid in used:
+                gid=1
+                while gid in reserved:gid+=1
+                reserved.add(gid)
+            used.add(gid)
+        used.add(gid)
+        old_group_ids[old_index]=gid
+        g["group_id"]=gid
+        for p in g["surface_ids"]:
+            groups[p]=gid
+            # Preserve the CAD patch's original method (e.g. flange vs rim).
+            methods[p]=methods.get(p,g["kind"])
+
+    # Build the original sparse-control records before joining guide geometry;
+    # the token map below relocates each control to its new continuous path index.
+    original_poses=[]
+    offset=result["circle_control_count"]
+    for old_index,g in enumerate(original_guides):
+        for i in g["control_indices"]:
+            i=int(i);j=offset;offset+=1
+            original_poses.append(dict(pose_id=len(original_poses)+1,surface_id=int(result["surface_ids"][j]),
+                group_id=old_group_ids[old_index],face=int(result["face_ids"][j]),
+                nozzle_mm=result["nozzle_mm"][j].tolist(),surface_mm=result["surface_mm"][j].tolist(),
+                quat_xyzw=result["quat_xyzw"][j].tolist(),special_guide_index=old_index,
+                special_point_index=i,special_phase=g["phases"][i],special_kind=_method_key(g["kind"]),
+                spray_on=True if _method_key(g["kind"]) in ("hole","flange") else bool(g["spray_on"][i])))
+
+    # Merge all hole guides and all flange-face/rim guides into one method route.
+    # A connector is accepted only after the full-mesh spray witness succeeds.
+    method_entries={}
+    other_entries=[]
+    for old_index,g in enumerate(original_guides):
+        method=_method_key(g["kind"])
+        if method in ("hole","flange"):
+            method_entries.setdefault(method,[]).append((old_index,g))
+        else:
+            other_entries.append((old_index,g))
+    ordered=[]
+    for method,entries in method_entries.items():
+        ordered.append((entries[0][0],method,entries))
+    for old_index,g in other_entries:
+        ordered.append((old_index,None,[(old_index,g)]))
+    ordered.sort(key=lambda item:item[0])
+
+    guides=[]
+    remap={}
+    for _,method,entries in ordered:
+        new_index=len(guides)
+        if method in ("hole","flange"):
+            merged,token_map=_merge_method_guides(method,entries,vertices,faces,labels,allowed,
+                                                   profile,spacing,tilt_deg,stop,progress)
+            merged["group_id"]=old_group_ids[entries[0][0]]
+            guides.append(merged)
+            for token,new_point_index in token_map.items():
+                remap[token]=(new_index,int(new_point_index))
+        else:
+            old_index,g=entries[0]
+            guides.append(g)
+            for i in range(len(g["nozzle_mm"])):
+                remap[(old_index,i)]=(new_index,i)
+
+    poses=[]
+    for p in original_poses:
+        old_index=int(p.pop("special_guide_index"))
+        old_point=int(p.pop("special_point_index"))
+        new_index,new_point=remap[(old_index,old_point)]
+        p["special_guide_index"]=new_index
+        p["special_point_index"]=new_point
+        poses.append(p)
+    poses.sort(key=lambda p:(p["special_guide_index"],p["special_point_index"],p["pose_id"]))
+    for i,p in enumerate(poses,1):
+        p["pose_id"]=i
+
+    # Preserve the unfinished side method's existing preview/group behavior.
+    if side_ids:
+        from core.atx_cyclic_side import guide_from_preview
+        side_guide=guide_from_preview(result,vertices,faces,labels,side_ids,side_view,side_conveyor,profile,spacing,stop)
+        gid=groups[side_guide["surface_id"]]
         if gid in used:
             gid=1
             while gid in reserved:gid+=1
             reserved.add(gid)
         used.add(gid)
-        if g.get("cyclic_preview"):
-            progress(f"[ATX] Camera-visible side surfaces {g['surface_ids']} share one {side_pattern} side preview (group {gid}).")
-        for p in g["surface_ids"]:
-            groups[p]=gid;methods[p]=g["kind"]
-        g["group_id"]=gid
-        d1=g.get("pattern",{}).get("mode") in ("robot_sync","powder_sync","auto_side")
-        if d1 and g["pattern"].get("d1_branch") is None:
-            raise ValueError(g["pattern"].get("message","D1 requires full AUBO IK before ATX."))
-        for i in g["control_indices"]:
-            if g.get("cyclic_preview"):
-                face=int(g["impact_faces"][i])
-                poses.append(dict(pose_id=len(poses)+1,surface_id=int(labels[face]) if face>=0 else g["surface_id"],
-                    group_id=gid,face=face,nozzle_mm=g["nozzle_mm"][i].tolist(),
-                    surface_mm=g["impact_mm"][i].tolist(),quat_xyzw=g["quat_xyzw"][i].tolist(),
-                    special_guide_index=gi,special_point_index=int(i),special_phase=g["phases"][i],
-                    special_kind=g["kind"],spray_on=bool(g["spray_on"][i]),
-                    conveyor_offset_m=float(g["conveyor_clock_s"][i]*side_conveyor["conveyor_mm_s"]/1000.),
-                    conveyor_unplanned=not bool(g["cad_knot_valid"][i])))
-                if d1:
-                    if g["pattern"]["mode"] in ("powder_sync","auto_side"):
-                        poses[-1]["powder_sync"]=True
-                        if g["pattern"]["mode"]=="auto_side":
-                            poses[-1]["auto_side"]=True
-                    poses[-1].update(d1_time_s=float(g["conveyor_clock_s"][i]),
-                                     d1_start_m=g["pattern"]["d1_branch"][2])
-                continue
-            j=offset;offset+=1
-            poses.append(dict(pose_id=len(poses)+1,surface_id=int(result["surface_ids"][j]),group_id=gid,
-                face=int(result["face_ids"][j]),nozzle_mm=result["nozzle_mm"][j].tolist(),
-                surface_mm=result["surface_mm"][j].tolist(),quat_xyzw=result["quat_xyzw"][j].tolist(),
-                special_guide_index=gi,special_point_index=int(i),special_phase=g["phases"][i],
-                special_kind=g["kind"],spray_on=bool(g["spray_on"][i])))
-            if g.get("conveyor_ready") or g.get("conveyor_partial"):
-                poses[-1]["conveyor_offset_m"]=float(g["conveyor_clock_s"][i]*g["conveyor_config"]["conveyor_mm_s"]/1000.)
-            elif g.get("conveyor_config") is not None:
-                poses[-1]["conveyor_unplanned"]=True
+        for p in side_guide["surface_ids"]:
+            groups[p]=gid;methods[p]=side_guide["kind"]
+        side_guide["group_id"]=gid
+        guides.append(side_guide)
+        side_index=len(guides)-1
+        d1=side_guide.get("pattern",{}).get("mode") in ("robot_sync","powder_sync","auto_side")
+        if d1 and side_guide["pattern"].get("d1_branch") is None:
+            raise ValueError(side_guide["pattern"].get("message","D1 requires full AUBO IK before ATX."))
+        for i in side_guide["control_indices"]:
+            i=int(i);face=int(side_guide["impact_faces"][i])
+            poses.append(dict(pose_id=len(poses)+1,surface_id=int(labels[face]) if face>=0 else side_guide["surface_id"],
+                group_id=gid,face=face,nozzle_mm=side_guide["nozzle_mm"][i].tolist(),
+                surface_mm=side_guide["impact_mm"][i].tolist(),quat_xyzw=side_guide["quat_xyzw"][i].tolist(),
+                special_guide_index=side_index,special_point_index=i,special_phase=side_guide["phases"][i],
+                special_kind=side_guide["kind"],spray_on=bool(side_guide["spray_on"][i]),
+                conveyor_offset_m=float(side_guide["conveyor_clock_s"][i]*side_conveyor["conveyor_mm_s"]/1000.),
+                conveyor_unplanned=not bool(side_guide["cad_knot_valid"][i])))
+            if d1:
+                if side_guide["pattern"]["mode"] in ("powder_sync","auto_side"):
+                    poses[-1]["powder_sync"]=True
+                    if side_guide["pattern"]["mode"]=="auto_side":
+                        poses[-1]["auto_side"]=True
+                poses[-1].update(d1_time_s=float(side_guide["conveyor_clock_s"][i]),
+                                 d1_start_m=side_guide["pattern"]["d1_branch"][2])
     return poses,guides,groups,methods
-
 
 def views_json(views):
     return {str(p):dict(position_mm=np.asarray(v["position_mm"]).tolist(),
