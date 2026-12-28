@@ -73,6 +73,9 @@ class FlangeClockTests(unittest.TestCase):
                     profile=propose_profile(q,actual,np.full(6,2.),np.full(6,3.),
                                             window,.35,lambda:None)
                     self.assertIsNotNone(profile)
+                    self.assertLessEqual(profile["peak_joint_acceleration_ratio"],1.+1e-6)
+                    self.assertIsNone(propose_profile(q,actual,np.full(6,2.),np.full(6,3.),
+                                                      .01,.35,lambda:None))
                     flange_plan=retime_profile(q,model,np.full(6,2.),np.full(6,3.),
                         paint_speed=2*np.pi*radius/window,window=window,maximum_speed=.35,
                         geometry_check=certify,profile=profile)
