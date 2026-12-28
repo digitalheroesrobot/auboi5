@@ -29,6 +29,7 @@ class ATXSpecialGuides(unittest.TestCase):
         poses,_=generate_sparse_controls(v,f,l,allowed,[patch_id],PROFILE,5.,**args)
         g=geometry[0]
         guide=g["special_guides"][0]
+        self.assertTrue(np.asarray(guide["spray_on"],dtype=bool).all())
         for k in ("nozzle_mm","direction","quat_xyzw","spray_on","control_indices","phases"):
             np.testing.assert_array_equal(guide[k],exact[k])
         n=len(poses)
