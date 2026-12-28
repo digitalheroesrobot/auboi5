@@ -104,6 +104,16 @@ class ATXSpecialGuides(unittest.TestCase):
         self.assertEqual(guides[0]["connected_stroke_count"],2)
         self.assertEqual(len(guides[0]["control_indices"]),len(poses))
 
+        # ATX catalogue regeneration must not allocate a new group ID each time.
+        regenerated=[]
+        poses_again,_=generate_sparse_controls(v,f,l,l>=0,[1,2],PROFILE,5.,
+            surface_groups=geometry[0]["effective_surface_groups"],
+            methods=geometry[0]["effective_surface_methods"],tilt_deg=45.,
+            stop=lambda:None,progress_callback=lambda _:None,geometry_callback=regenerated.append)
+        self.assertEqual({int(p["group_id"]) for p in poses_again},{int(guides[0]["group_id"])})
+        self.assertEqual({int(g["group_id"]) for g in regenerated[0]["special_guides"]},
+                         {int(guides[0]["group_id"])})
+
     def test_automatic_geometry_recommendations(self):
         v,f,l=flange_mesh()
         self.assertEqual(recommendations(v,f,l,{1:"circular",2:"circular"}),{1:"flange",2:"flange_side"})
