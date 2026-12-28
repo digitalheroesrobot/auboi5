@@ -24,27 +24,40 @@ PROFILE=dict(gun_body_length_mm=10,gun_body_diameter_mm=4,nozzle_length_mm=2,
 
 class SelectionTests(unittest.TestCase):
     def test_only_end_to_start_in_order(self):
-        rows=[record(1),record(1),record(2),record(2),record(3)]
+        rows=[record(1,_painting_method="hole"),record(1,_painting_method="hole"),
+              record(2,_painting_method="flange"),record(2,_painting_method="flange"),
+              record(3,_painting_method="side")]
         self.assertEqual(transfer.transfer_endpoints(rows,1,2),(1,2))
         for a,b in [(0,2),(1,3),(2,1),(1,4),(0,1),(None,2)]:
             with self.subTest(a=a,b=b),self.assertRaises(ValueError):
                 transfer.transfer_endpoints(rows,a,b)
-    def test_recorded_order_not_numeric_id_order(self):
-        rows=[record(9),record(9),record(4,spray_on=False),record(4),record(4),record(2)]
+    def test_recorded_order_only_marks_method_changes(self):
+        rows=[record(9,_painting_method="hole"),record(9,_painting_method="hole"),
+              record(4,spray_on=False),record(4,_painting_method="flange"),
+              record(4,_painting_method="flange"),record(2,_painting_method="side")]
         self.assertEqual(transfer.ordered_group_connections(rows),[(1,3),(4,5)])
-        self.assertEqual(transfer.ordered_group_connections([record(1),record(1)]),[])
+        self.assertEqual(transfer.ordered_group_connections([record(1),record(2)]),[])
     def test_repeats_not_supported(self):
         with self.assertRaises(ValueError):
-            transfer.transfer_endpoints([record(1,_repeat_count=2),record(2)],0,1)
+            transfer.transfer_endpoints([record(1,_repeat_count=2,_painting_method="hole"),
+                                         record(2,_painting_method="flange")],0,1)
     def test_legacy_off_boundary_allowed_without_paint_rows(self):
-        self.assertEqual(transfer.transfer_endpoints([record(1),record(2,spray_on=False),record(2)],0,2),(0,2))
+        rows=[record(1,_painting_method="hole"),
+              record(2,spray_on=False,_painting_method="flange"),
+              record(2,_painting_method="flange")]
+        self.assertEqual(transfer.transfer_endpoints(rows,0,2),(0,2))
 
     def test_indexed_boundary_validation_matches_original(self):
         from unittest.mock import patch
         variants=[[1,1,2,2,3],[1,2,1,3],[9,4,4,2],[1,2,3,2]]
         for variant in variants:
-            rows=[record(g,nozzle_point_product=[i,0,0],quaternion_product_xyzw=[0,0,0,1])
-                  for i,g in enumerate(variant)]
+            method_by_group={}
+            methods=("hole","flange","side","exterior")
+            rows=[]
+            for i,g in enumerate(variant):
+                method_by_group.setdefault(g,methods[len(method_by_group)%len(methods)])
+                rows.append(record(g,nozzle_point_product=[i,0,0],
+                    quaternion_product_xyzw=[0,0,0,1],_painting_method=method_by_group[g]))
             rows[-1]["_repeat_count"]=2
             expected={}
             for a,b in transfer.ordered_group_connections(rows):
@@ -222,7 +235,8 @@ class MeshTests(unittest.TestCase):
         self.assertFalse(previews[1,2].spray_on)
 
     def test_batch_budget_reports_all_pending_pairs(self):
-        rows=[record(1),record(2),record(3)]
+        rows=[record(1,_painting_method="hole"),record(2,_painting_method="flange"),
+              record(3,_painting_method="side")]
         previews,failures=transfer.plan_group_connections(rows,self.mesh,PROFILE,5,budget_s=0)
         self.assertEqual(previews,{})
         self.assertEqual(len(failures),2)
