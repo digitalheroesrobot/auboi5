@@ -372,6 +372,8 @@ class FlangeScope(QDialog):
         elif self.cavity:
             coverage=(f"Sampled coverage {data['sampled_coverage_percent']:.3f}%"
                       if "visit_count" in data else "Coverage unchecked")
+            if data.get("mesh_warning"):
+                label(data["mesh_warning"])
             if data.get("open_orbit"):
                 label(f"ATX · Big Hole · motion simulation only · minimum sampled TCP clearance {data['minimum_cad_mm']:.2f} mm")
                 label("Entrance-guided spray · coating coverage and spray standoff unverified · no hardware approval")
@@ -389,7 +391,7 @@ class FlangeScope(QDialog):
                     a,b=data["opening_size_mm"]
                     label(f"Opening {a:.1f} × {b:.1f} mm")
                 inset=data["contour_insets_mm"][0]
-                label(f"{inset:.1f} mm entrance inset · {len(data['contour_insets_mm'])} passes · continuous spray · up to 5° tilt")
+                label(f"{inset:.1f} mm entrance inset · {len(data['contour_insets_mm'])} passes · continuous spray · up to {data.get('tilt_deg',5.):g}° tilt")
             if "inset_mm" in data:
                 label(f"30 mm inward · {len(data['guides'])} strokes · {sum(data['centerlines'])} narrow centerlines"
                       f" · {len(data['missing_guide_faces'])} triangles without direct guides · coverage required")

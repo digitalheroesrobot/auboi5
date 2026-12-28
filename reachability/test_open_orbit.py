@@ -59,13 +59,26 @@ class OpenOrbit(unittest.TestCase):
         self.assertTrue(((hits[:,:2]>0)&(hits[:,:2]<[127,87])).all())
         self.assertTrue(motion.call_args.args[1][0]["spray_on"].all())
 
-    def test_missing_triangle_blocks(self,_):
+    def test_missing_triangle_allows_analysis_only(self,_):
         v,f,labels=port()
         with patch("core.flange_auto._inspect") as inspect:
+            def simulated_pass(report,*args,**kwargs):
+                report["at4"]={"mock":True}
+            inspect.side_effect=simulated_pass
             result=run(v,f[:-1],labels[:-1])
-        inspect.assert_not_called()
-        self.assertTrue(result["preview_only"])
+        inspect.assert_called_once()
+        self.assertFalse(result["preview_only"])
+        self.assertIn("mesh_warning",result)
+        self.assertEqual(result["tilt_deg"],10.)
+        self.assertIn("export",result["reason"])
         self.assertNotIn("at4",result)
+
+    def test_open_mesh_still_checks_gun(self,_):
+        v,f,labels=port()
+        with patch("core.flange_auto._inspect") as inspect:
+            result=run(v,f[:-1],labels[:-1],dict(PROFILE,gun_body_diameter_mm=120.,nozzle_length_mm=5.))
+        inspect.assert_not_called()
+        self.assertIn("clearance",result["reason"])
 
     def test_gun_contact_blocks(self,_):
         with patch("core.flange_auto._inspect") as inspect:

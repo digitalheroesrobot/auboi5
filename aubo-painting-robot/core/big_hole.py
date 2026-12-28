@@ -521,8 +521,9 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,spacing,event
             if mouth is not None:
                 entrance_label=int(next(iter(selected)))
                 def preview(reason,geometry):
-                    route=contour.build(mouth,geometry,spacing,{entrance_label},stop,tilt_deg=10.)
-                    result=dict(status="CAVITY_INSPECTION",classification="Entrance preview",
+                    tilt_deg=10.
+                    route=contour.build(mouth,geometry,spacing,{entrance_label},stop,tilt_deg=tilt_deg)
+                    result=dict(status="CAVITY_INSPECTION",classification="Entrance preview",tilt_deg=tilt_deg,
                                 preview_only=True,executable=False,attempts=[],motion=vertical_config[0],
                                 robot_base=robot_base,robot_name=robot_name,entry_view=view,profile=profile,
                                 entrance_label=entrance_label,entrance_center_mm=geometry[0],

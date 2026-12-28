@@ -4,14 +4,14 @@ import numpy as np
 
 def closed_mesh(vertices,faces):
     if not len(faces) or not np.isfinite(vertices).all():
-        return False
+        raise ValueError("Missing faces or nonfinite CAD vertices")
     _,index=np.unique(vertices,axis=0,return_inverse=True)
     rows=index.ravel()[faces]
     n=np.int64(len(vertices))
     a=rows.ravel().astype(np.int64)
     b=np.roll(rows,-1,axis=1).ravel()
     if np.any(a==b):
-        return False
+        raise ValueError("Degenerate CAD edge")
     _,count=np.unique(np.minimum(a,b)*n+np.maximum(a,b),return_counts=True)
     return bool(np.all(count==2))
 
@@ -25,9 +25,10 @@ def check_open_orbit(result,route,vertices,faces,profile,product,base,config,nam
 
     stop()
     progress("[ATX Big Hole] Checking full CAD and inserted gun envelope")
-    if not closed_mesh(vertices,faces):
-        result["reason"]="Full CAD mesh has invalid or unpaired edges. Check collision geometry."
-        return result
+    result["paired_edges"]=closed_mesh(vertices,faces)
+    if not result["paired_edges"]:
+        result["mesh_warning"]="Unpaired CAD edges · collision checks cover supplied triangles only"
+        progress("[ATX Big Hole] "+result["mesh_warning"])
     stop()
     gap=float(profile.get("gun_collision_clearance_mm",2.))
     arm=(float(profile.get("nozzle_length_mm",25.))+float(profile["gun_body_length_mm"])
@@ -54,6 +55,9 @@ def check_open_orbit(result,route,vertices,faces,profile,product,base,config,nam
     try:
         _inspect(result,[route],vertices,faces,profile,(),product,base,config,name,
                  event,stop,progress,profile["standoff_mm"],cavity_surface=surface)
+        if not result["paired_edges"] and "at4" in result:
+            result.pop("at4")
+            result["reason"]="Simulation completed. Repair unpaired CAD edges before replay export."
     except (ValueError,RuntimeError,OSError,ImportError) as exc:
         stop()
         result.pop("at4",None)
