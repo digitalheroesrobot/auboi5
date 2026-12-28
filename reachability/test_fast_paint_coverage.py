@@ -21,9 +21,9 @@ def square(x=0., z=0., half=10.):
                      [x+half,half,z],[x-half,half,z]])
 
 
-def record(x=0., z=50., direction=(0,0,-1), stroke=1, group=1, on=True):
+def record(x=0., z=50., direction=(0,0,-1), stroke=1, group=1, on=True, method="exterior"):
     return dict(position_mm=[x,0,z],direction=direction,stroke_id=stroke,
-                group_id=group,spray_on=on)
+                group_id=group,spray_on=on,_painting_method=method)
 
 
 def geometry(*squares):
@@ -47,10 +47,17 @@ class NumericalTests(unittest.TestCase):
             self.assertTrue(np.all(p[ids==i,0]>=v[f[i],0].min()))
             self.assertTrue(np.all(p[ids==i,0]<=v[f[i],0].max()))
 
-    def test_group_boundary_and_off_marker_are_never_interpolated(self):
-        poses=route_samples([record(0),record(10),record(30,stroke=-1,on=False),
-                             record(100,stroke=2,group=2),record(110,stroke=2,group=2)],5.)
+    def test_same_method_group_boundary_stays_on_but_method_change_is_implicit_off(self):
+        poses=route_samples([
+            record(0,stroke=1,group=1),
+            record(10,stroke=2,group=2),
+            record(30,stroke=-3,group=3,on=False),
+            record(100,stroke=3,group=3,method="hole"),
+            record(110,stroke=4,group=4,method="hole"),
+        ],5.)
         self.assertEqual([p[0][0] for p in poses],[0,5,10,100,105,110])
+        changed=route_samples([record(0,method="hole"),record(100,method="flange")],5.)
+        self.assertEqual([p[0][0] for p in changed],[0,100])
 
     def test_rotation_subdivision_and_ambiguous_opposite_axes(self):
         poses=route_samples([record(),record(direction=(0,-1,0))],5.)
