@@ -31,9 +31,10 @@ def clearance(path,frame,surface,stop):
             nearest[i]=surface.closest_point(p)[2]
         if not len(local) or not np.isfinite(nearest).all():
             raise ValueError("Invalid Hole CAD distance")
-        path.update(nearest_cad_mm=nearest,too_close=nearest<=0,too_far=np.zeros(len(local),bool),
+        too_close=nearest<MIN_MM if getattr(surface,"open_orbit",False) else nearest<=0
+        path.update(nearest_cad_mm=nearest,too_close=too_close,too_far=np.zeros(len(local),bool),
                     bad_spray=np.zeros(len(local),bool),status="HOLE_GEOMETRY")
-        path["met"]=bool(path["met"] and np.all(nearest>0))
+        path["met"]=bool(path["met"] and not too_close.any())
         return
     d=np.empty(len(local))
     ray=np.full(len(local),np.nan)

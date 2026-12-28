@@ -71,7 +71,7 @@ def sample(curve,product,duration):
     return elapsed,display,frames
 
 
-def schedules(curve,product,base,config,model,limits,stop,progress,meter=None,*,hole=False,cavity=False,fixed_roll=False):
+def schedules(curve,product,base,config,model,limits,stop,progress,meter=None,*,hole=False,cavity=False,fixed_roll=False,open_orbit=False):
     sampler=sample
     name="Big Hole" if cavity else "Flange"
     if hole:
@@ -127,7 +127,7 @@ def schedules(curve,product,base,config,model,limits,stop,progress,meter=None,*,
                         continue
                     stretch=min(stretch,max(float(max(load)),float(max(report["velocity_ratio"])),
                                             np.sqrt(max(report["acceleration_ratio"]))))
-                if cavity or not np.isfinite(stretch):
+                if (cavity and not open_orbit) or not np.isfinite(stretch):
                     break
                 dt*=1.025*stretch
 
@@ -184,9 +184,13 @@ def _inspect(result,routes,vertices,faces,profile,openings,product,robot_base,ve
     motion,_,maximum=vertical_config
     reason="No continuous IK route within joint limits and conveyor window"
     meter=SearchProgress(progress,len(OFFSETS)*len(ROLLS))
-    for path in schedules(curve,product,robot_base,vertical_config,model,limits(spec),stop,progress,meter,hole=hole,**({"cavity":True,"fixed_roll":bool(routes[0].get("fixed_roll"))} if cavity_surface is not None else {})):
+    open_orbit=bool(cavity_surface is not None and getattr(surface,"open_orbit",False))
+    options=dict(cavity=True,fixed_roll=bool(routes[0].get("fixed_roll"))) if cavity_surface is not None else {}
+    if open_orbit:
+        options["open_orbit"]=True
+    for path in schedules(curve,product,robot_base,vertical_config,model,limits(spec),stop,progress,meter,hole=hole,**options):
         if not meter.unique(path):continue
-        if hole:
+        if hole or open_orbit:
             path["hole_guide"]=True
         else:
             path["flange_standoff_mm"]=distance

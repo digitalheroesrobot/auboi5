@@ -66,7 +66,7 @@ def fit_rectangle(g,rim,*,preview=False):
     return (g["center"]+center@g["basis"][:2],axes@g["basis"][:2],spans*scale,radius,inset,size)
 
 
-def build(g,geometry,spacing,labels,stop):
+def build(g,geometry,spacing,labels,stop,*,tilt_deg=5.):
     stop()
     center,basis,spans,radius = geometry[:4]
     origin = center+INSERTION*g["axis"]
@@ -93,7 +93,7 @@ def build(g,geometry,spacing,labels,stop):
         xyz = origin+(base+radius*radial(f))@basis
         # Quintic blend makes tilt rate and acceleration zero at each join.
         side = radial(f**3*(10+f*(-15+6*f)))@basis
-        tilt = np.deg2rad(5.)
+        tilt = np.deg2rad(tilt_deg)
         z = np.cos(tilt)*g["axis"]+np.sin(tilt)*side
         y = np.cross(z,basis[0])
         y /= np.linalg.norm(y,axis=1)[:,None]

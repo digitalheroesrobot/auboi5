@@ -2,13 +2,19 @@
 
 Look into the opening and select only the planar face surrounding the opening. If it borders several openings, click the face near the desired inner edge in the 3D view. A list selection alone cannot distinguish several openings. In Standard Waypoints or automatic ATX, choose **F6 · Big Hole · Cavity Contour**. The entrance must be convex and planar within 2 mm. For other selections use **Surface Offset** explicitly.
 
-F6 follows the chosen inner boundary to find connected walls and floor. Only these interior triangles become coating targets. When the interior is open, branched or incomplete, F6 can still draw the cyan entrance rim and yellow 20 mm orbit from the selected face alone. This preview has no inferred floor or coating targets and cannot enter motion planning or AT4 export. Ambiguous rim choices and identified unapproved surfaces still block automatic detection. The interior must fit inside the projected entrance bounding box. For undercuts or split entrance faces, select the complete interior manually.
+For a selected entrance face, F6 uses the rim alone for blind and through openings. It skips interior segmentation, bottom depth, incidence and coating coverage. Manual interior selections retain their separate checks.
 
 F6 fits an oriented box to the mouth and centers one rounded rectangle on it. The nozzle exit stays 20 mm inside the fitted entrance plane even on a sloping floor. The nominal side inset is 30 mm. The usual 20–40 mm corner radius decreases automatically on narrow entrances to preserve straight sections and the 30 mm inset. Straight spans shrink together when needed to maintain the inset at rounded edges. When the 30 mm inset cannot fit, the entrance-only preview uses 75% of the available center clearance. This reduced inset never enters motion planning. The inspection displays the fitted entrance dimensions, inset and radius.
 
-The clock uses exact line and arc lengths. A 5° outward tilt turns smoothly at corners while the roll reference stays fixed. The whole loop is spray-on. No floor projection or supplemental passes are performed.
+The clock uses exact line and arc lengths. A 10° outward tilt turns smoothly at corners while the roll reference stays fixed. The whole loop is spray-on. No floor projection or supplemental passes are performed.
 
-Insertion and spray standoff are separate measurements. F6 still checks the configured ray distance, incidence, gun clearance and sampled coverage. A distance or incidence failure can still show a diagnostic coverage preview. It cannot advance to motion approval. Any missed samples or excess exposure also block approval. Sampled visibility does not establish film thickness.
+## ATX entrance simulation
+
+Standard Waypoints previews the entrance orbit. ATX checks paired CAD edges and full gun clearance for both blind and through openings. Missing mesh triangles or reduced insets remain preview-only. The floor remains part of the collision geometry.
+
+For this motion-only orbit the existing F6 Hole replay path checks nearest CAD distance (20 mm minimum), the expanded gun, continuous IK, conveyor timing, dynamics, moving-scene collision and AT4 re-import. The controller is not commanded. Spray distance and coating coverage are unverified. Standard Waypoints retains the entrance preview.
+
+After an ATX pass the save dialog offers F_big_hole_AT4.csv, its .csv.joints.json companion and the _analysis.csv report for RViz simulation. Cancelling leaves manual export available.
 
 ## Optional Surface Offset
 

@@ -29,8 +29,9 @@ class EntranceTests(unittest.TestCase):
                 robot_name="robot1",view=VIEW,cavity_contour=True)
         motion.assert_not_called()
         self.assertEqual(report["entrance_label"],10)
-        np.testing.assert_array_equal(report["selected_face_ids"],np.arange(10))
-        self.assertEqual(set(report["coverage_face_ids"]),set(range(10)))
+        self.assertTrue(report["preview_only"])
+        self.assertIsNone(report["depth_mm"])
+        self.assertFalse(report["coverage_face_ids"].size)
         np.testing.assert_allclose(report["guides"][0][:,2],-20)
 
     def test_duplicate_vertices(self):

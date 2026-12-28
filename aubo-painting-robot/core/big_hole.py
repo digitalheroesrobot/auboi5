@@ -516,15 +516,13 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,spacing,event
         added=[]
         entrance_label=None
         if len(selected)==1:
-            from core.cavity_selection import opening,interior,IncompleteShell
+            from core.cavity_selection import opening
             mouth=opening(vertices,faces,mask,view)
-            detected=None
             if mouth is not None:
                 entrance_label=int(next(iter(selected)))
                 def preview(reason,geometry):
-                    route=contour.build(mouth,geometry,spacing,{entrance_label},stop)
-                    progress(f"[F6] {reason} · showing entrance guide only")
-                    return dict(status="CAVITY_INSPECTION",classification="Entrance preview",
+                    route=contour.build(mouth,geometry,spacing,{entrance_label},stop,tilt_deg=10.)
+                    result=dict(status="CAVITY_INSPECTION",classification="Entrance preview",
                                 preview_only=True,executable=False,attempts=[],motion=vertical_config[0],
                                 robot_base=robot_base,robot_name=robot_name,entry_view=view,profile=profile,
                                 entrance_label=entrance_label,entrance_center_mm=geometry[0],
@@ -536,21 +534,15 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,spacing,event
                                 coverage_face_ids=np.empty(0,int),coverage_weights_mm2=np.empty(0),
                                 coverage_owner_index=np.empty(0,int),
                                 reason=f"{reason} · interior coverage, clearance and motion unverified")
-                try:
-                    detected=interior(vertices,faces,mask,allowed,view,stop,mouth=mouth)
-                except IncompleteShell as exc:
-                    return preview(str(exc),contour.fit_rectangle(mouth,mouth["ring"]-mouth["center"],preview=True))
-            if detected is not None:
-                mask=detected
-                selected=set(np.unique(np.asarray(labels)[mask]).tolist())
-                progress(f"[F6] Entrance {entrance_label} · detected {mask.sum()} interior triangles")
+                    if view.get("atx_open_orbit") and geometry[4]>=contour.INSET:
+                        from core.cavity_motion import check_open_orbit
+                        return check_open_orbit(result,route,vertices,faces,profile,product,
+                                                robot_base,vertical_config,robot_name,event,stop,progress)
+                    progress(f"[F6] {reason} · showing entrance guide only")
+                    return result
+                fit=contour.fit_rectangle(mouth,mouth["ring"]-mouth["center"],preview=True)
+                return preview("Entrance contour",fit)
         g=inspect(vertices,faces,mask,view,profile)
-        if entrance_label is not None and not g["kind"].endswith("blind cavity"):
-            fit=contour.fit_rectangle(mouth,mouth["ring"]-mouth["center"],preview=True)
-            if fit[4]<contour.INSET:
-                return preview("Reduced inset for visualization only",fit)
-            if fit[5].min()<=100.:
-                return preview("Opening outside Big Hole validation limits",fit)
         geometry=contour.entrance(g)
     elif surface_offset:
         from core.surface_offset import strokes,assemble

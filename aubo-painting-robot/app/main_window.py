@@ -7118,7 +7118,7 @@ class MainWindow(QMainWindow):
                 surface_groups=dialog.selected_painting_groups()
                 methods=dialog.selected_methods()
                 if getattr(dialog,"cavity_analysis",False):
-                    return self._start_side_scope(vertices,faces,labels,target_allowed,selected,methods,product,robot,cavity_view=dialog.cavity_view)
+                    return self._start_side_scope(vertices,faces,labels,target_allowed,selected,methods,product,robot,cavity_view=dict(dialog.cavity_view,atx_open_orbit=True))
                 if getattr(dialog,"flange_export",False):
                     return self._start_side_scope(vertices,faces,labels,target_allowed,selected,methods,product,robot,flange=True)
                 if getattr(dialog,"hole_analysis",False):
