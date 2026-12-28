@@ -120,6 +120,9 @@ class SideScope(QDialog):
                      if gun_hits else
                      "MoveIt collision at spline midpoint(s): "+", ".join(map(str,robot_intervals))
                      if robot_intervals else six.get("scene","AT3 did not complete")))
+                if six.get("early_reject"):
+                    at3_reason=(f"{six['collision_cause']} · stopped after "
+                                f"{six['checked_samples']}/{six['total_samples']} samples · "+at3_reason)
                 at4_reason=six.get("replay_error","AT4 was not reached because AT2/AT3 did not pass")
                 rows=[
                     "AT2 · "+("PASS" if at2_ok else "FAIL" if failed else "NOT REACHED")+

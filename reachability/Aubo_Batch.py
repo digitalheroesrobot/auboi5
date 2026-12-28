@@ -40,7 +40,7 @@ def connect(scene,stage="F AT3"):
     return call
 
 
-def check_path(scene,robot,frame,q,x,stop):
+def check_path(scene,robot,frame,q,x,stop,*,early=False):
     inv=np.linalg.inv(robot)
     blocked=[]
     compare=os.environ.get("AUBO_AT3_COMPARE")=="1"
@@ -75,9 +75,11 @@ def check_path(scene,robot,frame,q,x,stop):
             stop()
             if not scene.waypoint_wall_clear(q[i]) or not flags[i-start]:
                 blocked.append(i)
+        if early and blocked:
+            break
         print(f"[F AT3 · 6-2] MoveIt {end}/{len(q)} · {workers} workers",flush=True)
     scene.verify()
-    return dict(executable=False,joint_names=scene.model["joints"],blocked=blocked,checked=len(q))
+    return dict(executable=False,joint_names=scene.model["joints"],blocked=blocked,checked=end)
 
 
 def check_at4(points,axis,service,serial,stop):

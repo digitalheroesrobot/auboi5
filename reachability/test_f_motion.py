@@ -59,7 +59,7 @@ class FTests(unittest.TestCase):
             clearance(path,self.frame,surface,lambda:None)
             self.assertEqual(path["met"],ok)
 
-    def pipeline(self,blocked=(),checked=5,mid_distance=100.,mid_gun=False,finalize=None):
+    def pipeline(self,blocked=(),checked=5,mid_distance=100.,mid_gun=False,finalize=None,early=False):
         class Surface:
             def closest_point(self,p):return None,None,95.
             def first_hit(self,p,end):
@@ -72,7 +72,8 @@ class FTests(unittest.TestCase):
         clearance(self.path,self.frame,surface,stop)
         def scan(req,*args):
             np.testing.assert_allclose(req["side_six"]["origin_x_mm"],np.linspace(115,115.6,5))
-            return dict(checked=checked,robot_model_sha256="verified",blocked=list(blocked))
+            self.assertTrue(req["side_six"]["early_reject"])
+            return dict(checked=checked,early_reject=early,robot_model_sha256="verified",blocked=list(blocked))
         def progress(msg):
             if "6-5" in msg:surface.mid=True
         spec=dict(Scene.model,urdf="",base="0",tip="7")
@@ -82,6 +83,14 @@ class FTests(unittest.TestCase):
              patch("auboi5_painting_moveit.tcp.model_identity",return_value="verified"):
             return validate(self.path,self.frame,self.frame,surface,{},[],[],"robot1",
                             Event(),stop,progress,motion=self.motion,finalize=finalize)
+
+    def test_partial_result_can_only_reject(self):
+        result=self.pipeline(checked=2,blocked=[4],early=True)
+        self.assertEqual(result["scene"],"COLLISION")
+        self.assertEqual(result["robot_collision"],[2])
+        self.assertFalse(result["passed"])
+        self.assertEqual(result["at3_samples"],0)
+        self.assertEqual(self.pipeline(checked=2,early=True)["scene"],"UNAVAILABLE")
 
     def test_complete_sample_gate(self):
         result=self.pipeline()

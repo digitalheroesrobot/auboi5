@@ -10,6 +10,10 @@ from core.standard_target_preview import build_standard_target_preview
 from core.fast_paint_coverage import VTKSurface
 from Trajectory_Search import aimed_frames, ranked, spline_bounds
 from core.side_motion import RESERVE_RAD
+from core.f_search_progress import SearchProgress
+
+OFFSETS=(0.,-100.,100.,-200.,200.,-300.,300.)
+ROLLS=(180,160,200,170,190,140,220,120,240,0)
 
 
 def circular_routes(vertices,faces,labels,allowed,selected,methods,profile,spacing,event,progress):
@@ -47,7 +51,7 @@ def sample(curve,product,duration):
     return elapsed,display,frames
 
 
-def schedules(curve,product,base,config,model,limits,stop,progress):
+def schedules(curve,product,base,config,model,limits,stop,progress,meter=None):
     motion,requested,maximum=config
     speed=float(motion["workspace_conveyor_speed_mm_s"])
     lo,hi=[1000*motion["workspace_x_"+k+"_m"] for k in ("min","max")]
@@ -60,9 +64,10 @@ def schedules(curve,product,base,config,model,limits,stop,progress):
     # Centre the actual TCP envelope on the shoulder, then try nearby stations.
     _,display,_=sample(curve,product,duration)
     centre=1000*(base[0,3]+product[0,3])-(display[:,0].max()+display[:,0].min())/2
-    for offset in (0.,-100.,100.,-200.,200.,-300.,300.):
+    for offset in OFFSETS:
         stop()
-        for roll in (180,160,200,170,190,140,220,120,240,0):
+        for roll in (meter.rolls(ROLLS) if meter else ROLLS):
+            if meter:meter.begin(f"flange X offset {offset:.0f} mm · roll {roll}°")
             dt=duration
             for _ in range(5):
                 stop()
@@ -120,7 +125,9 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,spacing,event
     model=AxialIK(spec["urdf"],spec["base"],spec["tip"],spec["joints"])
     motion,_,maximum=vertical_config
     reason="No continuous IK route within joint limits and conveyor window"
-    for path in schedules(curve,product,robot_base,vertical_config,model,limits(spec),stop,progress):
+    meter=SearchProgress(progress,len(OFFSETS)*len(ROLLS))
+    for path in schedules(curve,product,robot_base,vertical_config,model,limits(spec),stop,progress,meter):
+        if not meter.unique(path):continue
         clearance(path,product,surface,stop)
         if not path["met"]:
             reason=path["status"]
@@ -134,6 +141,7 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,spacing,event
         if report.get("passed") and "_at4" in report:
             return dict(status="FLANGE_REPLAY",at4=report["_at4"],
                         rings=sum(g["face_passes"] for g in routes))
+        meter.cause=report.get("collision_cause")
         reason=report.get("error") or report.get("replay_error") or report["scene"]
         if report["scene"]=="UNAVAILABLE":
             break

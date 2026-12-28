@@ -93,7 +93,8 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,view,event,pr
                 result["cycle"]=cycle(result,v,f,frame,camera.surface,
                                       float(profile.get("spray_cone_angle_deg",0)),stop,progress)
                 progress("[F 4] "+result["cycle"]["status"])
-                from core.side_reschedule import schedules
+                from core.side_reschedule import schedules,trial_count
+                from core.f_search_progress import SearchProgress
                 from core.side_validation import clearance,validate
                 progress("[F 5] Sampling continuous world and conveyor-relative paths")
                 try:
@@ -105,11 +106,14 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,view,event,pr
                     base=np.asarray(robot_base)
                     first=result["cycle"]
                     alternatives=first.pop("alternatives",[])
-                    options=schedules(result["vertical"],[first,*alternatives],result["passage"]["speed_mm_s"],
-                                      frame,base,workspace,stop,progress)
+                    plans=[first,*alternatives]
+                    speed=result["passage"]["speed_mm_s"]
+                    meter=SearchProgress(progress,trial_count(result["vertical"],plans,speed))
+                    options=schedules(result["vertical"],plans,speed,frame,base,workspace,stop,progress,meter)
                     history=[]
                     for index,(plan,candidate) in enumerate(options):
                         stop()
+                        if not meter.unique(candidate):continue
                         clearance(candidate,frame,camera.surface,stop)
                         result.update(trajectory=candidate,cycle=plan)
                         progress(f"[F 6] Schedule {index+1}, {plan['seconds']:.3f} s")
@@ -121,6 +125,7 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,view,event,pr
 
                         six=validate(candidate,frame,base,camera.surface,profile,v,f,robot_name,
                                      event,stop,progress,motion=vertical_config[0],finalize=finish)
+                        meter.cause=six.get("collision_cause")
                         history.append(dict(schedule=index+1,seconds=float(plan["seconds"]),
                             strokes=len(plan["schedule"]),roll=plan.get("roll_offset_deg"),
                             order=plan.get("order_change","original"),

@@ -31,27 +31,28 @@ def rebuild(plan, centre, factors):
     return dict(plan, schedule=items, seconds=duration, adaptive_links=True)
 
 
-def recover(vertical, cycle, speed, frame, base, model, limits, stop, progress):
-    """Only product-locked schedules preserve timed ray witnesses when stretched."""
+def _passes(vertical,cycle,speed):
     if (cycle.get("relative_speed")!=0 or not cycle.get("schedule") or speed<=0
             or any("section" not in item or "offset_x" not in item for item in cycle["schedule"])):
         return
     a,b = cycle["reference_s"]
     original = (cycle["schedule"][0]["start_s"]+cycle["schedule"][-1]["end_s"])/2
     centres = [original, (a+b)/2, (a+b)/2-.04*(b-a), (a+b)/2+.04*(b-a)]
-    args = vertical, speed, frame, base, model, limits, stop, progress
-    angles = (180,160,200,140,220,120,240,100,260)
-    yield from _search(*args, cycle, centres, angles, 5, 1.12)
+    centres=tuple(dict.fromkeys(centres))
+    yield cycle,centres,(180,160,200,140,220,120,240,100,260),5,1.12
+    fine=(170,190,180,160,200,150,210,130,230,110,250)
+    yield cycle,centres,fine,12,1.025
+    for alternative in _orders(cycle,vertical.get("max_speed",350.)-speed):
+        yield alternative,centres,fine,12,1.025
 
-    # Exhaust the fast path first. Less padding can keep the moving wrist
-    # reachable during retiming. Every candidate still needs full spline bounds.
-    progress("[F] Refining roll and phase durations on the original strokes")
-    fine = (170,190,180,160,200,150,210,130,230,110,250)
-    yield from _search(*args, cycle, centres, fine, 12, 1.025)
-    for alternative in _orders(cycle, vertical.get("max_speed",350.)-speed):
+
+def recover(vertical, cycle, speed, frame, base, model, limits, stop, progress, meter=None):
+    for option,centres,angles,attempts,padding in _passes(vertical,cycle,speed):
         stop()
-        progress("[F] Retrying product-locked strokes: "+alternative["order_change"])
-        yield from _search(*args, alternative, centres, fine, 12, 1.025)
+        if attempts>5:
+            progress("[F] Refining roll and timing · "+option.get("order_change","original strokes"))
+        yield from _search(vertical,speed,frame,base,model,limits,stop,progress,
+                           option,centres,angles,attempts,padding,meter=meter)
 
 
 def _orders(cycle, cap):
@@ -82,10 +83,12 @@ def _orders(cycle, cap):
 
 
 def _search(vertical, speed, frame, base, model, limits, stop, progress,
-            cycle, centres, angles, attempts, padding, seed=None):
+            cycle, centres, angles, attempts, padding, seed=None, meter=None):
     for centre in dict.fromkeys(centres):
         progress(f"[F] Searching conveyor passage centred at {centre:.3f} s")
-        for angle in angles:
+        for angle in (meter.rolls(angles) if meter else angles):
+            if meter:
+                meter.begin(f"centre {centre:.3f} s · roll {angle}°")
             plan = rebuild(cycle,centre,1.)
             for _ in range(attempts):
                 stop()
@@ -161,14 +164,21 @@ def _branch_clocks(vertical,speed,frame,base,model,limits,stop,progress,plan,ang
                            retry,[centre],[angle],5,1.025,seed=q[0])
 
 
-def schedules(vertical, plans, speed, frame, base, workspace, stop, progress):
+def trial_count(vertical,plans,speed):
+    return len(plans)+sum(len(centres)*len(angles)
+        for plan in plans if plan.get("percent",0)>=90
+        for _,centres,angles,_,_ in _passes(vertical,plan,speed))
+
+
+def schedules(vertical, plans, speed, frame, base, workspace, stop, progress,meter=None):
     from core.aubo_preview import load_model
     from Axial_IK import AxialIK
     from D1_Vertical import limits
     for plan in plans:
+        if meter:meter.begin("original schedule")
         yield plan, trajectory(vertical, plan, speed, frame, stop)
         if plan.get("relative_speed")!=0 or plan.get("percent",0)<90:
             continue
         spec,_ = load_model(workspace)
         model = AxialIK(spec["urdf"],spec["base"],spec["tip"],spec["joints"])
-        yield from recover(vertical,plan,speed,frame,base,model,limits(spec),stop,progress)
+        yield from recover(vertical,plan,speed,frame,base,model,limits(spec),stop,progress,meter)

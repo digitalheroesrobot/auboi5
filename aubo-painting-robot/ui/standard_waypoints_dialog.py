@@ -1,5 +1,6 @@
 """Isolated CAD patch selection; never changes the main route viewer."""
 import json
+import re
 import time
 import numpy as np
 import pyvista as pv
@@ -72,6 +73,9 @@ class StandardProgressDialog(QDialog):
         self.stage=QLabel("Preparing standard waypoints…"); self.stage.setWordWrap(True); root.addWidget(self.stage)
         self.time_label=QLabel(); root.addWidget(self.time_label)
         self.bar=QProgressBar(); self.bar.setRange(0,0); root.addWidget(self.bar)
+        self.scan_bar=QProgressBar()
+        self.scan_bar.hide()
+        root.addWidget(self.scan_bar)
         self.log=QPlainTextEdit(); self.log.setReadOnly(True); self.log.document().setMaximumBlockCount(2000)
         root.addWidget(self.log,1)
         self.cancel_button=QPushButton("Cancel generation"); root.addWidget(self.cancel_button)
@@ -80,6 +84,15 @@ class StandardProgressDialog(QDialog):
         self.tick()
 
     def update_progress(self,line):
+        match=re.match(r"\[F AT3 · 6-2\] MoveIt (\d+)/(\d+)",line)
+        if match:
+            done,total=map(int,match.groups())
+            self.scan_bar.setRange(0,total)
+            self.scan_bar.setValue(done)
+            self.scan_bar.setFormat("AT3 · %v / %m samples (%p%)")
+            self.scan_bar.show()
+        elif line.startswith(("[F AT3] Rejected","[F AT3] Moving-scene","[F AT3] Checking","[F AT4]")):
+            self.scan_bar.hide()
         if line.startswith(PROGRESS_PREFIX):
             try:
                 event=json.loads(line[len(PROGRESS_PREFIX):])
@@ -91,7 +104,11 @@ class StandardProgressDialog(QDialog):
                 done,total=event.get("done"),event.get("total")
                 if total is not None and total>0 and done is not None:
                     self.bar.setRange(0,int(total)); self.bar.setValue(int(done))
-                    self.bar.setFormat("%v / %m (current stage)")
+                    if event.get("stage")=="f_search":
+                        self.bar.setFormat("Search · %v / %m trials completed (%p%)")
+                        self.scan_bar.hide()
+                    else:
+                        self.bar.setFormat("%v / %m (current stage)")
                 else:
                     self.bar.setRange(0,0)
                 line=message
@@ -109,6 +126,13 @@ class StandardProgressDialog(QDialog):
             label+=f" · current robot budget remaining: {left:.0f} s"
         elif self._event.get("stage")=="geometry" and remaining is not None:
             label+=f" · estimated remaining passes on current surface: ~{remaining:.0f} s"
+        elif self._event.get("stage")=="f_search":
+            if remaining is None:
+                label+=" · estimating search time…"
+            else:
+                left=int(remaining-(time.monotonic()-self._event_time))
+                label+=(f" · full search estimate ~{left//60:02d}:{left%60:02d} left · stops on success"
+                        if left>0 else " · updating estimate on next trial")
         elif self._event.get("stage")=="complete":
             label+=" · finished"
         else:

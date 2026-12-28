@@ -437,6 +437,21 @@ class Scene:
     def valid(self,q):
         return bool(self.call(self.valid_client,self.request(q)).valid)
 
+    def collision_cause(self,q):
+        reply=self.call(self.valid_client,self.request(q))
+        if reply.valid:
+            raise RuntimeError("Blocked sample disagrees with live MoveIt")
+        for contact in getattr(reply,"contacts",()):
+            names=(contact.contact_body_1,contact.contact_body_2)
+            if self.id in names:
+                return "product"
+            for key,oid in self.wall_ids.items():
+                if oid in names:
+                    return "peer" if key.startswith("robot") else "wall"
+            if all(name in self.robot_links for name in names):
+                return "self"
+        return "unknown"
+
     def restore(self):
         from moveit_msgs.msg import CollisionObject
         if self.dirty:
@@ -485,6 +500,8 @@ def main():
                     cone=float(request["electrostatic_cone_deg"]);cone_limit(cone)
                     electrostatic=(FootprintMesh(mesh["vertices"]/1000.,mesh["faces"]),cone)
             scene.configure_workplace(request["robot_name"],robot,bases=request["cell_bases"])
+            import xml.etree.ElementTree as Tree
+            scene.robot_links={link.get("name") for link in Tree.fromstring(scene.model["urdf"]).findall("link")}
             scene.waypoint_wall_clear=lambda q: scene.cell_guard.wall.conflict(robot,q) is None
             # Wall clearance is static; defer the exact product placement until
             # a collision query, and use verified pose-only moves when supported.

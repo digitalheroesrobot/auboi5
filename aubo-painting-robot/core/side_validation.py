@@ -64,9 +64,35 @@ def scene_check(scene,robot,frame,request,stop):
     if (not len(q) or q.shape!=(len(x),6) or x.ndim!=1 or
             not np.isfinite(q).all() or not np.isfinite(x).all() or np.any(np.diff(x)<=0)):
         raise ValueError("Invalid F6 collision samples")
-    if getattr(scene,"f_batch",None) is not None:
-        from Aubo_Batch import check_path
-        return check_path(scene,robot,frame,q,x,stop)
+    import os
+    from Aubo_Batch import SIZE,check_path
+    early=request.get("early_reject") is True and os.environ.get("AUBO_AT3_COMPARE")!="1"
+    order=np.arange(len(q))
+    if early and len(q)>SIZE:
+        # Include both ends and distribute the first batch across the entire clock.
+        probe=np.linspace(0,len(q)-1,SIZE,dtype=int)
+        rest=np.ones(len(q),bool)
+        rest[probe]=False
+        order=np.r_[probe,order[rest]]
+    check=check_path if getattr(scene,"f_batch",None) is not None else _serial
+    result=check(scene,robot,frame,q[order],x[order],stop,early=early)
+    result["blocked"]=sorted(int(order[i]) for i in result["blocked"])
+    if early and result["blocked"]:
+        stop()
+        i=result["blocked"][0]
+        cause="wall"
+        if scene.waypoint_wall_clear(q[i]):
+            pose=frame.copy()
+            pose[0,3]=x[i]/1000.
+            scene.place(np.linalg.inv(robot)@pose)
+            cause=getattr(scene,"collision_cause",lambda _: "unknown")(q[i])
+        scene.verify()
+        result.update(cause=cause,early_reject=result["checked"]<len(q))
+        print(f"[F AT3] Rejected · {cause} · sample {i+1} · checked {result['checked']}/{len(q)}",flush=True)
+    return result
+
+
+def _serial(scene,robot,frame,q,x,stop,*,early):
     inv=np.linalg.inv(robot)
     blocked=[]
     for i,(angles,origin) in enumerate(zip(q,x)):
@@ -75,9 +101,10 @@ def scene_check(scene,robot,frame,request,stop):
         pose[0,3]=origin/1000.
         scene.place(inv@pose)
         if not scene.waypoint_wall_clear(angles) or not scene.valid(angles):blocked.append(i)
-        if i%100==0:print(f"[F AT3 · 6-2] MoveIt {i}/{len(x)}",flush=True)
+        if early and blocked:break
+        if (i+1)%100==0 or i+1==len(x):print(f"[F AT3 · 6-2] MoveIt {i+1}/{len(x)}",flush=True)
     scene.verify()
-    return dict(executable=False,joint_names=scene.model["joints"],blocked=blocked,checked=len(q))
+    return dict(executable=False,joint_names=scene.model["joints"],blocked=blocked,checked=i+1)
 
 
 def _validate(path,frame,base,surface,profile,vertices,faces,name,event,stop,progress,*,motion,solution=None):
@@ -112,10 +139,10 @@ def _validate(path,frame,base,surface,profile,vertices,faces,name,event,stop,pro
         out.update(solution if solution is not None else kinematics(request,base,model,stop,progress))
         stages["6-3"]=bool(np.all(out["ik_counts"]>0))
         stages["6-4"]=bool(out["continuous"] and out["peak_step_deg"]<=15.+1e-8)
-        if not out["continuous"] and "diagnostic_poses" not in out:
-            out["scene"]="INCOMPLETE_IK"
+        if not out["continuous"]:
+            out["scene"]="INCOMPLETE_IK" if not stages["6-3"] else "BLOCKED_NO_CONTINUOUS_IK"
             return out
-        poses=out["joints_rad"] if out["continuous"] else out["diagnostic_poses"]
+        poses=out["joints_rad"]
         origins=path["origin_x_mm"]
         if out["continuous"]:
             progress("[F AT2 · 6-5/6/7] Bounding joint spline on the configured conveyor clock")
@@ -154,18 +181,29 @@ def _validate(path,frame,base,surface,profile,vertices,faces,name,event,stop,pro
             poses,origins=samples[:,:6],samples[:,6]
         out["at2_passed"]=all(stages[k] is True for k in ("6-1","6-3","6-4","6-5","6-6","6-7"))
         validate_profile(profile)
-        if out["at2_passed"]:
-            progress(f"[F AT2] PASS · {len(path['time_s'])} continuous joints on the selected conveyor clock")
+        if not out["at2_passed"] or len(out.get("gun_intervals",[])):
+            out["scene"]="BLOCKED_BEFORE_AT3"
+            if len(out.get("gun_intervals",[])):
+                stages["6-2"]=False
+            return out
+        progress(f"[F AT2] PASS · {len(path['time_s'])} continuous joints on the selected conveyor clock")
         progress(f"[F AT3] Checking {len(poses)} moving-scene samples")
         from auboi5_painting_moveit.tcp import model_identity
-        payload=dict(joints_rad=poses.tolist(),origin_x_mm=origins.tolist())
+        payload=dict(early_reject=True,joints_rad=poses.tolist(),origin_x_mm=origins.tolist())
         req=dict(product=frame.tolist(),robot=base.tolist(),robot_name=name,side_six=payload)
         result=run_scan(req,vertices,faces,workspace/"reachability",event,progress)
-        if result["checked"]!=len(poses) or result["robot_model_sha256"]!=model_identity(spec):
+        checked=result["checked"]
+        partial=result.get("early_reject",False)
+        if (type(checked) is not int or not 0<checked<=len(poses)
+                or (checked<len(poses)) != bool(partial)
+                or (partial and not result["blocked"])
+                or result["robot_model_sha256"]!=model_identity(spec)):
             raise RuntimeError("Incomplete or stale collision analysis")
         stop()
         out.update(robot_model_sha256=result["robot_model_sha256"],
                    workplace_sha256=result.get("workplace_sha256"))
+        out.update(checked_samples=checked,total_samples=len(poses),
+                   early_reject=partial,collision_cause=result.get("cause","unknown"))
         hits=result["blocked"]
         if not isinstance(hits,list) or any(type(i)!=int or not 0<=i<len(poses) for i in hits):
             raise ValueError("Invalid collision report")
@@ -196,7 +234,8 @@ def validate(path,frame,base,surface,profile,vertices,faces,name,event,stop,prog
                       motion=motion,solution=solution)
         pending=out.pop("_pending",[])
         out["branches_checked"]=attempt+1
-        history.append(dict(branch=attempt+1,scene=out["scene"],at2=out["at2_passed"],
+        history.append(dict(cause=out.get("collision_cause"),checked=out.get("checked_samples"),
+                            total=out.get("total_samples"),branch=attempt+1,scene=out["scene"],at2=out["at2_passed"],
                             knots=len(out.get("robot_collision",[])),
                             intervals=len(out.get("robot_intervals",[]))))
         out["branch_history"]=history
@@ -221,8 +260,22 @@ def validate(path,frame,base,surface,profile,vertices,faces,name,event,stop,prog
             break
         if attempt<7:
             progress(f"[F] Trying IK branch {attempt+2} on the same conveyor clock")
+        prioritize(pending,out)
         solution=dict(continuous=True,first_break=None,ik_counts=out["ik_counts"],
                       joints_rad=pending[0],alternatives=pending[1:],peak_step_deg=out["peak_step_deg"])
     if final_rejection is not None:
         return dict(final_rejection,branches_checked=out["branches_checked"])
     return out
+
+
+def prioritize(pending,out):
+    """Try a different posture at the failed knot without dropping any branches."""
+    cause=out.get("collision_cause")
+    if len(pending)<2 or cause not in ("wall","peer","self","product"):
+        return
+    hits=list(out.get("robot_collision",[]))+list(out.get("robot_intervals",[]))
+    if not hits:return
+    i=min(hits)
+    axes={"wall":[0,1],"peer":[0,1,2],"self":[2,3,4],"product":[3,4]}[cause]
+    previous=out["joints_rad"][i,axes]
+    pending.sort(key=lambda route:np.linalg.norm(np.sin((route[i,axes]-previous)/2)),reverse=True)
