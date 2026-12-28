@@ -110,9 +110,16 @@ class SideScope(QDialog):
                     "6-9":"AT4 export validation failed",
                 }
                 at2_reason="; ".join(reason_map[k] for k in failed if k in reason_map and k not in ("6-2","6-9"))
+                robot_hits=six.get("robot_collision",[])
+                gun_hits=np.flatnonzero(np.asarray(six.get("gun_collision",[]),dtype=bool)).tolist()
+                robot_intervals=six.get("robot_intervals",[])
                 at3_reason=(six.get("error") or
-                    ("MoveIt collision at sample(s): "+", ".join(map(str,six.get("robot_collision",[])))
-                     if six.get("robot_collision") else six.get("scene","AT3 did not complete")))
+                    ("MoveIt collision at sample(s): "+", ".join(map(str,robot_hits))
+                     if robot_hits else
+                     "spray-gun/CAD collision at sample(s): "+", ".join(map(str,gun_hits))
+                     if gun_hits else
+                     "MoveIt collision at spline midpoint(s): "+", ".join(map(str,robot_intervals))
+                     if robot_intervals else six.get("scene","AT3 did not complete")))
                 at4_reason=six.get("replay_error","AT4 was not reached because AT2/AT3 did not pass")
                 rows=[
                     "AT2 · "+("PASS" if at2_ok else "FAIL" if failed else "NOT REACHED")+
