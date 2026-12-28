@@ -30,9 +30,9 @@ def circular_routes(vertices,faces,labels,allowed,selected,methods,profile,spaci
     return routes
 
 
-def guide_curve(routes):
+def guide_curve(routes,*,kind="flange"):
     """Retain all original knots, including ring closures and rotating transitions."""
-    if not routes or any(g["kind"]!="flange" or not np.all(g["spray_on"]) for g in routes):
+    if not routes or any(g["kind"]!=kind or not np.all(g["spray_on"]) for g in routes):
         raise ValueError("Select Circular Flange front faces only.")
     points=np.vstack([g["nozzle_mm"] for g in routes])
     turns=np.vstack([g["quat_xyzw"] for g in routes])
@@ -40,7 +40,12 @@ def guide_curve(routes):
     if not len(ds) or np.any(ds<1e-9):
         raise ValueError("Degenerate flange guide or coincident connector endpoints.")
     arc=np.r_[0.,np.cumsum(ds)]
-    return arc[-1],CubicSpline(arc,points),Slerp(arc,Rotation.from_quat(turns))
+    position=CubicSpline(arc,points)
+    orientation=Slerp(arc,Rotation.from_quat(turns))
+    if kind=="big_hole":
+        from core.big_hole import projected_curve
+        return projected_curve(arc,position,orientation,routes[0])
+    return arc[-1],position,orientation
 
 
 def sample(curve,product,duration):
@@ -55,9 +60,9 @@ def sample(curve,product,duration):
     return elapsed,display,frames
 
 
-def schedules(curve,product,base,config,model,limits,stop,progress,meter=None,*,hole=False):
+def schedules(curve,product,base,config,model,limits,stop,progress,meter=None,*,hole=False,cavity=False):
     sampler=sample
-    name="Flange"
+    name="Big Hole" if cavity else "Flange"
     if hole:
         from core.hole_auto import sample_holes as sampler
         name="Hole"
@@ -111,7 +116,7 @@ def schedules(curve,product,base,config,model,limits,stop,progress,meter=None,*,
                         continue
                     stretch=min(stretch,max(float(max(load)),float(max(report["velocity_ratio"])),
                                             np.sqrt(max(report["acceleration_ratio"]))))
-                if not np.isfinite(stretch):
+                if cavity or not np.isfinite(stretch):
                     break
                 dt*=1.025*stretch
 
@@ -146,7 +151,7 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,spacing,event
 
 
 def _inspect(result,routes,vertices,faces,profile,openings,product,robot_base,vertical_config,
-             robot_name,event,stop,progress,distance):
+             robot_name,event,stop,progress,distance,*,cavity_surface=None):
     from core.aubo_preview import load_model
     from core.aubo_workplace import saved_bases
     from core.side_replay import prepare
@@ -154,21 +159,21 @@ def _inspect(result,routes,vertices,faces,profile,openings,product,robot_base,ve
     from D1_Vertical import limits
     hole=result["status"]=="HOLE_INSPECTION"
     padding=max(g["gun_clearance_mm"]+g["interpolation_margin_mm"] for g in routes) if hole else 0.
-    surface=VTKSurface(np.asarray(vertices),np.asarray(faces),profile,1.,solid_gun=True,
+    surface=cavity_surface if cavity_surface is not None else VTKSurface(np.asarray(vertices),np.asarray(faces),profile,1.,solid_gun=True,
                        envelope_padding_mm=padding)
     surface.flange_openings=openings
     if hole:
         from core.hole_auto import hole_curve
         curve=hole_curve(routes)
     else:
-        curve=guide_curve(routes)
+        curve=guide_curve(routes,kind="big_hole") if cavity_surface is not None else guide_curve(routes)
     workspace=Path(__file__).resolve().parents[2]
     spec,_=load_model(workspace)
     model=AxialIK(spec["urdf"],spec["base"],spec["tip"],spec["joints"])
     motion,_,maximum=vertical_config
     reason="No continuous IK route within joint limits and conveyor window"
     meter=SearchProgress(progress,len(OFFSETS)*len(ROLLS))
-    for path in schedules(curve,product,robot_base,vertical_config,model,limits(spec),stop,progress,meter,hole=hole):
+    for path in schedules(curve,product,robot_base,vertical_config,model,limits(spec),stop,progress,meter,hole=hole,**({"cavity":True} if cavity_surface is not None else {})):
         if not meter.unique(path):continue
         if hole:
             path["hole_guide"]=True

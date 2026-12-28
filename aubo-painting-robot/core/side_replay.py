@@ -88,6 +88,9 @@ def prepare(path,report,spec,station,base,bases,product,motion,maximum,vertices,
     if not checked["met"] or gun_test(checked,product,surface,stop).any():
         raise ValueError("AT4 dense samples failed F spray or gun clearance")
     stop()
+    if hasattr(surface,"cavity_coverage"):
+        surface.cavity_coverage((checked["display_mm"]-1000*product[:3,3])@product[:3,:3],
+                                turns.as_matrix()[:,:,2]@product[:3,:3])
     output["paint_summary"]=paint_summary(g.time,world)
     return output
 

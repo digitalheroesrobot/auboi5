@@ -270,6 +270,7 @@ class StandardWaypointDialog(QDialog):
         self.auto_button=None
         self.flange_export=False
         self.hole_analysis=False
+        self.cavity_analysis=False
         if allow_special_patterns and allow_side_surface:
             self.auto_button=buttons.addButton("F · Analyse selected sides",QDialogButtonBox.ActionRole)
             self.auto_button.clicked.connect(self.analyse_selected_faces)
@@ -279,6 +280,9 @@ class StandardWaypointDialog(QDialog):
             self.hole_button=buttons.addButton("F6 · Analyse holes",QDialogButtonBox.ActionRole)
             self.hole_button.setToolTip("Select inner bores from their entrance views. Keep the 25 mm insertion and 10° orbit.")
             self.hole_button.clicked.connect(self.analyse_holes)
+            self.cavity_button=buttons.addButton("F6 · Big Hole",QDialogButtonBox.ActionRole)
+            self.cavity_button.setToolTip("Select all connected interior walls and bottom of one blind cavity. Look into the mouth and click here.")
+            self.cavity_button.clicked.connect(self.analyse_cavity)
         for button in buttons.buttons():
             button.installEventFilter(self)
         buttons.accepted.connect(self.accept); buttons.rejected.connect(self.reject)
@@ -414,6 +418,11 @@ class StandardWaypointDialog(QDialog):
 
     def selected(self):
         return {patch for patch,item in self.items.items() if item.checkState()==Qt.Checked}
+
+    def analyse_cavity(self):
+        self.cavity_view=self.current_entry_view()
+        self.cavity_analysis=True
+        self.accept()
 
     def analyse_holes(self):
         self.hole_analysis=True
@@ -592,6 +601,7 @@ class StandardWaypointDialog(QDialog):
         self.summary.setText(message)
         self.ok.setEnabled(valid)
         if self.auto_button is not None:
+            self.cavity_button.setEnabled(bool(selected))
             self.hole_button.setEnabled(valid and set(self.selected_methods().values())=={"hole"})
             self.flange_button.setEnabled(valid and set(self.selected_methods().values())=={"flange"})
             self.auto_button.setEnabled(any(m not in ("flange","flange_side","hole")

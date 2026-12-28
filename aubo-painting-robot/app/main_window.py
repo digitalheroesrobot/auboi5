@@ -7117,6 +7117,8 @@ class MainWindow(QMainWindow):
                     return
                 surface_groups=dialog.selected_painting_groups()
                 methods=dialog.selected_methods()
+                if getattr(dialog,"cavity_analysis",False):
+                    return self._start_side_scope(vertices,faces,labels,target_allowed,selected,methods,product,robot,cavity_view=dialog.cavity_view)
                 if getattr(dialog,"flange_export",False):
                     return self._start_side_scope(vertices,faces,labels,target_allowed,selected,methods,product,robot,flange=True)
                 if getattr(dialog,"hole_analysis",False):
@@ -7779,6 +7781,8 @@ class MainWindow(QMainWindow):
             selected=dialog.selected()
             methods=dialog.selected_methods()
             surface_groups=dialog.selected_painting_groups()
+            if getattr(dialog,"cavity_analysis",False):
+                return self._start_side_scope(vertices*factor,faces,labels,allowed,selected,methods,product,robots[self.selected_robot],cavity_view=dialog.cavity_view)
             if getattr(dialog,"flange_export",False):
                 return self._start_side_scope(vertices*factor,faces,labels,allowed,selected,methods,product,robots[self.selected_robot],flange=True)
             if getattr(dialog,"hole_analysis",False):
@@ -7838,11 +7842,17 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             self._standard_waypoints_failed(str(exc))
 
-    def _start_side_scope(self,vertices,faces,labels,allowed,selected,methods,product,robot_base,*,flange=False,hole_views=None):
+    def _start_side_scope(self,vertices,faces,labels,allowed,selected,methods,product,robot_base,*,flange=False,hole_views=None,cavity_view=None):
         from core.side_scope import analyse
         spacing=None
         title="F · Side trajectory and IK checks"
-        if hole_views is not None:
+        if cavity_view is not None:
+            from functools import partial
+            from core.big_hole import analyse as analyse_cavity
+            analyse=partial(analyse_cavity,view=cavity_view)
+            spacing=float(self.robot_settings["waypoint_spacing_mm"])
+            title="F6 · Big Hole · AT2–AT4"
+        elif hole_views is not None:
             from functools import partial
             from core.hole_auto import analyse as analyse_holes
             analyse=partial(analyse_holes,entry_views=hole_views)
@@ -7895,7 +7905,7 @@ class MainWindow(QMainWindow):
                     or self.active_stage!=STAGE_SPRAY_TRAJECTORY
                     or not np.allclose(context["product"],self._product_world_transform_m())):
                 raise ValueError("Product or robot changed during target generation; run again.")
-            if result.get("status") in ("FLANGE_INSPECTION","HOLE_INSPECTION"):
+            if result.get("status") in ("FLANGE_INSPECTION","HOLE_INSPECTION","CAVITY_INSPECTION"):
                 from ui.side_scope import FlangeScope
                 FlangeScope(context,result,self).exec()
                 return

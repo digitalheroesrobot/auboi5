@@ -47,6 +47,9 @@ def clearance(path,frame,surface,stop):
         if axes is not None:
             hit=surface.first_hit(p,p+(high+.001)*axes[i])
             if hit is not None:
+                normals=getattr(surface,"cavity_normals",None)
+                if normals is not None and -axes[i]@normals[hit[1]]<.5:
+                    continue
                 ray[i]=np.linalg.norm(hit[0]-p)
             elif openings:
                 depth=opening_depth(openings,p,axes[i],low,high)
@@ -71,7 +74,7 @@ def gun_test(path,frame,surface,stop):
     for i,(point,axis) in enumerate(zip(local,axes)):
         if i%32==0:stop()
         blocked[i]=surface.collides(point,axis)
-        if i and path.get("hole_guide") and not blocked[i]:
+        if i and (path.get("hole_guide") or hasattr(surface,"cavity_normals")) and not blocked[i]:
             from core.standard_special_patterns import HOLE_COLLISION_STEP_MM,HOLE_COLLISION_ANGLE_DEG
             angle=np.degrees(np.arccos(np.clip(axis@axes[i-1],-1.,1.)))
             steps=int(np.ceil(max(np.linalg.norm(point-local[i-1])/HOLE_COLLISION_STEP_MM,

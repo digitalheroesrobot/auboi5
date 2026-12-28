@@ -1,0 +1,392 @@
+"""One selected, connected cavity interior in product millimetres."""
+from collections import defaultdict
+import numpy as np
+from scipy.ndimage import gaussian_filter1d
+from scipy.spatial import cKDTree
+from scipy.spatial.transform import Rotation
+from core.standard_waypoints import _chains
+from core.standard_special_patterns import Guide, _mesh_geometry
+from core.fast_paint_coverage import VTKSurface, _triangle_samples
+
+
+def unit(a):
+    length=np.linalg.norm(a,axis=-1,keepdims=True)
+    if not np.isfinite(length).all() or np.any(length<1e-10):
+        raise ValueError("Ambiguous cavity direction")
+    return a/length
+
+
+def inspect(v,f,mask,view,profile):
+    """Weld STL seams and consistently wind the selected interior toward its mouth."""
+    ids=np.flatnonzero(mask)
+    if not len(ids):raise ValueError("Select the cavity walls and bottom")
+    vertices,index=np.unique(v[f[ids]].reshape(-1,3),axis=0,return_inverse=True)
+    edges=defaultdict(list)
+    for i,row in zip(ids,index.reshape(-1,3)):
+        for a,b in zip(row,np.roll(row,-1)):
+            edges[min(a,b),max(a,b)].append((i,1 if a<b else -1))
+    boundary=[]
+    adj=defaultdict(list)
+    for (a,b),uses in edges.items():
+        if len(uses)==1:
+            boundary.append((vertices[a],vertices[b],uses[0][0]))
+        elif len(uses)==2:
+            (i,s),(j,t)=uses
+            adj[i].append((j,-s*t))
+            adj[j].append((i,-s*t))
+        else:raise ValueError("Non-manifold cavity edge")
+    sign=np.zeros(len(f))
+    sign[ids[0]]=1
+    stack=[ids[0]]
+    while stack:
+        i=stack.pop()
+        for j,k in adj[i]:
+            if not sign[j]:
+                sign[j]=sign[i]*k
+                stack.append(j)
+            elif sign[j]!=sign[i]*k:raise ValueError("Inconsistent cavity topology")
+    if not sign[ids].all():raise ValueError("Select one connected interior")
+    loops=list(_chains(boundary,1e-6))
+    if not loops or any(np.linalg.norm(c[0][0]-c[-1][1])>1e-6 for c in loops):
+        raise ValueError("No closed cavity entrance")
+    rim=min(loops,key=lambda c:np.mean([a@view["direction"] for a,b,_ in c]))
+    ring=np.array([a for a,b,i in rim])
+    center=ring.mean(0)
+    _,_,basis=np.linalg.svd(ring-center,full_matrices=False)
+    axis=basis[-1].copy()
+    if axis@view["direction"]<0:axis=-axis
+    depth=(vertices-center)@axis
+    width=float(np.ptp(ring@basis[:2].T,axis=0).min())
+    cross,n=_mesh_geometry(v,f)
+    if np.any(n[ids]<1e-10):raise ValueError("Degenerate cavity triangle")
+    normals=sign[:,None]*cross/np.maximum(n[:,None],1e-12)
+    if (normals[ids].T@n[ids])@axis>0:normals*=-1
+    alignment=-normals@axis
+    bottom=mask & (alignment>.65) & (((v[f].mean(1)-center)@axis)>depth.max()*.2)
+    wall=mask & ~bottom
+    radius=np.linalg.norm((ring-center)@basis[:2].T,axis=1)
+    bends=[1-normals[i]@normals[j] for i in ids for j,_ in adj[i] if wall[i] and wall[j]]
+    clearance=width-float(profile["gun_body_diameter_mm"])
+    conventional=("deep hole" if np.ptp(depth)>width else "small hole")
+    if len(loops)!=1 or not bottom.any() or clearance<2*profile["standoff_mm"]:
+        kind=conventional if len(loops)<=2 and np.std(radius)<.1*radius.mean() else "unsupported opening"
+    elif (depth.min() < -.15*depth.max() or not wall.any() or
+          np.average(alignment[wall],weights=n[wall])>.6):
+        kind="unsupported opening"
+    else:
+        varied=(np.ptp(radius)>.08*radius.mean() or np.ptp((v[f[bottom]].mean(1)-center)@axis)>.1*depth.max() or np.std(alignment[wall])>.1
+                or np.min(alignment[bottom])<.99 or max(bends,default=0)>.15)
+        kind="irregular blind cavity" if varied else "large blind cavity"
+    seam=np.array([vertices[node] for (a,b),uses in edges.items()
+                   if len(uses)==2 and bottom[uses[0][0]]!=bottom[uses[1][0]]
+                   for node in (a,b)])
+    return dict(seam=seam,kind=kind,rim=rim,axis=axis,center=center,basis=basis,normals=normals,
+                wall=wall,bottom=bottom,depth=float(depth.max()),clearance_mm=clearance)
+
+
+def sections(v,f,mask,axis,pitch,stop,*,rim=False,field=None):
+    ids=np.flatnonzero(mask)
+    tri=v[f[ids]]
+    z=tri@axis if field is None else field[f[ids]]
+    # Tighten spacing where a slice projects obliquely onto the mesh.
+    normals=unit(np.cross(tri[:,1]-tri[:,0],tri[:,2]-tri[:,0]))
+    scale=np.sqrt(np.maximum(0.,1-(normals@axis)**2))
+    count=max(1,int(np.ceil(np.ptp(z)/(pitch*max(.2,scale.min())))))
+    if count>30000:raise ValueError("Cavity exceeds F6 sampling budget")
+    for row in range(count):
+        stop()
+        level=z.min()+(row+1 if rim else row+.5)*np.ptp(z)/(count+.5 if rim else count)
+        lines=[]
+        for k in np.flatnonzero((z.min(1)<=level)&(z.max(1)>level)):
+            p=tri[k]
+            d=z[k]-level
+            hits=[p[i]+d[i]/(d[i]-d[j])*(p[j]-p[i]) for i,j in ((0,1),(1,2),(2,0))
+                  if (d[i]>0)!=(d[j]>0)]
+            if len(hits)==2:lines.append((*hits,ids[k]))
+        yield list(_chains(lines,1e-6))
+
+
+def guide(v,f,g,surface,d,pitch,spacing,stop,tilt=1.25):
+    """Depth contours (including open patches) then a bottom raster."""
+    if not g["kind"].endswith("cavity"):
+        raise ValueError(g["kind"]+" · use Hole for conventional bores or select one complete blind interior")
+    axis=g["axis"]
+    step=min(spacing,pitch/4,2.)
+    points=[]
+    def append(chain,trim=0.):
+        begin=len(points)
+        for a,b,i in chain:
+            count=max(1,int(np.ceil(np.linalg.norm(b-a)/step)))
+            if count+len(points)>30000:raise ValueError("Cavity exceeds F6 guide budget")
+            points.extend((p,i) for p in np.linspace(a,b,count,endpoint=False))
+        points.append((b,i))
+        if trim:
+            # Leave room for the spray-on U-turn inside the bottom boundary.
+            a=points[begin][0]
+            b=points[-1][0]
+            if np.linalg.norm(b-a)>3*trim:
+                inner=[pair for pair in points[begin:] if min(np.linalg.norm(pair[0]-a),np.linalg.norm(pair[0]-b))>=trim]
+                if len(inner)>1:points[begin:]=inner
+    rim=g["rim"]
+    # Start on a straight section, away from corners with multiple exposures.
+    k=min(range(len(rim)),key=lambda i:np.linalg.norm(g["normals"][rim[i-1][2]]-g["normals"][rim[(i+1)%len(rim)][2]]))
+    append(rim[k:]+rim[:k])
+    start=g["center"]-points[0][0]
+    across=unit(start-axis*(axis@start))
+    along=np.cross(across,axis)
+    # At nonuniform depth, cut constant fractions of the distance to
+    # the local wall-floor seam so the final contour stays connected.
+    seam=np.unique(g["seam"],axis=0)
+    if not len(seam):raise ValueError("Missing wall/bottom junction")
+    plane=g["basis"][:2].T
+    edge_tree=cKDTree(seam@plane)
+    _,nearest=edge_tree.query(v@plane)
+    local_depth=(seam[nearest]-g["center"])@axis
+    field=((v-g["center"])@axis)*local_depth.max()/np.maximum(local_depth,.1*g["depth"])
+    for mask,normal in ((g["wall"],axis),(g["bottom"],across)):
+        for row,chains in enumerate(sections(v,f,mask,normal,pitch,stop,rim=mask is g["wall"],field=field if mask is g["wall"] else None)):
+            while chains:
+                last=points[-1][0]
+                def proximity(c):
+                    return min(np.linalg.norm(last-c[0][0]),np.linalg.norm(last-c[-1][1]))
+                chain=chains.pop(min(range(len(chains)),key=lambda i:proximity(chains[i])))
+                if np.linalg.norm(chain[0][0]-chain[-1][1])<1e-6:
+                    k=np.argmin([np.linalg.norm(a-last) for a,b,i in chain])
+                    chain=chain[k:]+chain[:k]
+                elif (chain[-1][1]-chain[0][0])@along*(-1)**row<0:
+                    chain=[(b,a,i) for a,b,i in reversed(chain)]
+                append(chain,.30*pitch if mask is g["bottom"] else 0.)
+    # Interpolate every connector, including wall-to-bottom. Reproject onto
+    # the actual interior and smooth aim before applying the TCP offset.
+    targets=[]
+    for p,i in points:
+        if targets:
+            a=targets[-1][0]
+            gap=np.linalg.norm(p-a)
+            if gap<1e-7:continue
+            if gap>step*1.01:
+                if gap/step+len(targets)>30000:raise ValueError("Excessive cavity transfer")
+                for q in np.linspace(a,p,int(np.ceil(gap/step))+1)[1:-1]:
+                    out=unit(g["normals"][targets[-1][1]]+g["normals"][i]-axis)
+                    hit=surface.first_hit(q+d*out,q-d*out)
+                    if hit is None:raise ValueError("No visible cavity connector")
+                    pos,j=hit
+                    if not (g["wall"][j] or g["bottom"][j]):raise ValueError("Connector leaves cavity")
+                    targets.append((pos,j))
+        targets.append((p,i))
+    # Resolve projection discontinuities across sharp wall/floor edges.
+    refined=[]
+    for p,i in targets:
+        if refined:
+            a,j=refined[-1]
+            if np.linalg.norm(a-p)>1.1*step:
+                shared=np.unique(v[f[i]],axis=0)
+                shared=np.array([q for q in shared if np.any(np.linalg.norm(v[f[j]]-q,axis=1)<1e-6)])
+                if len(shared)==2:
+                    b,c=shared
+                    corner=b+(c-b)*np.clip(((a+p)/2-b)@(c-b)/((c-b)@(c-b)),0.,1.)
+                    for x,y,face in ((a,corner,j),(corner,p,i)):
+                        refined.extend((q,face) for q in np.linspace(x,y,int(np.ceil(np.linalg.norm(x-y)/step))+1)[1:-1])
+                        if face==j:refined.append((corner,j))
+        refined.append((p,i))
+    targets=refined
+    # Keep edge rays just inside the entrance and steer bottom poses away from walls.
+    wall_pts=seam
+    tree=cKDTree(wall_pts)
+    wall_ids=np.flatnonzero(g["wall"])
+    wall_tree=cKDTree(v[f[wall_ids]].mean(1))
+    floor_ids=np.flatnonzero(g["bottom"])
+    floor_tree=cKDTree(v[f[floor_ids]].mean(1))
+    directions=[]
+    for k,(p,i) in enumerate(targets):
+        normal=g["normals"][i]
+        if g["bottom"][i]:
+            gap,j=tree.query(p)
+            inward=wall_pts[j]-p
+            inward-=axis*(axis@inward)
+            normal=normal-axis-2.0*max(0,1-gap/(1.2*d))*inward/max(1.,np.linalg.norm(inward))
+        else:
+            if abs((p-g["center"])@axis)<.01:
+                edge=p+axis*min(.08*pitch,.03*g["depth"])
+                hit=surface.first_hit(edge+normal*d,edge-normal*d)
+                if hit is None or not g["wall"][hit[1]]:raise ValueError("Rim ray outside cavity")
+                p,i=hit
+                normal=g["normals"][i]
+            targets[k]=(p,i)
+            normal=normal-tilt*axis
+            if unit(normal)@g["normals"][i]<.62:
+                normal=normal+.4*g["normals"][i]
+        if tree.query(p)[0]<.45*d:
+            # Aim into the corner along the local wall/floor bisector.
+            wall=g["normals"][wall_ids[wall_tree.query(p)[1]]]
+            floor=g["normals"][floor_ids[floor_tree.query(p)[1]]]
+            normal=unit(normal)*.15+unit(wall+floor)*.85
+        directions.append(normal)
+    aim=unit(gaussian_filter1d(unit(np.array(directions)),max(1.,d*.1/step),axis=0,mode="nearest"))
+    route=Guide("big_hole",1,[1])
+    for k,((p,i),out) in enumerate(zip(targets,aim)):
+        if k%128==0:stop()
+        p=p+1e-4*(v[f[i]].mean(0)-p)
+        tcp=p+d*out
+        hit=surface.first_hit(tcp,tcp-2*d*out)
+        if hit is None or not (g["wall"][hit[1]] or g["bottom"][hit[1]]):
+            raise ValueError(f"Cavity connector has no visible interior target at {p.round(2)}")
+        tcp=hit[0]+d*out
+        if route.xyz and np.linalg.norm(tcp-route.xyz[-1])<1e-8:continue
+        route.add(tcp,-out,True,"bottom" if g["bottom"][i] else "wall",True)
+    return route.result(locator=surface,distance=d,stop=stop)
+
+
+def projected_curve(arc,position,orientation,route):
+    # Reproject the interpolant too. Rebuild the arc clock for the new TCP.
+    from scipy.interpolate import interp1d
+    surface=route["locator"]
+    d=route["distance"]
+    def project(s):
+        xyz=position(s)
+        for i,(p,a) in enumerate(zip(xyz,orientation(s).as_matrix()[:,:,2])):
+            if i%128==0:route["stop"]()
+            hit=surface.first_hit(p,p+2*d*a)
+            if hit is None or -a@surface.cavity_normals[hit[1]]<.5:
+                raise ValueError(f"Cavity ray missed or exceeded 60° incidence at TCP {p.round(2)} mm")
+            xyz[i]=hit[0]-d*a
+        return xyz
+    if arc[-1]>59996:raise ValueError("Cavity exceeds dense F6 sample budget")
+    grid=np.unique(np.r_[arc,np.linspace(0,arc[-1],int(np.ceil(arc[-1]))+1)])
+    lengths=np.r_[0,np.cumsum(np.linalg.norm(np.diff(project(grid),axis=0),axis=1))]
+    keep=np.r_[True,np.diff(lengths)>1e-10]
+    clock=interp1d(lengths[keep],grid[keep],bounds_error=True)
+    cached={}
+    def evaluate(t):
+        key=np.asarray(t).tobytes()
+        if key not in cached:
+            cached.clear()
+            cached[key]=project(clock(t))
+        return cached[key].copy()
+    return lengths[-1],evaluate,lambda t:orientation(clock(t))
+
+
+def verify_coverage(result,g,surface,profile,xyz,axes,stop):
+    """Count separate visits, not adjacent samples during a single pass."""
+    points=result["coverage_surface_mm"]
+    ids=result["coverage_face_ids"]
+    weights=result["coverage_weights_mm2"]
+    tree=cKDTree(points)
+    tangent=np.tan(np.deg2rad(profile["spray_cone_angle_deg"]/2))
+    d=profile["standoff_mm"]
+    axial=d*np.hypot(1,tangent)*1.15
+    from core.compute_backend import cone_mask,get_backend
+    backend=get_backend()
+    visits=np.zeros(len(ids),int)
+    last=np.full(len(ids),-2)
+    seen=np.zeros(len(ids),bool)
+    # Conservative exposure proxy: integrate incidence-weighted travel, including
+    # occluded portions for the upper bound only. Grazing a cone boundary
+    # for a single sample is not equivalent to a complete extra stroke.
+    exposure=np.zeros(len(ids))
+    ds=np.linalg.norm(np.diff(xyz,axis=0),axis=1)
+    for i,(p,a) in enumerate(zip(xyz,axes)):
+        stop()
+        candidates=np.asarray(tree.query_ball_point(p,axial*np.hypot(1,tangent)),int)
+        if not len(candidates):continue
+        delta=points[candidates]-p
+        normals=g["normals"][ids[candidates]]
+        hit=candidates[cone_mask(delta,normals,a,tangent,axial,backend)
+                       & ((normals*delta).sum(1)<=-.5*np.linalg.norm(delta,axis=1))]
+        # A new visit needs a new clear ray. Once visible in this contiguous
+        # cone interval, no more rays can add a separate visit until it exits.
+        incidence=np.sum(unit(p-points[hit])*g["normals"][ids[hit]],axis=1)
+        exposure[hit]+=incidence*((ds[i-1] if i else 0)+(ds[i] if i<len(ds) else 0))/2
+        seen[hit[last[hit]<i-1]]=False
+        last[hit]=i
+        pending=hit[~seen[hit]]
+        if len(pending):
+            visible=pending[surface.visible(p,points[pending])]
+            seen[visible]=True
+            visits[visible]+=1
+    covered=visits>0
+    limit=int(np.ceil(1/(1-profile["overlap_percent"]/100)))+2
+    excess=exposure>limit*2*d*tangent
+    result.update(exposure_mm=exposure,coverage_owner_index=np.where(covered,0,-1),visit_count=visits,
+                  sampled_coverage_percent=100*weights[covered].sum()/weights.sum(),
+                  excess_samples=int(excess.sum()))
+    result["regions"]={}
+    for name,region in (("Rim",np.isin(ids,[face for _,_,face in g.get("rim",[])])),
+                        ("Wall",g.get("wall",np.zeros(len(g["normals"]),bool))[ids]),
+                        ("Bottom",g.get("bottom",np.zeros(len(g["normals"]),bool))[ids]),
+                        ("Junction",result.get("junction",np.zeros(len(ids),bool)))):
+        if region.any():
+            result["regions"][name]=dict(total=int(region.sum()),missed=int((region&~covered).sum()),
+                                         high_exposure=int((region&excess).sum()))
+    if not covered.all() or result["excess_samples"]:
+        raise ValueError(f"Sampled coverage {result['sampled_coverage_percent']:.3f}% · "
+                         f"{(~covered).sum()} missed · {result['excess_samples']} high-exposure samples")
+
+
+def analyse(vertices,faces,labels,allowed,selected,methods,profile,spacing,event,progress,
+            *,product,robot_base,vertical_config,robot_name,view):
+    from core.flange_auto import _inspect,guide_curve,sample
+    from core.side_validation import gun_test
+    from core.aubo_atx import validate_profile
+    def stop():
+        if event.is_set():raise RuntimeError("Cavity analysis cancelled")
+    stop()
+    validate_profile(profile)
+    d=float(profile["standoff_mm"])
+    angle=float(profile["spray_cone_angle_deg"])
+    overlap=float(profile["overlap_percent"])
+    requested=vertical_config[1]
+    if not (50<=d and 0<angle<180 and 0<=overlap<100 and spacing>0
+            and 0<requested<=min(350,vertical_config[2]) and np.isfinite([d,spacing,requested]).all()):
+        raise ValueError("Invalid cavity standoff, footprint, overlap or requested speed")
+    pitch=2*d*np.tan(np.deg2rad(angle/2))*(1-overlap/100)
+    mask=np.isin(labels,list(selected))
+    if set(np.unique(labels[mask]))!=set(selected) or not mask.any() or not np.all(allowed[mask]):raise ValueError("Select complete approved interior patches")
+    g=inspect(vertices,faces,mask,view,profile)
+    progress(f"[Big Hole] {g['kind']} · depth {g['depth']:.2f} mm")
+    if not g["kind"].endswith("cavity"):
+        raise ValueError(g["kind"]+" · use Hole for conventional bores or select all interior walls and bottom")
+    surface=VTKSurface(vertices,faces,profile,1.,solid_gun=True)
+    surface.cavity_normals=g["normals"]
+    points,ids,w,_,_=_triangle_samples(vertices,faces,mask,min(5.,pitch/5),event,500000)
+    result=dict(status="CAVITY_INSPECTION",executable=False,attempts=[],motion=vertical_config[0],
+                robot_base=robot_base,robot_name=robot_name,classification=g["kind"],depth_mm=g["depth"],
+                standoff_mm=d,coverage_surface_mm=points,coverage_face_ids=ids,coverage_weights_mm2=w,
+                coverage_owner_index=np.full(len(ids),-1),sampled_coverage_percent=0.,guides=[])
+    result["junction"]=cKDTree(g["seam"]).query(points)[0]<=pitch/2
+    def coverage(xyz,axes):
+        verify_coverage(result,g,surface,profile,xyz,axes,stop)
+    surface.cavity_coverage=coverage
+    options=((1.25,1.),(.85,1.),(1.45,.85))
+    for attempt,(tilt,factor) in enumerate(options):
+        stop()
+        try:
+            route=guide(vertices,faces,g,surface,d,pitch*factor,spacing,stop,tilt)
+            result.pop("regions",None)
+            result.update(guides=[route["nozzle_mm"]],coverage_owner_index=np.full(len(ids),-1),
+                          sampled_coverage_percent=0.,excess_samples=0)
+            for key in ("exposure_mm","visit_count","reason"):result.pop(key,None)
+            curve=guide_curve([route],kind="big_hole")
+            _,xyz,frames=sample(curve,np.eye(4),curve[0]/requested)
+            candidate=dict(display_mm=xyz,world_quat_xyzw=Rotation.from_matrix(frames).as_quat(),met=True,
+                           flange_standoff_mm=d)
+            from core.side_validation import clearance
+            clearance(candidate,np.eye(4),surface,stop)
+            if not candidate["met"]:raise ValueError("Cavity connector failed CAD distance or incidence")
+            if gun_test(candidate,np.eye(4),surface,stop).any():raise ValueError("Cavity guide intersects gun")
+            coverage(xyz,frames[:,:,2])
+            progress("[Big Hole] All sampled targets covered · checking F6 motion")
+            _inspect(result,[route],vertices,faces,profile,(),product,robot_base,vertical_config,
+                            robot_name,event,stop,progress,d,cavity_surface=surface)
+            if "at4" in result or (result.get("six") or {}).get("scene")=="UNAVAILABLE":
+                return result
+            if attempt==len(options)-1:return result
+            result["attempts"].append(dict(reason=result.get("reason"),tilt=tilt))
+            result.pop("six",None)
+            result.pop("trajectory",None)
+        except (ValueError,RuntimeError,OSError,ImportError) as exc:
+            stop()
+            result["reason"]=str(exc)
+            result["attempts"].append(dict(tilt=tilt,pitch_mm=pitch*factor,reason=str(exc)))
+            progress("[Big Hole] "+str(exc))
+    return result

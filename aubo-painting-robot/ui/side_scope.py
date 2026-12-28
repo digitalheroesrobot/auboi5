@@ -354,16 +354,23 @@ class FlangeScope(QDialog):
     def __init__(self,ctx,data,parent):
         super().__init__(parent)
         self.ctx,self.data=ctx,data
+        self.cavity=data.get("status")=="CAVITY_INSPECTION"
         self.hole=data.get("status")=="HOLE_INSPECTION"
         if self.hole:self.export_name="F_hole_AT4.csv"
         self.setWindowTitle("F6 · Hole · Simulation only" if self.hole else "F6 · Circular flange · Simulation only")
+        if self.cavity:
+            self.export_name="F_big_hole_AT4.csv"
+            self.setWindowTitle("F6 · Big Hole · Simulation only")
         self.resize(1050,760)
         layout=QVBoxLayout(self)
         def label(message):
             widget=QLabel(message)
             widget.setWordWrap(True)
             layout.addWidget(widget)
-        if self.hole:
+        if self.cavity:
+            label(f"{data['classification']} · {data['depth_mm']:.1f} mm deep · {data['standoff_mm']:.1f} mm standoff"
+                  f" · Sampled coverage {data['sampled_coverage_percent']:.3f}% · {data.get('excess_samples',0)} high-exposure samples · Film thickness unverified")
+        elif self.hole:
             label(f"{data['robot_name']} · {len(data['holes'])} bore(s) · 25 mm insertion · 10° orbit"
                   " · Gun clearance checked on guides · Coating coverage not evaluated")
         else:
@@ -397,7 +404,7 @@ class FlangeScope(QDialog):
         tabs=QTabWidget()
         layout.addWidget(tabs,1)
         self.plot=QtInteractor(self)
-        tabs.addTab(self.plot.interactor,"Circular trajectory")
+        tabs.addTab(self.plot.interactor,"Cavity trajectory" if self.cavity else "Circular trajectory")
         def world(points):
             return preview_world_points(points,ctx["product"])
         faces=np.asarray(ctx["faces"],int)
@@ -416,6 +423,11 @@ class FlangeScope(QDialog):
         lines=[f"Hole {g['surface_id']} · orbit Ø {g['diameter_mm']:.2f} mm · "
                f"entry {np.round(g['entrance_mm'],2)} mm · inward {np.round(g['axis'],4)}"
                for g in data.get("holes",[])]
+        if self.cavity:
+            for name,summary in data.get("regions",{}).items():
+                lines.append(f"{name} · {summary['total']} samples · {summary['missed']} missed · {summary['high_exposure']} high exposure")
+            for p in data["coverage_surface_mm"][data["coverage_owner_index"]<0][:20]:
+                lines.append(f"Unconfirmed product XYZ (mm) · {p.round(2)}")
         lines.extend(f"Hole {item['surface_id']} · radius {item['previous_mm']:.3f} → "
                      f"{item['radius_mm']:.3f} mm · gun contact at {item['knots']} knots, "
                      f"{item['intervals']} intervals" for item in data.get("radius_history",[]))
@@ -439,7 +451,7 @@ class FlangeScope(QDialog):
         layout.addWidget(close)
 
     def save_inspection(self):
-        name="F_hole_inspection.npz" if self.hole else "F_flange_inspection.npz"
+        name="F_big_hole_inspection.npz" if self.cavity else "F_hole_inspection.npz" if self.hole else "F_flange_inspection.npz"
         path,_=QFileDialog.getSaveFileName(self,"F6 inspection",name,"NPZ (*.npz)")
         if not path:return
         if not path.lower().endswith(".npz"):path+=".npz"
