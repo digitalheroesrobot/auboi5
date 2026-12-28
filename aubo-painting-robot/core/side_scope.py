@@ -89,6 +89,10 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,view,event,pr
                 result["excluded"]=result["auto"]["excluded"]
                 result["passage"]=passage(result,v,f,frame,camera.surface,stop,progress)
                 progress("[F 4] "+result["passage"]["status"])
+                from core.side_cycle import cycle
+                result["cycle"]=cycle(result,v,f,frame,camera.surface,
+                                      float(profile.get("spray_cone_angle_deg",0)),stop,progress)
+                progress("[F 4] "+result["cycle"]["status"])
             except (ValueError,RuntimeError,ImportError) as exc:
                 stop()
                 result["passage_error"]=str(exc)

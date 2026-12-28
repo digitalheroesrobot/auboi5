@@ -7838,6 +7838,8 @@ class MainWindow(QMainWindow):
                          float(self.robot_settings["at2_max_paint_speed_mm_s"]))
         from ui.standard_waypoints_dialog import StandardProgressDialog
         profile=dict(self._get_current_spray_parameters()["sprayer_profile"])
+        profile["spray_cone_angle_deg"]=float(_calculate_spray_footprint(
+            profile,float(profile["standoff_mm"]))["included_angle_deg"])
         self._standard_target_context=dict(mesh=self.current_mesh,robot=self.selected_robot,
             vertices=vertices,faces=faces,product=product)
         self._standard_cancel_event=threading.Event()

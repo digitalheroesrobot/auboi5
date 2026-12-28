@@ -52,18 +52,33 @@ class SideScope(QDialog):
         if passage:
             over=passage["status"]=="OVER_BUDGET"
             status="Time deficit" if over else "Schedule still required"
-            text=(f"Stage 4 · {status} · {len(passage['settings'])} settings · {passage['percent']:.3f}% geometric union"
+            text=(f"Stage 4 full strokes · {status} · {len(passage['settings'])} settings · {passage['percent']:.3f}% geometric union"
                   f" · {passage['seconds']:.2f} s strokes vs {passage['span_s']:.2f} s axial span")
             msg=QLabel(text)
             msg.setStyleSheet("font-size: 16px; font-weight: bold;"+("color:#ed9447" if over else ""))
             layout.addWidget(msg)
         elif data.get("passage_error"):
             layout.addWidget(QLabel("Stage 4 · "+data["passage_error"]))
-        layout.addWidget(QLabel(("Green = vertical IK passed · Orange = no passing vertical test at this X" if vertical
+        cycle=data.get("cycle")
+        timed=bool(cycle and "mask" in cycle)
+        if cycle:
+            message=f"Single arm · flange + holes reserved 10 s · {cycle['status']}"
+            if "side_budget_s" in cycle:
+                message+=f" · side allowance {cycle['side_budget_s']:.2f} s (primary reach estimate)"
+            if timed:
+                green=cycle["mask"]
+                message+=f" · timed hits {cycle['percent']:.2f}% / 97% in {cycle['seconds']:.2f} s"
+            label=QLabel(message)
+            label.setWordWrap(True)
+            layout.addWidget(label)
+        elif passage and data.get("passage_error"):
+            layout.addWidget(QLabel("Cycle unavailable · "+data["passage_error"]))
+        layout.addWidget(QLabel(("Green = timed ray hit · Orange = missed eligible sample" if timed else
+                               "Green = vertical IK passed · Orange = no passing vertical test at this X" if vertical
                                else "Green = distance and angle met")+
                                " · Red = unresolved geometry · Grey = excluded rear"))
         note=QLabel("80–150 mm, incidence ≤60°. Only rear-facing samples beyond the CAD midpoint with no clear same-side "
-                    "direction found at 80 mm are excluded. Independent sampled strokes only. No combined timing, transfers, collision checks or coating validation.")
+                    "direction found at 80 mm are excluded. Sample estimates only. Transfers, other operations, collisions and coating quality unverified. Execution disabled.")
         note.setWordWrap(True)
         layout.addWidget(note)
         tabs=QTabWidget()
@@ -85,6 +100,21 @@ class SideScope(QDialog):
                           "Setting ID   Stroke (s)   First … last axis contact (s from window start)"])
             for item in sorted(passage["settings"],key=lambda d:d["first_s"]):
                 lines.append(f"{item['index']+1:6}       {item['seconds']:.3f}       {item['first_s']:.3f} … {item['last_s']:.3f}")
+            if cycle:
+                timing=["Single-arm estimate · "+cycle["status"],
+                        "Reference uses primary vertical IK at up to 25 mm spacing. Other work reach is unknown.",
+                        "Time from conveyor window entry. Transfer time estimated from joint endpoints.",
+                        "Greedy search across screened settings. Transfers get no coverage credit."]
+                if cycle["reference_s"] is not None:
+                    lo,hi=cycle["reference_s"]
+                    timing.append(f"Reference {lo:.2f} … {hi:.2f} s · duration {hi-lo:.2f} s")
+                if timed:
+                    t=cycle["other_start_s"]
+                    timing.append(f"Flange + holes reserved {t:.2f} … {t+cycle['reserve_s']:.2f} s")
+                    for item in cycle["schedule"]:
+                        timing.append(f"Transfer {item['transfer_s']:.3f} s · setting {item['index']+1} "
+                                      f"{'up' if item['up'] else 'down'} {item['start_s']:.3f} … {item['end_s']:.3f} s")
+                lines=timing+["", "Full-stroke baseline"]+lines
             summary.setPlainText("\n".join(lines))
             tabs.addTab(summary,"Stage 4 · Time budget")
         if vertical:
@@ -111,7 +141,7 @@ class SideScope(QDialog):
         self.plot.set_background("#162330")
         for mask,color in ((auto["excluded"],"#8996a6"),(green,"#31da87"),
                            (auto["covered"] & ~green,"#ffa332"),
-                           (~(auto["excluded"]|auto["covered"]),"#ff5555")):
+                           (~(auto["excluded"]|auto["covered"]|green),"#ff5555")):
             if mask.any():self.plot.add_points(self.xyz[mask],color=color,point_size=4)
         self.plot.view_xz(negative=bool(data["side_sign"]>0))
         self.plot.enable_parallel_projection()
@@ -140,6 +170,7 @@ class SideScope(QDialog):
             with open(path,"xb") as out:
                 np.savez_compressed(out,vertices_mm=self.ctx["vertices"],faces=self.ctx["faces"],
                     product=self.ctx["product"],owner=np.where(auto["covered"],self.data["multi"]["owner"],-1),
+                    cycle_json=json.dumps(self.data.get("cycle"),default=lambda a:a.tolist()),
                     passage_json=json.dumps(self.data.get("passage"),default=lambda a:a.tolist()),
                     vertical_json=json.dumps(self.data.get("vertical"),default=lambda a:a.tolist()),
                     excluded=auto["excluded"],settings_json=json.dumps(auto["settings"]),side_sign=self.data["side_sign"],

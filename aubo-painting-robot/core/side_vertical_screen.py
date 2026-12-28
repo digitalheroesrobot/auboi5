@@ -76,7 +76,7 @@ def branch(model,inv,x,row,speed,cap,bounds,stop):
             continue
         if not np.isfinite(seconds):continue
         if best is None or (seconds,-margin)<(best["seconds"],-best["margin"]):
-            best=dict(seconds=float(seconds),margin=margin,mean=span/seconds,
+            best=dict(ends=q[[0,-1]].tolist(),seconds=float(seconds),margin=margin,mean=span/seconds,
                       demand=max(v/seconds,a/seconds**2),
                       quat=Rotation.from_matrix(rot@Rotation.from_rotvec([0,0,roll]).as_matrix()).as_quat().tolist())
     return best
@@ -149,6 +149,22 @@ def screen(data,product,base,motion,speed,maximum,model,bounds,stop,progress):
         if len(ok)==len(rows):break
     (area,_),i,ok=best
     mask=np.isin(data["multi"]["owner"],[r["index"] for r in ok])
-    return dict(x=float(grid[i]) if ok else None,rows=ok,total=len(rows),area=area,
+    reference=None
+    if ok and ok[0]["index"]==main["index"] and area>=.97*data["auto"]["area"]:
+        progress("[F 4] Sampling connected primary stroke reach around the selected station")
+        # Register product X at the midpoint of the primary band's axial hits.
+        offset=(main["xmin"]+main["xmax"])/2
+        edges=[]
+        for sign in (-1,1):
+            here=float(grid[i])
+            edge=main["left" if sign<0 else "right"]
+            while abs(edge-here)>1e-6:
+                stop()
+                nxt=here+sign*min(25.,abs(edge-here))
+                if not branch(model,inv,nxt,main,speed,cap,bounds,stop):break
+                here=nxt
+            edges.append(float((here-offset-lo)/conveyor))
+        reference=edges
+    return dict(reference_s=reference,bounds=np.asarray(bounds).tolist(),x=float(grid[i]) if ok else None,rows=ok,total=len(rows),area=area,
                 percent=100*area/data["auto"]["area"],mask=mask,
                 scanned=len({k[0] for k in cache}),window_s=(hi-lo)/conveyor)
