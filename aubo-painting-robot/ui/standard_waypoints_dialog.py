@@ -242,6 +242,11 @@ class StandardWaypointDialog(QDialog):
         self.summary=layout.summary
         buttons=layout.buttons
         self.ok=buttons.button(QDialogButtonBox.Ok)
+        self.auto_faces=False
+        self.auto_button=None
+        if allow_special_patterns and allow_side_surface:
+            self.auto_button=buttons.addButton("F · Analyse selected sides",QDialogButtonBox.ActionRole)
+            self.auto_button.clicked.connect(self.analyse_selected_faces)
         for button in buttons.buttons():
             button.installEventFilter(self)
         buttons.accepted.connect(self.accept); buttons.rejected.connect(self.reject)
@@ -378,8 +383,15 @@ class StandardWaypointDialog(QDialog):
     def selected(self):
         return {patch for patch,item in self.items.items() if item.checkState()==Qt.Checked}
 
+    def analyse_selected_faces(self):
+        self.auto_faces=True
+        self.side_pattern.setCurrentIndex(self.side_pattern.findData("auto_side"))
+        self.accept()
+
     def selected_methods(self):
         methods={patch:self.method_overrides.get(patch,self.default_method.currentData()) for patch in self.selected()}
+        if self.auto_faces:
+            return {p:m if m in ("flange","flange_side","hole") else "visible_side" for p,m in methods.items()}
         if self._allow_special_patterns:
             methods={p:"visible_side" if m=="side_surface" else m for p,m in methods.items()}
         return methods
@@ -525,7 +537,7 @@ class StandardWaypointDialog(QDialog):
         has_side="visible_side" in self.selected_methods().values()
         self.side_pattern.setVisible(self._allow_special_patterns and has_side)
         if has_side:
-            message+=" · Side targets limited to current camera view at confirmation"
+            message+=" · F uses installed robot side. Other side modes use the current view."
         if self.geometry_group_mode:
             from core.painting_geometry import mixed_painting_groups
             self.select_group_button.setEnabled(highlighted)
@@ -539,6 +551,9 @@ class StandardWaypointDialog(QDialog):
         self.summary.setWordWrap(True)
         self.summary.setText(message)
         self.ok.setEnabled(valid)
+        if self.auto_button is not None:
+            self.auto_button.setEnabled(any(m not in ("flange","flange_side","hole")
+                                            for m in self.selected_methods().values()))
 
     def on_list_highlight(self,*_):
         self._last_viewer_item=None

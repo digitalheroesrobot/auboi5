@@ -382,3 +382,24 @@ class Tests(unittest.TestCase):
         self.assertAlmostEqual(m["same_percent"],50.)
         self.assertTrue(m["passed"])
         self.assertTrue(any(s["reverse"] for s in m["settings"]))
+
+    def test_auto_side_scope_uses_base_and_excludes_only_rear(self):
+        import threading
+        from core.side_scope import analyse
+        from test_visible_side import panel,VIEW
+        from test_standard_special_patterns import PROFILE
+        v,f=panel()
+        v=np.r_[v,v+[0,30,0],v+[0,15,0]]
+        f=np.r_[f,f[:,::-1]+4,f+8]
+        for sign in (-1,1):
+            robot=np.eye(4)
+            robot[1,3]=sign
+            r=analyse(v,f,[1]*6,[True]*6,[1],{1:"visible_side"},PROFILE,
+                dict(VIEW,direction=[0,0,-1]),threading.Event(),lambda _:None,robot_base=robot)
+            auto=r["auto"]
+            self.assertEqual(r["side_sign"],sign)
+            self.assertAlmostEqual(auto["area"],24000.)
+            self.assertFalse(auto["excluded"][r["face_ids"]>=4].any())
+            self.assertFalse(np.any(auto["covered"] & auto["excluded"]))
+            self.assertTrue(all(not item["reverse"] for item in auto["settings"]))
+            self.assertFalse(r["executable"])

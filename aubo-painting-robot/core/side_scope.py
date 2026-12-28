@@ -11,7 +11,7 @@ def require_planning():
 
 
 def analyse(vertices,faces,labels,allowed,selected,methods,profile,view,event,progress,
-            budget=250000, *, product=None):
+            budget=250000, *, product=None,robot_base=None):
     from core.fast_paint_coverage import _triangle_samples,VTKSurface
     from core.visible_side import CameraView
     v=np.asarray(vertices,float)
@@ -23,6 +23,17 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,view,event,pr
         if event.is_set():raise RuntimeError("F stage 1 cancelled")
     stop()
     progress("[F 1] Sampling selected side surfaces")
+    frame=np.eye(4) if product is None else np.asarray(product,float)
+    y_axis=frame[1,:3]
+    projected=v@y_axis
+    center_y=(projected.min()+projected.max())/2+1000.*frame[1,3]
+    if robot_base is not None:
+        # The robot stays on one world side regardless of viewport or zoom.
+        dy=1000.*float(np.asarray(robot_base)[1,3])-center_y
+        if abs(dy)<1e-6:
+            dy=float(np.average((v[f[target]]@y_axis).mean(axis=1)))+1000.*frame[1,3]-center_y
+        if abs(dy)<1e-6:raise ValueError("Robot and selection centred on World Y. Check robot placement.")
+        view=dict(position_mm=v.mean(0),direction=-np.sign(dy)*y_axis,parallel=True,vertical=frame[2,:3])
     camera=CameraView(view,v,VTKSurface(v,f,profile,1.,solid_gun=True))
     p,fi,w,cross,areas=_triangle_samples(v,f,target,2.,event,budget,adaptive=True)
     normals=cross[fi]/(2*areas[fi,None])
@@ -36,8 +47,6 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,view,event,pr
                 classes=kind,area_mm2=np.bincount(kind,weights=w,minlength=3),
                 visible=visible,direction=camera.direction.copy())
     progress("[F 2] Checking World Y sight lines and nozzle distance intervals")
-    frame=np.eye(4) if product is None else np.asarray(product,float)
-    y_axis=frame[1,:3]
     direction=float(camera.direction@y_axis)
     if abs(direction)<.1:
         result["distance_error"]="Choose a visible side facing World +Y or −Y."
@@ -56,7 +65,10 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,view,event,pr
         result["distance"]=distance_window(y[eligible],w[eligible],sign)
     else:
         result["distance_error"]="No visible samples pass the World Y sight line and 60° angle checks."
-    result["multi"]=multi_plane(p,normals,y,w,sign,frame,camera.surface,stop,progress)
+    rear=(sign*(y-center_y)<-1e-6)&((normals@outward)<-1e-6)
+    result["multi"]=multi_plane(p,normals,y,w,sign,frame,camera.surface,stop,progress,rear,robot_base is None)
+    result["auto"]=automatic_report(result["multi"],w)
+    progress(f"[F 2] Automatic same-side coverage {result['auto']['percent']:.3f}%")
     return result
 
 
@@ -90,7 +102,7 @@ def distance_window(y,weights,sign):
                 missing_mm=max(0.,float(low-high)))
 
 
-def clear_rays(surface,points,outward,stop):
+def clear_rays(surface,points,outward,stop,distance=FAR_MM):
     """Check the entire 150 mm approach segment against all CAD triangles."""
     hit=surface.locator.IntersectWithLine
     args=(surface.tol,surface.t,surface.hit,surface.pcoord,surface.sub,surface.cell)
@@ -99,13 +111,13 @@ def clear_rays(surface,points,outward,stop):
     for k in range(0,len(points),1024):
         stop()
         block=points[k:k+1024]
-        for j,(origin,end) in enumerate(zip(block+FAR_MM*outward,block-eps*outward)):
+        for j,(origin,end) in enumerate(zip(block+distance*outward,block-eps*outward)):
             valid[k+j]=(not hit(origin,end,*args) or
-                        float(surface.t)*(FAR_MM+eps)>=FAR_MM-eps)
+                        float(surface.t)*(distance+eps)>=distance-eps)
     return valid
 
 
-def multi_plane(points,normals,y,w,sign,frame,surface,stop,progress):
+def multi_plane(points,normals,y,w,sign,frame,surface,stop,progress,rear,compare_reverse):
     """Count each sample once. Separate reverse directions from same-side reach."""
     total=float(w.sum())
     owner=np.full(len(w),-1,int)
@@ -113,15 +125,19 @@ def multi_plane(points,normals,y,w,sign,frame,surface,stop,progress):
     rotation=frame[:3,:3]
     # Start with the axial direction, then progressively more oblique rings.
     same_area=0.
+    # Exclude a rear sample only after all same-side directions fail even
+    # at the shortest allowed distance. Keep unresolved front samples.
+    excluded=rear.copy()
     for tilt,count in ((0,1),(40,8),(65,12),(80,16),(52,16),(85,24),
                        (105,16),(120,24),(145,24)):
+        if tilt>90 and not compare_reverse:break
         a=np.deg2rad(tilt)
         rays=[np.array([np.sin(a)*np.cos(b),sign*np.cos(a),np.sin(a)*np.sin(b)])
               for b in np.arange(count)*2*np.pi/count]
         while rays:
             stop()
             pending=np.flatnonzero(owner<0)
-            if w[pending].sum()<=.03*total:break
+            if w[pending].sum()<=.03*total and (tilt>90 or not excluded.any()):break
             # Estimate priority only. Every accepted sample gets an exact ray.
             sample=pending[::max(1,len(pending)//1024)]
             scores=(normals[sample]@rotation.T@np.asarray(rays).T>=.5-1e-9).T@w[sample]
@@ -129,7 +145,14 @@ def multi_plane(points,normals,y,w,sign,frame,surface,stop,progress):
             outward=world@rotation
             ids=pending[(normals[pending]@outward)>=.5-1e-9]
             if not len(ids):continue
-            ids=ids[clear_rays(surface,points[ids],outward,stop)]
+            clear=clear_rays(surface,points[ids],outward,stop)
+            if tilt<90:
+                excluded[ids[clear]]=False
+                blocked=ids[~clear & excluded[ids]]
+                if len(blocked):
+                    near=clear_rays(surface,points[blocked],outward,stop,NEAR_MM)
+                    excluded[blocked[near]]=False
+            ids=ids[clear]
             # A fixed Y plane provides a closed interval in axial distance.
             factor=abs(world[1])
             while len(ids):
@@ -146,7 +169,26 @@ def multi_plane(points,normals,y,w,sign,frame,surface,stop,progress):
         area=float(w[owner>=0].sum())
         if tilt<90:same_area=area
         progress(f"[F 2] {len(settings)} plane/direction settings · {100*area/total:.3f}% selected area")
-        if area>=.97*total:break
-    return dict(owner=owner,settings=settings,area_mm2=area,percent=100*area/total,
+        if area>=.97*total and (tilt>90 or not excluded.any()):break
+    return dict(owner=owner,excluded=excluded,settings=settings,area_mm2=area,percent=100*area/total,
                 passed=bool(area>=.97*total),same_percent=100*same_area/total,
                 same_passed=bool(same_area>=.97*total))
+
+
+def automatic_report(multi,w):
+    owner=multi["owner"]
+    settings=multi["settings"]
+    same=[i for i,s in enumerate(settings) if not s["reverse"]]
+    covered=np.isin(owner,same)
+    excluded=multi["excluded"]
+    target=~excluded
+    assert not np.any(covered & excluded)
+    area=float(w[target].sum())
+    reached=float(w[covered].sum())
+    # Prefer the fixed, straight pass. If absent, use the largest gain.
+    straight=[i for i in same if abs(settings[i]["spray"][1])>.999999]
+    best=max(straight or same,key=lambda i:settings[i]["area_mm2"],default=None)
+    return dict(covered=covered,excluded=excluded,area=area,reached=reached,
+                percent=100*reached/area if area else 0.,passed=bool(area and reached>=.97*area),
+                primary=settings[best] if best is not None else None,
+                settings=[settings[i] for i in same])

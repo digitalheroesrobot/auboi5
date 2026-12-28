@@ -7117,14 +7117,13 @@ class MainWindow(QMainWindow):
                     return
                 surface_groups=dialog.selected_painting_groups()
                 methods=dialog.selected_methods()
+                from core.side_scope import INSPECTION_ONLY
+                if INSPECTION_ONLY and dialog.side_pattern.currentData()=="auto_side" and "visible_side" in methods.values():
+                    return self._start_side_scope(vertices,faces,labels,target_allowed,selected,methods,product,robot)
                 hole_entry_views=dialog.selected_hole_entry_views()
                 side_view=dialog.selected_side_view()
                 side_pattern=dialog.side_pattern.currentData()
                 if side_view is not None:camera=dialog.selected_camera()
-                from core.side_scope import INSPECTION_ONLY
-                if INSPECTION_ONLY and side_pattern=="auto_side" and side_view is not None:
-                    return self._start_side_scope(vertices,faces,labels,target_allowed,selected,methods,
-                                                  product,camera,side_view)
                 self._persist_geometry_group_edits(dialog.geometry_group_edits())
             else:
                 selected=[];surface_groups={};methods={};hole_entry_views={};side_view=None;side_pattern="vertical"
@@ -7776,13 +7775,12 @@ class MainWindow(QMainWindow):
             selected=dialog.selected()
             methods=dialog.selected_methods()
             surface_groups=dialog.selected_painting_groups()
+            from core.side_scope import INSPECTION_ONLY
+            if INSPECTION_ONLY and dialog.side_pattern.currentData()=="auto_side" and "visible_side" in methods.values():
+                return self._start_side_scope(vertices*factor,faces,labels,allowed,selected,methods,product,robots[self.selected_robot])
             hole_entry_views=dialog.selected_hole_entry_views()
             side_view=dialog.selected_side_view()
             if side_view is not None:camera=dialog.selected_camera()
-            from core.side_scope import INSPECTION_ONLY
-            if INSPECTION_ONLY and dialog.side_pattern.currentData()=="auto_side" and side_view is not None:
-                return self._start_side_scope(vertices*factor,faces,labels,allowed,selected,methods,
-                                              product,camera,side_view)
             profile=dict(self._get_current_spray_parameters()["sprayer_profile"])
             footprint=_calculate_spray_footprint(profile,float(profile["standoff_mm"]))
             profile["spray_cone_angle_deg"]=float(footprint["included_angle_deg"])
@@ -7832,12 +7830,12 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             self._standard_waypoints_failed(str(exc))
 
-    def _start_side_scope(self,vertices,faces,labels,allowed,selected,methods,product,camera,view):
+    def _start_side_scope(self,vertices,faces,labels,allowed,selected,methods,product,robot_base):
         from core.side_scope import analyse
         from ui.standard_waypoints_dialog import StandardProgressDialog
         profile=dict(self._get_current_spray_parameters()["sprayer_profile"])
         self._standard_target_context=dict(mesh=self.current_mesh,robot=self.selected_robot,
-            vertices=vertices,faces=faces,product=product,camera=camera)
+            vertices=vertices,faces=faces,product=product)
         self._standard_cancel_event=threading.Event()
         self._start_operation_ui("F AUTO SIDE · STAGES 1–2")
         self.viewer.setEnabled(False)
@@ -7847,8 +7845,8 @@ class MainWindow(QMainWindow):
         self._standard_progress_dialog=StandardProgressDialog(self._cancel_standard_waypoints,self)
         self._standard_progress_dialog.setWindowTitle("F · Side surface and 80–150 mm distance analysis")
         self._standard_progress_dialog.show()
-        worker=OperationWorker(analyse,vertices,faces,labels,allowed,selected,methods,profile,view,
-                               self._standard_cancel_event,lambda line:self._worker.progress.emit(line),product=product)
+        worker=OperationWorker(analyse,vertices,faces,labels,allowed,selected,methods,profile,None,
+                               self._standard_cancel_event,lambda line:self._worker.progress.emit(line),product=product,robot_base=robot_base)
         worker.progress.connect(self._standard_progress_dialog.update_progress)
         worker.succeeded.connect(self._standard_target_preview_completed)
         worker.failed.connect(self._standard_waypoints_failed)
