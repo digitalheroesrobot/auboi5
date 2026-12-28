@@ -41,10 +41,12 @@ class ATXSpecialGuides(unittest.TestCase):
         grid=[0.,1.];ids=list(range(n))
         sols=[dict(pose_index=j,joints_rad=[0.]*7,tcp_robot_m=[0.]*3,quaternion_robot_xyzw=[0.,0.,0.,1.]) for j in ids]
         signature=context_signature(v,f,l,allowed,PROFILE,5.,45.)
+        method_group=int(poses[0]["group_id"])
+        self.assertEqual({int(p["group_id"]) for p in poses},{method_group})
         cat=dict(status="ATX_POSE_FEASIBILITY_ONLY",executable=False,joint_names=JOINT_NAMES,
             world_x_m=grid,poses=poses,stations=[dict(index=i,x_m=x,solutions=copy.deepcopy(sols),
                 checked_ids=ids,unresolved_ids=[],reach_bound_count=n) for i,x in enumerate(grid)],
-            reach_bound_counts=[n,n],selected_group_ids=[4],selected_surface_ids=list(g["effective_surface_groups"]),
+            reach_bound_counts=[n,n],selected_group_ids=[method_group],selected_surface_ids=list(g["effective_surface_groups"]),
             surface_groups={str(p):gid for p,gid in g["effective_surface_groups"].items()},
             surface_methods={str(p):m for p,m in g["effective_surface_methods"].items()},
             _standard_geometry=g,reuse_context=signature,complete=True,elapsed_s=1.,geometry_rejections={},
@@ -83,17 +85,21 @@ class ATXSpecialGuides(unittest.TestCase):
     def test_flange_side(self):self.exercise("flange_side")
     def test_hole_from_both_entrances(self):
         for sign in (1,-1):self.exercise("hole",sign)
-    def test_front_and_rim_same_input_group_are_separate_ATX_jobs(self):
+    def test_front_and_rim_share_one_continuous_flange_method_group(self):
         v,f,l=flange_mesh()
         geometry=[]
         poses,_=generate_sparse_controls(v,f,l,l>=0,[1,2],PROFILE,5.,
             surface_groups={1:4,2:4},methods={1:"flange",2:"flange_side"},tilt_deg=45.,
             stop=lambda:None,progress_callback=lambda _:None,geometry_callback=geometry.append)
         guides=geometry[0]["special_guides"]
-        self.assertEqual(len(guides),2)
-        self.assertNotEqual(guides[0]["group_id"],guides[1]["group_id"])
-        self.assertEqual({p["special_kind"] for p in poses},{"flange","flange_side"})
-        self.assertEqual({tuple(g["surface_ids"]) for g in guides},{(1,),(2,)})
+        self.assertEqual(len(guides),1)
+        self.assertEqual(guides[0]["kind"],"flange")
+        self.assertEqual(set(guides[0]["surface_ids"]),{1,2})
+        self.assertTrue(np.asarray(guides[0]["spray_on"],dtype=bool).all())
+        self.assertEqual({int(p["group_id"]) for p in poses},{int(guides[0]["group_id"])})
+        self.assertEqual({p["special_kind"] for p in poses},{"flange"})
+        self.assertGreater(guides[0]["connector_point_count"],0)
+        self.assertEqual(len(guides[0]["control_indices"]),len(poses))
 
     def test_automatic_geometry_recommendations(self):
         v,f,l=flange_mesh()
