@@ -130,6 +130,34 @@ def generate_sparse_controls(vertices,faces,labels,allowed,selected,profile,spac
         geometry,*_=generate_standard_geometry(vertices,faces,labels,allowed,regular,profile,spacing,
         cancel=stop,progress_callback=progress_callback,methods={p:design_methods[p] for p in regular},
         geometry_tilt_deg=tilt_deg,surface_groups={p:groups[p] for p in regular},side_vertical=side_vertical)
+
+    # Auto-detected internal-bore strokes are also one Hole method. Normalize
+    # all their patches to one stable group ID before converting controls.
+    internal_patches={int(stroke["patch_id"]) for stroke in geometry.get("strokes",[])
+                      if stroke.get("internal")}
+    if internal_patches:
+        if "hole" in special_method_group_ids:
+            raise ValueError(
+                "ATX cannot mix special Hole guides and standard internal-bore strokes "
+                "in one method. Select one continuous Hole representation."
+            )
+        if not internal_patches.issubset(groups):
+            raise ValueError("Internal-bore ATX geometry references an unknown surface group.")
+        candidates={int(groups[p]) for p in internal_patches}
+        candidate=next(iter(candidates)) if len(candidates)==1 else None
+        other_group_ids={int(groups[p]) for p in groups if p not in internal_patches}
+        used_method_ids=set(special_method_group_ids.values())
+        if (candidate is not None and candidate not in other_group_ids
+                and candidate not in used_method_ids):
+            hole_group=candidate
+        else:
+            next_method_group=max((int(g) for g in groups.values()),default=0)+1
+            while next_method_group in other_group_ids or next_method_group in used_method_ids:
+                next_method_group+=1
+            hole_group=next_method_group
+        for patch in internal_patches:
+            groups[patch]=hole_group
+
     poses=standard_controls(geometry,groups)
     for p in special_poses:
         p["pose_id"]=len(poses)+1
