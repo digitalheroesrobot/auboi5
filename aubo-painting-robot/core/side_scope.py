@@ -1,8 +1,8 @@
-"""F stages 1–6-7. Simulation only."""
+"""F stages 1–6-9. Simulation only."""
 import numpy as np
 
 INSPECTION_ONLY=True
-LOCKED="F AUTO SIDE is limited to Stage 1 through Stage 6-7. Preview only. Execution disabled."
+LOCKED="F AUTO SIDE is limited to Stage 1 through Stage 6-9. Preview only. Execution disabled."
 
 
 def require_planning():
@@ -97,15 +97,37 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,view,event,pr
                 from core.side_validation import clearance,validate
                 progress("[F 5] Sampling continuous world and conveyor-relative paths")
                 try:
-                    candidate=trajectory(result["vertical"],result["cycle"],
-                        result["passage"]["speed_mm_s"],frame,stop)
-                    progress("[F 6-1] Checking 80–150 mm spray rays and 20 mm clearance against all CAD triangles")
-                    # Publish the trajectory to the result/UI only after its
-                    # mandatory CAD clearance data has been completed.
-                    clearance(candidate,frame,camera.surface,stop)
-                    result["trajectory"]=candidate
-                    result["six"]=validate(candidate,frame,np.asarray(robot_base),camera.surface,
-                        profile,v,f,robot_name,event,stop,progress,motion=vertical_config[0])
+                    from core.side_replay import prepare
+                    from core.aubo_preview import load_model
+                    from core.aubo_workplace import saved_bases
+                    from pathlib import Path
+                    workspace=Path(__file__).resolve().parents[2]
+                    base=np.asarray(robot_base)
+                    first=result["cycle"]
+                    alternatives=first.pop("alternatives",[])
+                    for index,plan in enumerate([first,*alternatives]):
+                        stop()
+                        candidate=trajectory(result["vertical"],plan,result["passage"]["speed_mm_s"],frame,stop)
+                        clearance(candidate,frame,camera.surface,stop)
+                        result.update(trajectory=candidate,cycle=plan)
+                        progress(f"[F 6] Schedule {index+1}, {plan['seconds']:.3f} s")
+                        six=validate(candidate,frame,base,camera.surface,profile,v,f,robot_name,
+                                     event,stop,progress,motion=vertical_config[0])
+                        result["six"]=six
+                        six["stages"]["6-8"]=bool(candidate["spray_on"].all())
+                        six["stages"]["6-9"]=None
+                        if six["scene"]=="UNAVAILABLE":break
+                        if not six["passed"]:continue
+                        progress("[F 6-8/9] Verifying continuous spray and RViz import")
+                        try:
+                            spec,_=load_model(workspace)
+                            result["replay"]=prepare(candidate,six,spec,robot_name,base,saved_bases(workspace),frame)
+                            six["stages"]["6-9"]=True
+                        except (ValueError,KeyError,RuntimeError,OSError,ImportError) as exc:
+                            six["passed"]=False
+                            six["stages"]["6-9"]=False
+                            result["replay_error"]=str(exc)
+                        break
                 except ValueError as exc:
                     result["trajectory_error"]=str(exc)
             except (ValueError,RuntimeError,ImportError) as exc:

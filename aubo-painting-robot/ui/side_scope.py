@@ -11,7 +11,7 @@ from core.standard_waypoints import preview_world_points
 class SideScope(QDialog):
     def __init__(self,ctx,data,parent):
         super().__init__(parent)
-        self.setWindowTitle("F AUTO SIDE · Automatic inspection · Through 6-7")
+        self.setWindowTitle("F AUTO SIDE · Automatic inspection · Through 6-9")
         self.resize(1120,780)
         layout=QVBoxLayout(self)
         self.ctx=ctx
@@ -87,19 +87,20 @@ class SideScope(QDialog):
                     checks[4]+=f" {min(six['margin_deg']):.3f}° (required {six['reserve_deg']:.2f}°)"
                     checks[5]+=f" {max(six['velocity_ratio']):.2%} / {max(six['acceleration_ratio']):.2%}"
                 if "conveyor_mm_s" in six:checks[6]+=f" {six['conveyor_mm_s']:.3f} mm/s"
+                checks.extend(["6-8 · Continuous spray","6-9 · RViz round trip"])
                 states={True:"PASS",False:"FAIL",None:"UNCHECKED"}
-                checks=[row+" "+states[six["stages"][row[:3]]] for row in checks]
-                banner=QLabel(("6-1 … 6-7 · Sample checks passed · " if six["passed"] else
-                               "6-1 … 6-7 · NOT CLEARED · ")+"   |   ".join(checks))
+                checks=[row+" "+states[six["stages"].get(row[:3])] for row in checks]
+                banner=QLabel(("6-1 … 6-9 · Sample checks passed · " if six["passed"] else
+                               "6-1 … 6-9 · NOT CLEARED · ")+"   |   ".join(checks))
                 banner.setWordWrap(True)
                 layout.addWidget(banner)
             layout.addWidget(QLabel(f"Yellow = nozzle path relative to product · spray ON throughout · "
                                     f"{len(path['time_s'])} poses · remaining reference time "
-                                    f"{cycle['side_budget_s']+10-cycle['seconds']:.2f} s"))
+                                    f"{cycle['side_budget_s']+cycle['reserve_s']-cycle['seconds']:.2f} s"))
         elif data.get("trajectory_error"):
             layout.addWidget(QLabel("Stage 5 unavailable · "+data["trajectory_error"]))
         if cycle:
-            message=f"Single arm · flange + holes reserved 10 s · {cycle['status']}"
+            message=f"Single arm · side only · {cycle['status']}"
             if "side_budget_s" in cycle:
                 message+=f" · side allowance {cycle['side_budget_s']:.2f} s (primary reach estimate)"
             if timed:
@@ -146,8 +147,6 @@ class SideScope(QDialog):
                     lo,hi=cycle["reference_s"]
                     timing.append(f"Reference {lo:.2f} … {hi:.2f} s · duration {hi-lo:.2f} s")
                 if timed:
-                    t=cycle["other_start_s"]
-                    timing.append(f"Flange + holes reserved {t:.2f} … {t+cycle['reserve_s']:.2f} s")
                     for item in cycle["schedule"]:
                         timing.append(f"Transfer {item['transfer_s']:.3f} s · setting {item['index']+1} "
                                       f"{'up' if item['up'] else 'down'} {item['start_s']:.3f} … {item['end_s']:.3f} s")
@@ -208,7 +207,7 @@ class SideScope(QDialog):
                     rows6.append(f"{i+1}   {t:.5f}   {path['nearest_cad_mm'][i]:.3f}   {path['spray_mm'][i]:.3f}   "
                                  f"{count[i] if count is not None else '-'}   "+", ".join(flags))
                 report6.setPlainText("\n".join(rows6))
-                tabs.insertTab(1,report6,"6-1 … 6-7 · Diagnostics")
+                tabs.insertTab(1,report6,"6-1 … 6-9 · Diagnostics")
                 if cut is not None:
                     self.plot.add_points(pts[[cut]],color="#00cfff",point_size=16)
 
@@ -237,12 +236,28 @@ class SideScope(QDialog):
             self.depth_plot.enable_parallel_projection()
             self.depth_plot.reset_camera()
         else:self.depth_plot.add_text("No direct line of sight")
+        if data.get("replay_error"):
+            layout.addWidget(QLabel(data["replay_error"]))
+        if "replay" in data:
+            export=QPushButton("Save F CSV + joints JSON for RViz Replay")
+            export.clicked.connect(self.save_replay)
+            layout.addWidget(export)
         save=QPushButton("Save local inspection data · includes CAD (.npz)")
         save.clicked.connect(self.save_inspection)
         layout.addWidget(save)
         button=QPushButton("Close")
         button.clicked.connect(self.reject)
         layout.addWidget(button)
+
+    def save_replay(self):
+        from core.side_replay import write_pair
+        file,_=QFileDialog.getSaveFileName(self,"RViz Replay","F_side.csv","CSV (*.csv)")
+        if file:
+            try:
+                write_pair(file,self.data["replay"])
+                QMessageBox.information(self,"RViz Replay","Load the CSV for "+self.ctx["robot"]+" and keep its .joints.json beside it.")
+            except (OSError,ValueError) as exc:
+                QMessageBox.warning(self,"RViz Replay",str(exc))
 
     def save_inspection(self):
         path,_=QFileDialog.getSaveFileName(self,"Local CAD and sample inspection","F_side_inspection.npz","NPZ (*.npz)")

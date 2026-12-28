@@ -5,9 +5,9 @@ from core.side_cycle import slots,transfer,cycle
 
 class CycleTests(unittest.TestCase):
     def test_reserve(self):
-        self.assertEqual(list(slots((0,10),(0,10))),[])
-        self.assertEqual(list(slots((5,21),(3,30))),[(15,21,5),(5,11,11)])
-        self.assertEqual(list(slots((5,21),(12,14))),[])
+        self.assertEqual(list(slots((0,10),(0,10))),[(0,10,None)])
+        self.assertEqual(list(slots((5,21),(3,30))),[(5,21,None)])
+        self.assertEqual(list(slots((5,21),(12,14))),[(12,14,None)])
 
     def test_unwrapped(self):
         self.assertGreater(transfer(np.full(6,-3.),np.full(6,3.),np.ones((2,6))),14.)
@@ -28,8 +28,9 @@ class CycleTests(unittest.TestCase):
             self.assertFalse(out["executable"])
             self.assertEqual(out["mask"].tolist(),[surface.open,False])
             first,last=out["schedule"][0]["start_s"],out["schedule"][-1]["end_s"]
-            t=out["other_start_s"]
-            self.assertTrue(0<=t<=15 and (t+10==first or last==t))
+            self.assertIsNone(out["other_start_s"])
+            self.assertEqual(out["reserve_s"],0)
+            self.assertTrue(0<=first<last<=25)
 
     def test_stage_five(self):
         from core.side_trajectory import trajectory
@@ -53,7 +54,7 @@ class CycleTests(unittest.TestCase):
         c["percent"]=89.999
         self.assertFalse(make()["met"])
         c["other_start_s"]=1.
-        with self.assertRaises(ValueError):make()
+        self.assertFalse(make()["met"])
         c["other_start_s"]=0.
         items[-1].update(start_s=11.,end_s=12.,transfer_s=0.)
         with self.assertRaises(ValueError):make()

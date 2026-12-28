@@ -262,9 +262,9 @@ class BridgeTests(TestCase):
                         product_world_x_m=.59,world_x_robot_direction=[1.,0.,0.],fixed_x_filter=True)
             with patch.object(bridge.subprocess,"Popen",side_effect=capture) as process:
                 with self.assertRaises(Captured):
-                    bridge.analyze_interactive_trajectory(records,np.eye(4),"mm",tmp,**kwargs)
+                    bridge.analyze_interactive_trajectory(records,np.eye(4),"mm",tmp,ros_python_environment=("python3",{}),**kwargs)
                 with self.assertRaises(ValueError):
-                    bridge.analyze_interactive_trajectory(records,np.eye(4),"mm",tmp,
+                    bridge.analyze_interactive_trajectory(records,np.eye(4),"mm",tmp,ros_python_environment=("python3",{}),
                                                           **kwargs,conveyor_paint_speed_mm_s=150)
                 self.assertEqual(process.call_count,1)
 
@@ -323,13 +323,13 @@ class HoleMethodRegressionTests(TestCase):
                         product_world_x_m=.59,world_x_robot_direction=[1.,0.,0.])
             with patch.object(bridge.subprocess,"Popen",side_effect=capture) as process:
                 with self.assertRaises(Captured):
-                    bridge.analyze_interactive_trajectory(records,np.eye(4),"mm",tmp,
+                    bridge.analyze_interactive_trajectory(records,np.eye(4),"mm",tmp,ros_python_environment=("python3",{}),
                             **kwargs,fixed_x_filter=True)
                 with self.assertRaisesRegex(ValueError,r"Waypoint 118: recorded surface gap 1\.678"):
-                    bridge.analyze_interactive_trajectory(records,np.eye(4),"mm",tmp,**kwargs)
+                    bridge.analyze_interactive_trajectory(records,np.eye(4),"mm",tmp,ros_python_environment=("python3",{}),**kwargs)
                 records[-1]=self.record(1.678,2)
                 with self.assertRaisesRegex(ValueError,r"Waypoint 118: recorded surface gap 1\.678"):
-                    bridge.analyze_interactive_trajectory(records,np.eye(4),"mm",tmp,
+                    bridge.analyze_interactive_trajectory(records,np.eye(4),"mm",tmp,ros_python_environment=("python3",{}),
                             **kwargs,fixed_x_filter=True)
                 self.assertEqual(process.call_count,1)
 

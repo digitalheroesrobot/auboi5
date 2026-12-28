@@ -107,6 +107,25 @@ def split_geometry(targets, reject):
         yield previous, section
 
 
+def exact_branches(node,current,targets):
+    """Supplement static AT2 on the original TCP sequence, including flange and bore."""
+    model=getattr(node,"axial_model",None)
+    if len(targets)<2 or len(getattr(model,"names",()))!=6:return
+    from Aubo_Full_Pose import proposals
+    from Fixed_X_Dynamics import get_limits
+    if not hasattr(node,"_fixed_x_live_limits"):
+        node._fixed_x_live_limits=get_limits(node)
+    model,v,a,_=node._fixed_x_live_limits
+    xyz=np.array([[t.x,t.y,t.z] for t in targets])
+    rot=Rotation.from_quat([[t.qx,t.qy,t.qz,t.qw] for t in targets]).as_matrix()
+    # Ranking only. The independent retimer and live checks determine feasibility.
+    t=np.array([float(row.t) for row in targets])
+    if not np.isfinite(t).all() or np.any(np.diff(t)<=0):t=np.arange(len(t),dtype=float)
+    for q in proposals(model,xyz,rot,t,(v,a),node.check_stop):
+        result=node.sampled_axial_stroke(current,targets,[(j,0.,0.,0.) for j in q],source_knots=True)
+        if result:yield result,result[3]
+
+
 def local_candidates(node, current, targets):
     """Same existing collision-aware fast path and pose correction hierarchy."""
     found_geometry=False
@@ -119,6 +138,8 @@ def local_candidates(node, current, targets):
         ("surface_alternative_stroke", "SURFACE_ALTERNATIVE_COMPLETE"),
     ):
         node.check_stop()
+        if name=="constant_roll_stroke":
+            yield from exact_branches(node,current,targets)
         started = time.perf_counter()
         result = getattr(node, name)(current, targets)
         node.get_logger().info(

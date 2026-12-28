@@ -7843,7 +7843,7 @@ class MainWindow(QMainWindow):
         self._standard_target_context=dict(mesh=self.current_mesh,robot=self.selected_robot,
             vertices=vertices,faces=faces,product=product)
         self._standard_cancel_event=threading.Event()
-        self._start_operation_ui("F AUTO SIDE · THROUGH 6-4")
+        self._start_operation_ui("F AUTO SIDE · THROUGH 6-9")
         self.viewer.setEnabled(False)
         self.stop_standard_waypoints_button.setEnabled(True)
         self.stop_standard_waypoints_button.show()
@@ -7878,7 +7878,7 @@ class MainWindow(QMainWindow):
             if result.get("status")=="F_SIDE_SCOPE_ONLY":
                 from ui.side_scope import SideScope
                 SideScope(context,result,self).exec()
-                self.status_bar.showMessage("F · Through 6-4 · Simulation only",15000)
+                self.status_bar.showMessage("F · Through 6-9 · Simulation only",15000)
                 return
             # Keep the full target set separately; it is never a motion route.
             self._last_standard_target_preview=(context,result)

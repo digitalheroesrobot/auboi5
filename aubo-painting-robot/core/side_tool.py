@@ -1,34 +1,7 @@
-"""F-only conversion from a calibrated nozzle pose to the AUBO wrist frame."""
-from copy import copy
-
+"""Vertical screening with a calibrated six-axis nozzle."""
 import numpy as np
 from scipy.spatial.transform import Rotation
-
-
-def solver_frame(model):
-    from Aubo_Axial_Analytic import dimensions
-    if dimensions(model) is not None:
-        return model, None
-    if len(model.chain) != 7:
-        raise ValueError("F requires six AUBO joints followed by a fixed nozzle")
-    p, r, index, axis = model.chain[-1]
-    if (index is not None or axis is not None or not np.isfinite(p).all()
-            or not np.allclose(r.T@r, np.eye(3), atol=1e-10, rtol=0)
-            or not np.isclose(np.linalg.det(r), 1., atol=1e-10, rtol=0)):
-        raise ValueError("Invalid fixed nozzle transform")
-    wrist = copy(model)
-    wrist.chain = list(model.chain[:-1])+[(np.zeros(3), np.eye(3), None, None)]
-    if dimensions(wrist) is None:
-        raise ValueError("Unsupported AUBO arm geometry")
-    return wrist, (p, r)
-
-
-def wrist_pose(position, rotation, tool):
-    if tool is None:
-        return position, rotation
-    offset, mount = tool
-    wrist = rotation @ mount.T
-    return position-wrist@offset, wrist
+from Aubo_Full_Pose import solver_frame,wrist_pose
 
 
 def vertical_paths(model, positions, rotations, times, bounds, stop):

@@ -161,7 +161,7 @@ class CacheTests(unittest.TestCase):
                     bridge.analyze_interactive_trajectory(records,np.eye(4),"mm",tmp,
                         robot_product_transform=np.eye(4),working_distance_mm=50,
                         product_world_x_m=.59,world_x_robot_direction=[1.,0.,0.],fixed_x_filter=True,
-                        fixed_x_paint_speed_mm_s=150.,fixed_x_candidate_cache=cache)
+                        fixed_x_paint_speed_mm_s=150.,fixed_x_candidate_cache=cache,ros_python_environment=("python3",{}))
 
     def test_cache_roundtrip_and_corrupt_file(self):
         cache={}

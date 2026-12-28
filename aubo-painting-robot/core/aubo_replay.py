@@ -246,10 +246,14 @@ def load_at5_track(path,station,model,speed,base,bases, *, product=None):
     for i,g in enumerate(data):
         require_signature(g,station,base,bases)
         paint=i%2==0;name=str(g["group_id"])
+        side=g.get("validation_scope")=="F_SIDE_SIMULATION"
+        if side and (len(data)!=1 or name!="F_SIDE" or product is None or bases is None
+                or not np.allclose(_finite(g.get("product_matrix"),(4,4),"F product"),product,rtol=0,atol=1e-9)):
+            raise ValueError("F replay requires the original product pose and cell")
         if (name in names or g.get("robot_name")!=station or g.get("robot_family")!="aubo_i5_proxy"
                 or g.get("robot_model_sha256")!=digest or g.get("model_signature")!=model_sig
                 or g.get("joint_names")!=list(model["joints"]) or g.get("robot_base_frame")!=model["base"]
-                or g.get("phase")!=("PAINT" if paint else "TRANSFER") or g.get("validation_scope")!="PAINT_AND_TRANSFER_SIMULATION"
+                or g.get("phase")!=("PAINT" if paint else "TRANSFER") or (not side and g.get("validation_scope")!="PAINT_AND_TRANSFER_SIMULATION")
                 or g.get("interpolation")!="QUINTIC_HERMITE_Q_V_A" or g.get("spray_state_semantics")!="FOLLOWING_INTERVAL"
                 or g.get("live_dynamics_passed") is not True or g.get("executable") is not False
                 or g.get("execution_preflight_required") is not True or g.get("sampled_collision_validation_only") is not True

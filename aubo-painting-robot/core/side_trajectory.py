@@ -10,11 +10,9 @@ def trajectory(vertical,cycle,conveyor,frame,stop):
     rows=vertical["rows"]
     lo=rows[0]["left"]-rows[0]["xmax"]
     begin,end=items[0]["start_s"],items[-1]["end_s"]
-    other=cycle["other_start_s"]
     a,b=cycle["reference_s"]
-    if not (a<=begin<end<=b+1e-8 and a-1e-8<=other and other+10<=b+1e-8
-            and (other+10<=begin+1e-8 or end<=other+1e-8)):
-        raise ValueError("No uninterrupted 10 s reserve")
+    if not (0<=begin<end<=b+1e-8 and a<=begin):
+        raise ValueError("Side trajectory outside connected reach window")
     times=[]
     coords=[]
     rotations=[]
@@ -22,7 +20,7 @@ def trajectory(vertical,cycle,conveyor,frame,stop):
     origin=Rotation.from_matrix(vertical["base_rotation"])
     for item in items:
         stop()
-        r=rows[item["row"]]
+        r=item["section"] if "section" in item else rows[item["row"]]
         t=item["start_s"]
         dt=r["seconds"]
         if dt<=0 or abs(item["end_s"]-t-dt)>1e-8:

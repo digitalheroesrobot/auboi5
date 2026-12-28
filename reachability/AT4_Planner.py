@@ -635,6 +635,18 @@ def paint_candidate(ref, poses, check, model, limits, offset, velocity, stop, ik
                     if plan is not None: return plan
         return None
 
+    def full_pose_recovery(samples):
+        from Aubo_Full_Pose import proposals
+        p,r=map(np.asarray,zip(*samples))
+        for branch in proposals(model,p,r,ts,limits,stop):
+            stop()
+            if np.allclose(branch,stationary,rtol=0,atol=1e-10):continue
+            try:
+                return certify(BPoly.from_power_basis(CubicSpline(ts,branch,bc_type="natural")))
+            except PlanRejected as exc:
+                errors.append(str(exc))
+        return None
+
     axial_attempted=set()
     if (getattr(check,"at4_manual_hole",False) and ik is full_pose_ik
             and hasattr(model,"solve") and "_at4_hole_source_joints" in ref):
@@ -682,6 +694,8 @@ def paint_candidate(ref, poses, check, model, limits, offset, velocity, stop, ik
             except PlanRejected as exc:
                 errors.append(str(exc))
                 log(f"[AT4 MOVING SIDE] Initial seed spline rejected: {exc}")
+        recovered=full_pose_recovery(reference_fk)
+        if recovered is not None:return recovered
         # Explain source-time bottlenecks before spline fitting. This is a
         # description of the original clock, not evidence of infeasibility.
         relative_poses=np.asarray(poses,float)
@@ -884,6 +898,9 @@ def paint_candidate(ref, poses, check, model, limits, offset, velocity, stop, ik
         for warp in (-.03,.03):
             recovered=constrained_recovery(stationary,warp)
             if recovered is not None: return recovered
+    if not ref.get("_at4_moving_side"):
+        recovered=full_pose_recovery(targets)
+        if recovered is not None:return recovered
     raise PlanRejected("Both AT2-joint continuation directions rejected: "+"; ".join(dict.fromkeys(errors)))
 
 

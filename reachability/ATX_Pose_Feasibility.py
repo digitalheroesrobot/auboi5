@@ -81,8 +81,8 @@ def _wall_clear(scene,q):
 def _analytic_fast_pass(model,tasks,scene,stop,*,hole_ik_only=False,trace=None,geometry=None):
     """Use exact finite AUBO axial branches before iterative multi-start IK.
 
-    Only the verified native coaxial chain is eligible. The nearest wall-clear in-limit
-    branch per pose is tried, with the same independent CPU FK and scene gate.
+    Try wall-clear branches nearest the seed first. Retry only rejected poses.
+    Calibrated non-coaxial guns require an exact wrist target for each pose.
     Unsuccessful or colliding proposals keep the original numerical fallback.
     """
     from Compute_Backend import _native_chain
@@ -91,28 +91,44 @@ def _analytic_fast_pass(model,tasks,scene,stop,*,hole_ik_only=False,trace=None,g
     if trace is None:trace=[[0] for _ in tasks]
     if not _native_chain(model) or len(model.lower)!=6:return accepted
     geom=geometry if geometry is not None else dimensions(model)
-    if geom is None:return accepted
-    indices=[];verified=[]
+    from Aubo_Full_Pose import solver_frame, wrist_pose, solutions
+    if geom is None:
+        try:wrist,tool=solver_frame(model)
+        except ValueError:return accepted
+        wrist_geometry=dimensions(wrist)
+    pending={}
     for i,(p,r,seeds) in enumerate(tasks):
         stop()
         if not len(seeds):continue
         ref=np.asarray(seeds[0],float)
         if ref.shape!=(6,) or not np.isfinite(ref).all():continue
-        choices=axial_branches(model,p,r,geom,float(np.clip(ref[5],model.lower[5],model.upper[5])))
+        if geom is None:
+            wp,wr=wrist_pose(p,r,tool)
+            choices=solutions(wrist,wrist_geometry,wp,wr,stop,expand=False)
+        else:
+            choices=axial_branches(model,p,r,geom,float(np.clip(ref[5],model.lower[5],model.upper[5])))
         ranked=[]
         for q in choices:
             lo=np.ceil((model.lower-q)/TURN);hi=np.floor((model.upper-q)/TURN)
             if np.any(lo>hi):continue
             q=q+TURN*np.clip(np.rint((ref-q)/TURN),lo,hi)
             ranked.append((float(np.linalg.norm(q-ref)),q))
-        if not ranked:continue
-        for _,q in sorted(ranked,key=lambda item:item[0]):
-            value=_checked(model,q,p,r)
-            if value is None:continue
-            trace[i][0]=max(trace[i][0],1)
-            if not _wall_clear(scene,q):continue
-            indices.append(i);verified.append(value);break
-    if verified:
+        if ranked:
+            pending[i]=sorted(ranked,key=lambda item:item[0],reverse=True)
+    while pending:
+        indices=[];verified=[]
+        for i in list(pending):
+            stop()
+            p,r,_=tasks[i]
+            while pending[i]:
+                _,q=pending[i].pop()
+                value=_checked(model,q,p,r)
+                if value is None:continue
+                trace[i][0]=max(trace[i][0],1)
+                if not _wall_clear(scene,q):continue
+                indices.append(i);verified.append(value);break
+            if not pending[i]:del pending[i]
+        if not verified:break
         joints=[v["joints_rad"] for v in verified]
         many=getattr(scene,"valid_many",None)
         valid=([True]*len(joints) if hole_ik_only and not getattr(scene,"workplace_id",None) else
@@ -122,7 +138,9 @@ def _analytic_fast_pass(model,tasks,scene,stop,*,hole_ik_only=False,trace=None,g
             stop()
             if not (hole_ik_only and not getattr(scene,"workplace_id",None)):
                 trace[i][0]=max(trace[i][0],2)
-            if ok:accepted[i]=value
+            if ok:
+                accepted[i]=value
+                pending.pop(i,None)
     return accepted
 
 

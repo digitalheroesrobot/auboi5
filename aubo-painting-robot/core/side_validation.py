@@ -1,9 +1,11 @@
 """F6-1 through 6-7. Diagnostic only, no command generation."""
 from pathlib import Path
-from itertools import product
 import numpy as np
 from scipy.spatial.transform import Rotation
-from scipy.spatial import cKDTree
+from hashlib import sha256
+
+from core import compute_backend
+from Aubo_Full_Pose import join
 
 MIN_MM=20.
 JUMP=np.deg2rad(15.)
@@ -41,79 +43,11 @@ def gun_test(path,frame,surface,stop):
     return blocked
 
 
-def solutions(model,geometry,p,r,stop):
-    from Aubo_Axial_Analytic import axial_branches,TURN
-    from Compute_Backend import batch_fk_cpu
-    seeds=axial_branches(model,p,r,geometry,0.)
-    if not len(seeds):return np.empty((0,6))
-    q=np.array(seeds)
-    _,actual,*_=batch_fk_cpu(model,q,stop)
-    delta=actual.transpose(0,2,1)@r
-    q[:,5]=np.arctan2(delta[:,1,0],delta[:,0,0])
-    xyz,actual,*_=batch_fk_cpu(model,q,stop)
-    good=(np.linalg.norm(xyz-p,axis=1)<=1e-6)&(np.max(abs(actual-r),axis=(1,2))<=1e-6)
-    rows=[]
-    for seed in q[good]:
-        lo=np.ceil((model.lower-seed)/TURN).astype(int)
-        hi=np.floor((model.upper-seed)/TURN).astype(int)
-        shifts=list(product(*(range(a,b+1) for a,b in zip(lo,hi))))
-        if shifts:rows.append(seed+TURN*np.asarray(shifts))
-    return np.vstack(rows) if rows else np.empty((0,6))
-
-
-def join(prev,current):
-    # Keep a predecessor for every reachable physical representation.
-    # Never wrap a large physical joint move into a short angular difference.
-    d,idx=cKDTree(prev).query(current,p=np.inf,distance_upper_bound=JUMP+1e-10)
-    ok=np.isfinite(d)
-    return current[ok],idx[ok]
-
-
 def kinematics(path,base,model,stop,progress):
-    from Aubo_Axial_Analytic import dimensions
-    from core.side_tool import solver_frame,wrist_pose
-    from Compute_Backend import batch_fk_cpu
-    wrist,tool=solver_frame(model)
-    geometry=dimensions(wrist)
-    if geometry is None:raise ValueError("Unsupported axial model")
+    from Aubo_Full_Pose import search
     positions=(path["world_mm"]/1000-base[:3,3])@base[:3,:3]
     rotations=base[:3,:3].T@Rotation.from_quat(path["world_quat_xyzw"]).as_matrix()
-    counts=np.zeros(len(positions),int)
-    independent=[]
-    history=[]
-    failure=None
-    for i,(p,r) in enumerate(zip(positions,rotations)):
-        stop()
-        if i%250==0:progress(f"[F 6-3/4] IK {i}/{len(positions)}")
-        wp,wr=wrist_pose(p,r,tool)
-        q=solutions(wrist,geometry,wp,wr,stop)
-        if tool is not None and len(q):
-            xyz,actual,*_=batch_fk_cpu(model,q,stop)
-            q=q[(np.linalg.norm(xyz-p,axis=1)<=1e-6)
-                &(np.max(abs(actual-r),axis=(1,2))<=1e-6)]
-        counts[i]=len(q)
-        if len(q):
-            independent.append(q[np.argmin(np.linalg.norm(q-model.center,axis=1))])
-        if failure is not None:continue
-        links=None
-        if i and len(q):q,links=join(history[-1][0],q)
-        if not len(q):
-            failure=i
-            continue
-        history.append((q,links))
-    out=dict(ik_counts=counts,first_break=failure,jump_limit_deg=15.,continuous=False)
-    if failure is not None and len(independent)==len(positions):
-        out["diagnostic_poses"]=np.asarray(independent)
-    if failure is None and history:
-        j=int(np.argmin(np.linalg.norm(history[-1][0]-model.center,axis=1)))
-        route=[]
-        for q,links in reversed(history):
-            route.append(q[j])
-            if links is not None:j=int(links[j])
-        route=np.asarray(route[::-1])
-        out.update(continuous=True,joints_rad=route,
-                   peak_step_deg=float(np.rad2deg(np.max(abs(np.diff(route,axis=0)),initial=0.))))
-    return out
+    return search(model,positions,rotations,stop,progress,diagnostics=True)
 
 
 def scene_check(scene,robot,frame,request,stop):
@@ -136,7 +70,7 @@ def scene_check(scene,robot,frame,request,stop):
     return dict(executable=False,joint_names=scene.model["joints"],blocked=blocked,checked=len(q))
 
 
-def validate(path,frame,base,surface,profile,vertices,faces,name,event,stop,progress,*,motion):
+def _validate(path,frame,base,surface,profile,vertices,faces,name,event,stop,progress,*,motion,solution=None):
     from core.aubo_preview import load_model
     from core.aubo_atx import run_scan,validate_profile
     from Axial_IK import AxialIK
@@ -151,9 +85,13 @@ def validate(path,frame,base,surface,profile,vertices,faces,name,event,stop,prog
         stages["6-7"]=False
         out["conveyor_mm_s"]=conveyor(path,frame,motion)
         stages["6-7"]=True
+        if not path["met"] or out["gun_collision"].any():
+            out["scene"]="BLOCKED_BY_CAD"
+            stages["6-2"]=False if out["gun_collision"].any() else None
+            return out
         spec,_=load_model(workspace)
         model=AxialIK(spec["urdf"],spec["base"],spec["tip"],spec["joints"])
-        out.update(kinematics(path,base,model,stop,progress))
+        out.update(solution if solution is not None else kinematics(path,base,model,stop,progress))
         stages["6-3"]=bool(np.all(out["ik_counts"]>0))
         stages["6-4"]=bool(out["continuous"] and out["peak_step_deg"]<=15.+1e-8)
         if not out["continuous"] and "diagnostic_poses" not in out:
@@ -163,10 +101,30 @@ def validate(path,frame,base,surface,profile,vertices,faces,name,event,stop,prog
         origins=path["origin_x_mm"]
         if out["continuous"]:
             progress("[F 6-5/6/7] Bounding joint spline on the configured conveyor clock")
+            choices=[poses,*out.pop("alternatives",[])]
+            pending=[]
+            unique=set()
+            for q in choices:
+                stop()
+                spline,report=bounds(path["time_s"],q,model,spec)
+                if report["position_ok"] and report["dynamics_ok"]:
+                    # Constant 2π offsets have identical geometry. Only merge
+                    # them after checking each physical joint representation.
+                    key=np.round(np.r_[np.sin(q[0]),np.cos(q[0])],9)
+                    token=(tuple(key),sha256(np.round(np.diff(q,axis=0),9).tobytes()).digest())
+                    if token not in unique:
+                        unique.add(token)
+                        pending.append(q)
+            poses=pending.pop(0) if pending else poses
+            out.update(joints_rad=poses,_pending=pending,
+                       peak_step_deg=float(np.rad2deg(np.max(abs(np.diff(poses,axis=0))))))
             spline,report=bounds(path["time_s"],poses,model,spec)
             out.update(report)
             stages["6-5"]=report["position_ok"]
             stages["6-6"]=report["dynamics_ok"]
+            if not all(stages[k] for k in ("6-5","6-6")):
+                out["scene"]="BLOCKED_BY_SPLINE"
+                return out
             mid=midpoints(path,spline,model,base,frame,stop)
             clearance(mid,frame,surface,stop)
             stages["6-1"]=stages["6-1"] and mid["met"]
@@ -184,6 +142,8 @@ def validate(path,frame,base,surface,profile,vertices,faces,name,event,stop,prog
         if result["checked"]!=len(poses) or result["robot_model_sha256"]!=model_identity(spec):
             raise RuntimeError("Incomplete or stale collision analysis")
         stop()
+        out.update(robot_model_sha256=result["robot_model_sha256"],
+                   workplace_sha256=result.get("workplace_sha256"))
         hits=result["blocked"]
         if not isinstance(hits,list) or any(type(i)!=int or not 0<=i<len(poses) for i in hits):
             raise ValueError("Invalid collision report")
@@ -197,4 +157,21 @@ def validate(path,frame,base,surface,profile,vertices,faces,name,event,stop,prog
     except (ImportError,ValueError,RuntimeError,OSError,KeyError,TypeError) as exc:
         stop()
         out.update(scene="UNAVAILABLE",error=str(exc))
+    return out
+
+
+def validate(path,frame,base,surface,profile,vertices,faces,name,event,stop,progress,*,motion):
+    solution=None
+    for attempt in range(8):
+        stop()
+        out=_validate(path,frame,base,surface,profile,vertices,faces,name,event,stop,progress,
+                      motion=motion,solution=solution)
+        pending=out.pop("_pending",[])
+        out["branches_checked"]=attempt+1
+        if (out["passed"] or not pending or out["scene"]=="UNAVAILABLE"
+                or out["gun_collision"].any() or not path["met"]):
+            break
+        progress(f"[F 6] Retrying collision checks on branch {attempt+2}")
+        solution=dict(continuous=True,first_break=None,ik_counts=out["ik_counts"],
+                      joints_rad=pending[0],alternatives=pending[1:],peak_step_deg=out["peak_step_deg"])
     return out

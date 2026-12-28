@@ -1,18 +1,17 @@
 """Single-arm F inspection. Sampled timing candidates only, never motion commands."""
 import numpy as np
 
-RESERVE = 10.0
+RESERVE = 0.0
 
 
 def slots(reference, contact):
-    """Keep the entire reserve together, before or after the uninterrupted side block."""
+    """The side pass can use the entire connected reach window."""
     lo, hi = reference
     if not np.isfinite([*reference,*contact]).all() or hi < lo:
         raise ValueError("Invalid reach interval")
-    for start, end, other in ((lo+RESERVE,hi,lo),(lo,hi-RESERVE,hi-RESERVE)):
-        a,b = max(start,contact[0]),min(end,contact[1])
-        if b>a:
-            yield a,b,other
+    a,b=max(lo,contact[0]),min(hi,contact[1])
+    if b>a:
+        yield a,b,None
 
 
 def transfer(a,b,bounds):
@@ -50,7 +49,7 @@ def hits(row,up,start,points,normals,x,speed,slope,step,stop):
 
 def cycle(data,vertices,faces,frame,surface,cone,stop,progress):
     v,p = data["vertical"],data["passage"]
-    rows = v["rows"]
+    rows = list(v["rows"])
     ref = v.get("reference_s")
     result = dict(executable=False,reserve_s=RESERVE,reference_s=ref,cone_deg=cone,
                   full_strokes_plus_reserve_s=p["seconds"]+RESERVE)
@@ -93,7 +92,8 @@ def cycle(data,vertices,faces,frame,surface,cone,stop,progress):
     fixed=x
     # Keep the original station and compare slower relative product motion.
     # Tracking candidates shift the TCP in +X and require fresh IK in Stage 6.
-    for ratio in (1.,.3):
+    for ratio in (1.,.65,.3):
+        if conveyor*ratio>=v.get("max_speed",350.):continue
         speed=conveyor*ratio
         center=(fixed-mid)/conveyor if ratio==1. else sum(ref)/2
         x=mid+center*speed
@@ -141,13 +141,20 @@ def cycle(data,vertices,faces,frame,surface,cone,stop,progress):
     finalists=sorted(candidates,key=lambda c:c[:2])[:2]
     if "base_rotation" in v:
         progress("[F 5] Searching product-tracking vertical sweeps")
-        tracked=tracking_candidates(rows,sample,xyz,normals,ref,conveyor,low,slope,v["max_speed"],stop)
-        finalists+=sorted(tracked,key=lambda c:c[:2])[:2]
+        from core.side_rays import LockedRays
+        rays=LockedRays(surface,rot,offset,stop,v["base_rotation"])
+        tracked=tracking_candidates(rows,sample,xyz,normals,ref,conveyor,low,slope,v["max_speed"],stop,rays=rays)
+        finalists+=sorted(tracked,key=lambda c:c[:2])
     best_score=None
+    ranked=[]
+    evaluated=set()
     for _,duration,other,schedule,x,speed in finalists:
+        key=(x,speed,tuple((i["row"],i["up"],i["start_s"],i.get("offset_x")) for i in schedule))
+        if key in evaluated:continue
+        evaluated.add(key)
         progress("[F 4] Checking timed rays against complete CAD")
         mask=np.zeros(len(w),bool)
-        for item in schedule:
+        for used,item in enumerate(schedule,1):
             # For product-locked sweeps both traversals sample the same poses.
             # Retry blocked first rays from the other end of that same sweep.
             directions=(item["up"],not item["up"]) if speed==0 else (item["up"],)
@@ -159,11 +166,16 @@ def cycle(data,vertices,faces,frame,surface,cone,stop,progress):
                 for k,i in enumerate(ids[hit]):
                     if k%256==0:stop()
                     mask[i]=surface.clear_to_plane(local[k],data["points_mm"][i])
+            if w[mask].sum()>=.90*total:
+                schedule=schedule[:used]
+                duration=item["end_s"]-schedule[0]["start_s"]
+                break
         percent=100*float(w[mask].sum())/total
+        if speed==0:
+            schedule=[dict(item,section=rows[item["row"]]) for item in schedule]
         candidate=dict(result,relative_speed=speed,world_x0=low+x,status="TIMED_SAMPLE_ONLY",
                        percent=percent,seconds=duration,schedule=schedule,mask=mask,
-                       other_start_s=(schedule[0]["start_s"]-RESERVE if other==ref[0]
-                                      else schedule[-1]["end_s"]))
+                       other_start_s=None)
         clear=True
         if "base_rotation" in v:
             from core.side_trajectory import trajectory
@@ -173,8 +185,11 @@ def cycle(data,vertices,faces,frame,surface,cone,stop,progress):
             clear=not (path["too_close"].any() or path["too_far"].any() or path["bad_spray"].any())
             progress(f"[F 5] Timed rays {percent:.2f}% · {path['status']}")
         score=(clear,rank(percent,duration,schedule))
+        if clear and percent>=90:ranked.append((score,candidate))
         if best_score is None or score>best_score:
             best_score,best=score,candidate
+    if ranked:
+        best=dict(best,alternatives=[c for _,c in sorted(ranked,key=lambda pair:pair[0],reverse=True) if c is not best])
     return best or dict(result,status="NO_SCHEDULE_FOUND")
 
 
@@ -185,13 +200,14 @@ def rank(percent,duration,schedule):
     return (0,percent,-duration,-transfers)
 
 
-def tracking_candidates(rows,sample,xyz,normals,ref,speed,low,slope,maximum,stop):
+def tracking_candidates(rows,sample,xyz,normals,ref,speed,low,slope,maximum,stop,*,rays=None):
     """Product-fixed vertical passes. Reposition X between sweeps.
     Estimate transfer time in Cartesian space. Joint validation is pending.
     """
     from scipy.spatial.transform import Rotation
     probes=[]
     points=xyz[sample]
+    extra=[]
     for j,r in enumerate(rows):
         stop()
         axis=np.asarray(r["axis"])
@@ -201,8 +217,20 @@ def tracking_candidates(rows,sample,xyz,normals,ref,speed,low,slope,maximum,stop
         if not ok.any():continue
         for x in np.unique(np.round(nozzle[ok,0]/30)*30):
             hit,_=hits(r,True,0.,points,normals[sample],x,0.,slope,14.,stop)
-            if hit.any():probes.append((j,x,hit))
-    if not probes:return
+            if not hit.any():continue
+            if rays is None:
+                probes.append((j,x,hit))
+                continue
+            for section in rays.sections(r,x):
+                hit,origins=hits(section,True,0.,points,normals[sample],x,0.,slope,8.,stop)
+                for k in np.flatnonzero(hit):
+                    hit[k]=rays.surface.clear_to_plane((origins[k]-rays.offset)@rays.rotation,
+                                                       (points[k]-rays.offset)@rays.rotation)
+                if hit.any():
+                    probes.append((len(rows)+len(extra),x,hit))
+                    extra.append(section)
+    rows.extend(extra)
+    if not probes or maximum<=speed:return
     mask=np.array([p[2] for p in probes])
     index=np.array([p[0] for p in probes])
     xs=np.array([p[1] for p in probes])
@@ -210,6 +238,8 @@ def tracking_candidates(rows,sample,xyz,normals,ref,speed,low,slope,maximum,stop
     cost=np.array([r["seconds"] for r in rows])[index]
     y=np.array([r["y"] for r in rows])[index]
     z=np.array([[r["low"],r["high"]] for r in rows])[index]
+    def endpoint(k,h):
+        return ((xs[k],y[k],z[k,h]),tuple(q[k]))
     a,b=ref
     for power in (.6,1.,.25):
         remaining=np.ones(len(sample),bool)
@@ -229,8 +259,12 @@ def tracking_candidates(rows,sample,xyz,normals,ref,speed,low,slope,maximum,stop
                 links=1.875*np.maximum(dist/min(250.,maximum-speed),angle[:,None]/2.)
             dt=links+cost[:,None]
             scores=np.where(t+dt<=b,gain[:,None]/dt**power,0.)
-            k,h=np.unravel_index(scores.argmax(),scores.shape)
-            if scores[k,h]<=0:break
+            while scores.max()>0:
+                k,h=np.unravel_index(scores.argmax(),scores.shape)
+                if (last is None or rays is None or
+                        rays.link(endpoint(last[0],1-last[1]),endpoint(k,h))):break
+                scores[k,h]=0.
+            else:break
             j=int(index[k])
             schedule.append(dict(row=j,index=rows[j]["index"],up=bool(h==0),
                 transfer_s=links[k,h],start_s=t+links[k,h],end_s=t+dt[k,h],offset_x=xs[k]))
@@ -238,8 +272,19 @@ def tracking_candidates(rows,sample,xyz,normals,ref,speed,low,slope,maximum,stop
             t+=dt[k,h]
             last=k,h
         if schedule:
-            schedule=reorder(schedule,rows,a+RESERVE,maximum-speed,stop)
-            yield remaining.sum(),schedule[-1]["end_s"]-a-RESERVE,a,schedule,0.,0.
+            revised=reorder(schedule,rows,a+RESERVE,maximum-speed,stop)
+            def edge(item,first):
+                row=rows[item["row"]]
+                height=row["low" if item["up"]==first else "high"]
+                return ((item["offset_x"],row["y"],height),tuple(row["quat"]))
+            if rays is None or all(rays.link(edge(i,False),edge(j,True)) for i,j in zip(revised,revised[1:])):
+                schedule=revised
+            duration=schedule[-1]["end_s"]-a-RESERVE
+            # Product-locked geometry is invariant to a common clock shift.
+            # Centre the sweep in reach instead of starting at the boundary.
+            shift=max(0.,(b-schedule[-1]["end_s"])/2)
+            centred=[dict(i,start_s=i["start_s"]+shift,end_s=i["end_s"]+shift) for i in schedule]
+            yield remaining.sum(),duration,a,centred,0.,0.
 
 
 def reorder(schedule,rows,start,cap,stop):
