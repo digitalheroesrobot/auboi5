@@ -6,6 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
+from core.aubo_workplace import ROBOT3_POSITION
 from core.world_pose import world_rpy_to_rotation_matrix
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QKeyEvent
@@ -24,8 +25,9 @@ DEFAULT_WORLD_ROBOT_SETTINGS = {
     "workspace_x_max_m": 5.1,
     "product_world_configured": False,
     "robots": {
-        f"robot{i}": {"position": [0.0, 0.0, 0.0], "rpy_deg": [0.0, 0.0, 0.0]}
-        for i in range(1, 4)
+        "robot1": {"position": [0.0, 0.0, 0.0], "rpy_deg": [0.0, 0.0, 0.0]},
+        "robot2": {"position": [0.0, 0.0, 0.0], "rpy_deg": [0.0, 0.0, 0.0]},
+        "robot3": {"position": list(ROBOT3_POSITION), "rpy_deg": [0.0, 0.0, 180.0]},
     },
     "product_world": {"position": [0.0, 0.0, 0.0], "rpy_deg": [0.0, 0.0, 0.0]},
 }

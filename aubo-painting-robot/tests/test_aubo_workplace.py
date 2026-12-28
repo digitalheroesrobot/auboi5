@@ -20,12 +20,32 @@ class WorkplaceTests(unittest.TestCase):
         old=self.settings();new=migrate_settings(old)
         for name,yaw in (("robot1",0),("robot2",180),("robot3",180)):
             a=old["robots"][name];b=new["robots"][name]
-            self.assertEqual([.94,.64,.8] if name=="robot1" else a["position"],b["position"])
+            self.assertEqual([.94,.64,.8] if name=="robot1" else [1.7,-.55,.8] if name=="robot3" else a["position"],b["position"])
             self.assertEqual(b["rpy_deg"],[0,0,yaw])
             # Actual AUBO nominal nozzle local -Y points toward conveyor Y=0.
             direction=station_matrix(b)[:3,:3]@[0.,-1.,0.]
             self.assertLess(direction[1]*b["position"][1],0)
         new["robots"]["robot2"]["rpy_deg"]=[0,0,170]
+        self.assertEqual(migrate_settings(new),new)
+
+    def test_robot3_v2_upgrade_and_urdf_mount(self):
+        import xml.etree.ElementTree as ET
+        from unittest.mock import patch
+        from core.aubo_rviz import station_urdf
+        saved=migrate_settings(self.settings())
+        saved["aubo_workplace_version"]=2
+        pose=saved["robots"]["robot3"]
+        pose["position"][1]=-.45
+        new=migrate_settings(saved)
+        base=station_matrix(new["robots"]["robot3"])
+        model=dict(root="base",urdf='<robot name="test"><link name="base"/></robot>')
+        with patch("core.aubo_rviz.root_matrix",side_effect=lambda model,b:b):
+            xml=station_urdf(model,"robot3",world_base=base)
+        origin=ET.fromstring(xml).find("joint[@name='robot3_cell_mount']/origin")
+        self.assertEqual(list(map(float,origin.get("xyz").split())),[1.7,-.55,.8])
+        pose["position"][1]=-.48
+        self.assertEqual(migrate_settings(saved)["robots"],saved["robots"])
+        new["robots"]["robot3"]["position"][1]=-.45
         self.assertEqual(migrate_settings(new),new)
 
     def test_existing_station_upgrade_once(self):
@@ -36,7 +56,7 @@ class WorkplaceTests(unittest.TestCase):
         saved["robots"]["robot2"]["rpy_deg"][2]=127.
         saved["product_world"]={"position":[.59,.005,1.2]}
         expected=deepcopy(saved)
-        expected["aubo_workplace_version"]=2
+        expected["aubo_workplace_version"]=3
         expected["robots"]["robot1"]["position"][1]=.640
         self.assertEqual(migrate_settings(saved),expected)
         saved["robots"]["robot1"]["rpy_deg"][2]=20.

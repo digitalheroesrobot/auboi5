@@ -1,7 +1,6 @@
 """World-frame AUBO installation and fixed workcell collision boundaries.
 
-The room geometry is shared by MoveIt and RViz. Only the legacy Robot 1 default
-mount moves inward during the version 2 settings upgrade.
+The room geometry is shared by MoveIt and RViz. Station defaults feed the generated URDF mounts.
 """
 import copy
 import hashlib
@@ -13,7 +12,8 @@ import numpy as np
 from core.world_pose import world_rpy_to_rotation_matrix
 
 VERSION=1  # Geometry signature format. Actual base matrices are signed below.
-SETTINGS_VERSION=2
+SETTINGS_VERSION=3
+ROBOT3_POSITION=(1.7,-.55,.8)
 STATIONS=("robot1","robot2","robot3")
 SIDE_X=(0.,5.1)
 SIDE_Y=.75
@@ -40,9 +40,9 @@ def migrate_settings(settings):
     result=copy.deepcopy(settings)
     version=result.get("aubo_workplace_version")
     if version==SETTINGS_VERSION:return result
-    if version not in (None,1):raise ValueError("Unknown AUBO workplace settings version")
+    if version not in (None,1,2):raise ValueError("Unknown AUBO workplace settings version")
     first=result["robots"]["robot1"]
-    legacy=(list(first["position"])==[.94,.655,.8] and
+    legacy=(version != 2 and list(first["position"])==[.94,.655,.8] and
             list(first["rpy_deg"])==([0.,0.,180.] if version is None else [0.,0.,0.]))
     if version is None:
         for s in STATIONS:
@@ -52,6 +52,11 @@ def migrate_settings(settings):
             pose["rpy_deg"]=[0.,0.,0. if position[1]>=0 else 180.]
     if legacy:
         first["position"]=[.94,.640,.8]
+    third=result["robots"]["robot3"]
+    old_yaw=90. if version is None else 180.
+    if (list(settings["robots"]["robot3"]["rpy_deg"])==[0.,0.,old_yaw]
+            and list(third["position"])==[1.7,-.45,.8]):
+        third["position"]=list(ROBOT3_POSITION)
     result["aubo_workplace_version"]=SETTINGS_VERSION
     return result
 
