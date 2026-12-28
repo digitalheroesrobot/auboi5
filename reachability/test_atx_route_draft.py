@@ -302,6 +302,8 @@ class PartialBoreDraftTests(unittest.TestCase):
         self.assertTrue(all(p.get("_internal_bore_route") is True for p in route["poses"]))
         signature=context_signature(*self.mesh,self.profile,5.,45.)
         sparse=sparse_group_records(route,1.,np.eye(4),150.,signature)
+        self.assertEqual({r["surface_point_source"] for r in sparse},{"INTERNAL_BORE_SURFACE"})
+        self.assertEqual({r["group_id"] for r in sparse},{int(route["group"])})
         for r in sparse:r["group_id"]=2
         # An unrelated saved group reserves its IDs, even when after this one.
         existing=dict(group_id=3,stroke_id=10,timestamp=0.,t_product_s=0.)
