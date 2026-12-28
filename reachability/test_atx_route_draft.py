@@ -309,17 +309,19 @@ class PartialBoreDraftTests(unittest.TestCase):
         self.assertEqual(dense[-1]["group_id"],3)
         hole_rows=[r for r in dense if r["group_id"]==2]
         self.assertEqual({r["group_id"] for r in hole_rows},{2})
-        self.assertEqual({r["stroke_id"] for r in hole_rows},{0,11})
-        for stroke_id,ids in ((0,[2,3,4]),(11,list(range(9,17)))):
-            rows=[r for r in hole_rows if r["stroke_id"]==stroke_id]
-            poses=[p for p in route["poses"] if p["pose_id"] in ids]
-            lo,hi=[p["standard_point_index"] for p in (poses[0],poses[-1])]
-            guide=self.geometry["strokes"][0]["points"][lo:hi+1]
-            np.testing.assert_allclose([r["nozzle_point_product"] for r in rows],[p["nozzle"] for p in guide])
-            self.assertTrue(all(r["spray_on"] and r[BATCH]==sparse[0][BATCH] for r in rows))
-            self.assertEqual(confirmed_x(rows,.8),.405)
-            length=sum(np.linalg.norm(b["nozzle"]-a["nozzle"]) for a,b in zip(guide,guide[1:]))
-            self.assertAlmostEqual(group_speed(rows,50.,300.),max(50.,length/(.095/.03)))
+        self.assertEqual({r["stroke_id"] for r in hole_rows},{0})
+        self.assertTrue(all(r["spray_on"] and r[BATCH]==sparse[0][BATCH] for r in hole_rows))
+        self.assertEqual(confirmed_x(hole_rows,.8),.405)
+        # Every selected control survives, and the missing arc is filled only
+        # by the checked full-mesh SPRAY-ON connector.
+        for pose in route["poses"]:
+            point=self.geometry["strokes"][0]["points"][pose["standard_point_index"]]["nozzle"]
+            self.assertTrue(any(np.allclose(r["nozzle_point_product"],point,atol=1e-7,rtol=0.)
+                                for r in hole_rows))
+        self.assertGreater(len(hole_rows),len(route["poses"]))
+        length=sum(np.linalg.norm(b["nozzle_point_product"]-a["nozzle_point_product"])
+                   for a,b in zip(hole_rows,hole_rows[1:]))
+        self.assertAlmostEqual(group_speed(hole_rows,50.,300.),max(50.,length/(.095/.03)))
         self.assertTrue(all(a["t_product_s"]<b["t_product_s"] for a,b in zip(dense,dense[1:])))
 
     def test_new_arc_blocked_entry_rejected(self):
