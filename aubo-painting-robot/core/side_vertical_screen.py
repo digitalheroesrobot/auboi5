@@ -137,8 +137,21 @@ def screen(data,product,base,motion,speed,maximum,model,bounds,stop,progress):
         if all(abs(grid[i]-grid[h])>=50 for h in shortlist):shortlist.append(i)
         if len(shortlist)==3:break
     shortlist.extend(i for i in order if i not in shortlist and len(shortlist)<3)
+    # Keep the fast common-station case. If coverage fails, screen the
+    # remaining configured grid, starting near the shortlisted stations.
     best=None
-    for j,i in enumerate(shortlist):
+    checked=set()
+    def stations():
+        yield from shortlist
+        if best and best[0][0]>=.90*data["auto"]["area"] and best[2] and best[2][0]["index"]==main["index"]:
+            return
+        for i in order:
+            if i not in checked:yield i
+        for i in range(len(grid)):
+            if i not in checked:yield i
+    for j,i in enumerate(stations()):
+        checked.add(i)
+        if test(i,main) is None:continue
         ok=[]
         for k,r in enumerate(rows):
             if k%10==0:progress(f"[F 3] Station {j+1} · X {grid[i]:.1f} mm · {k}/{len(rows)} settings")
@@ -146,7 +159,8 @@ def screen(data,product,base,motion,speed,maximum,model,bounds,stop,progress):
             if b is not None:ok.append(dict(r,**b))
         score=(sum(r["area"] for r in ok),rank(i))
         if best is None or score>best[0]:best=(score,i,ok)
-        if len(ok)==len(rows):break
+        if len(ok)==len(rows) or (j>=len(shortlist) and score[0]>=.90*data["auto"]["area"]):break
+    if best is None:raise ValueError("No vertical IK for the primary region in the conveyor window")
     (area,_),i,ok=best
     mask=np.isin(data["multi"]["owner"],[r["index"] for r in ok])
     reference=None

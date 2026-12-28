@@ -213,6 +213,25 @@ def clear_rays(surface,points,outward,stop,distance=FAR_MM):
     return valid
 
 
+def normal_directions(normals,weights,sign):
+    """Area-weighted directions for unresolved faces on the installed side."""
+    if not len(normals):return []
+    directions=np.array(normals,float,copy=True)
+    directions[:,1]=sign*np.maximum(sign*directions[:,1],.10)
+    directions/=np.linalg.norm(directions,axis=1)[:,None]
+    _,groups=np.unique(np.rint(directions*5),axis=0,return_inverse=True)
+    groups=groups.ravel()
+    area=np.bincount(groups,weights=weights)
+    vectors=np.stack([np.bincount(groups,weights=weights*x) for x in directions.T],axis=1)
+    result=[]
+    for k in np.argsort(-area):
+        if area[k]<=0:continue
+        axis=vectors[k]/np.linalg.norm(vectors[k])
+        if all(axis@prior<.985 for prior in result):result.append(axis)
+        if len(result)==12:break
+    return result
+
+
 def multi_plane(points,normals,y,w,sign,frame,surface,stop,progress,rear,compare_reverse):
     """Count each sample once. Separate reverse directions from same-side reach."""
     total=float(w.sum())
@@ -224,12 +243,15 @@ def multi_plane(points,normals,y,w,sign,frame,surface,stop,progress,rear,compare
     # Exclude a rear sample only after all same-side directions fail even
     # at the shortest allowed distance. Keep unresolved front samples.
     excluded=rear.copy()
-    for tilt,count in ((0,1),(40,8),(65,12),(80,16),(52,16),(85,24),
+    for tilt,count in ((0,1),(40,8),(65,12),(80,16),(52,16),(85,24),(89,0),
                        (105,16),(120,24),(145,24)):
         if tilt>90 and not compare_reverse:break
         a=np.deg2rad(tilt)
         rays=[np.array([np.sin(a)*np.cos(b),sign*np.cos(a),np.sin(a)*np.sin(b)])
               for b in np.arange(count)*2*np.pi/count]
+        if not count:
+            unassigned=owner<0
+            rays=normal_directions(normals[unassigned]@rotation.T,w[unassigned],sign)
         while rays:
             stop()
             pending=np.flatnonzero(owner<0)

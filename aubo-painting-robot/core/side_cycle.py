@@ -26,25 +26,61 @@ def hits(row,up,start,points,normals,x,speed,slope,step,stop):
     axis = np.asarray(row["axis"])
     dz = row["high"]-row["low"]
     count = max(8,int(np.ceil((dz*np.pi/2+speed*row["seconds"])/step)))
-    found = np.zeros(len(points),bool)
-    origins = np.zeros_like(points)
-    for i in range(count+1):
-        if i%32==0:stop()
-        u = i/count
-        z = row["low"]+dz*(1+(-1 if up else 1)*np.cos(np.pi*u))/2
-        origin = [x-speed*(start+row["seconds"]*u),row["y"],z]
-        ids = np.flatnonzero(~found & (abs(points[:,0]-origin[0])<=150.000001))
-        if not len(ids):continue
-        d = points[ids]-origin
-        length2 = np.einsum("ij,ij->i",d,d)
-        axial = np.einsum("ij,j->i",d,axis)
-        incidence = -np.einsum("ij,ij->i",d,normals[ids])
-        good = ids[(length2<=150**2+1e-6)&(length2>=80**2-1e-6)&
-                   (axial>=80-1e-6)&(length2<=axial**2*(1+slope**2)+1e-6)&
-                   (incidence>=.5*np.sqrt(length2)-1e-8)]
-        origins[good]=origin
-        found[good]=True
+    # Broadcast small blocks and select the first valid witness in time order.
+    # The distance pruning is a necessary condition, never a coverage estimate.
+    found=np.zeros(len(points),bool)
+    origins=np.zeros_like(points)
+    u=np.arange(count+1)/count
+    x0=x-speed*(start+row["seconds"]*u)
+    z=row["low"]+dz*(1+(-1 if up else 1)*np.cos(np.pi*u))/2
+    dx=points[:,0]-np.clip(points[:,0],x0.min(),x0.max())
+    dy=points[:,1]-row["y"]
+    dz0=points[:,2]-np.clip(points[:,2],row["low"],row["high"])
+    ids=np.flatnonzero(dx*dx+dy*dy+dz0*dz0<=22500+1e-6)
+    block=max(1,65536//len(u))
+    for i in range(0,len(ids),block):
+        stop()
+        ix=ids[i:i+block]
+        a=points[ix,0,None]-x0
+        b=dy[ix,None]
+        c=points[ix,2,None]-z
+        length2=a*a+b*b+c*c
+        axial=a*axis[0]+b*axis[1]+c*axis[2]
+        incidence=-(a*normals[ix,0,None]+b*normals[ix,1,None]+c*normals[ix,2,None])
+        valid=((length2<=22500+1e-6)&(length2>=6400-1e-6)&(axial>=80-1e-6)&
+               (length2<=axial**2*(1+slope**2)+1e-6)&(incidence>=.5*np.sqrt(length2)-1e-8))
+        ok=valid.any(axis=1)
+        first=valid.argmax(axis=1)[ok]
+        found[ix[ok]]=True
+        origins[ix[ok],0]=x0[first]
+        origins[ix[ok],1]=row["y"]
+        origins[ix[ok],2]=z[first]
     return found,origins
+
+
+def clear_segments(surface,origins,targets,stop):
+    """Batch the same endpoint extension and tolerance as VTKSurface.clear_to_plane."""
+    from core.fast_paint_coverage import VTKSurface
+    result=np.empty(len(targets),bool)
+    if type(surface) is not VTKSurface:
+        for i,(p,q) in enumerate(zip(origins,targets)):
+            if i%256==0:stop()
+            result[i]=surface.clear_to_plane(p,q)
+        return result
+    test=surface.locator.IntersectWithLine
+    args=(surface.tol,surface.t,surface.hit,surface.pcoord,surface.sub,surface.cell)
+    eps=4*surface.tol
+    for i in range(0,len(targets),2048):
+        stop()
+        starts=origins[i:i+2048]
+        ends=targets[i:i+2048]
+        delta=ends-starts
+        lengths=np.linalg.norm(delta,axis=1)
+        ends=ends+delta/np.maximum(lengths[:,None],surface.tol)*eps
+        for j,(p,q,length) in enumerate(zip(starts,ends,lengths)):
+            result[i+j]=length>surface.tol and (not test(p,q,*args) or
+                         float(surface.t)*(length+eps)>=length-eps)
+    return result
 
 
 def cycle(data,vertices,faces,frame,surface,cone,stop,progress):
@@ -148,6 +184,7 @@ def cycle(data,vertices,faces,frame,surface,cone,stop,progress):
     best_score=None
     ranked=[]
     evaluated=set()
+    witnesses={}
     for _,duration,other,schedule,x,speed in finalists:
         key=(x,speed,tuple((i["row"],i["up"],i["start_s"],i.get("offset_x")) for i in schedule))
         if key in evaluated:continue
@@ -160,12 +197,23 @@ def cycle(data,vertices,faces,frame,surface,cone,stop,progress):
             directions=(item["up"],not item["up"]) if speed==0 else (item["up"],)
             for direction in directions:
                 ids=target[~mask[target]]
+                cache=None
+                if speed==0:
+                    # Only product-locked strokes have invariant relative rays.
+                    key=(item["row"],item["offset_x"],direction)
+                    if key in witnesses or len(witnesses)<128:
+                        if key not in witnesses:witnesses[key]=np.full(len(w),-1,np.int8)
+                        cache=witnesses[key]
+                        mask[ids[cache[ids]==1]]=True
+                        ids=ids[cache[ids]<0]
+                        if not len(ids):continue
                 hit,origin=hits(rows[item["row"]],direction,item["start_s"],xyz[ids],
                                 normals[ids],item.get("offset_x",x),speed,slope,5.,stop)
                 local=(origin[hit]-offset)@rot
-                for k,i in enumerate(ids[hit]):
-                    if k%256==0:stop()
-                    mask[i]=surface.clear_to_plane(local[k],data["points_mm"][i])
+                chosen=ids[hit]
+                if len(chosen):
+                    mask[chosen]=clear_segments(surface,local,data["points_mm"][chosen],stop)
+                if cache is not None:cache[ids]=mask[ids]
             if w[mask].sum()>=.90*total:
                 schedule=schedule[:used]
                 duration=item["end_s"]-schedule[0]["start_s"]
@@ -206,6 +254,7 @@ def tracking_candidates(rows,sample,xyz,normals,ref,speed,low,slope,maximum,stop
     """
     from scipy.spatial.transform import Rotation
     probes=[]
+    legacy=[]
     points=xyz[sample]
     extra=[]
     for j,r in enumerate(rows):
@@ -215,10 +264,16 @@ def tracking_candidates(rows,sample,xyz,normals,ref,speed,low,slope,maximum,stop
         nozzle=points-gap[:,None]*axis
         ok=(gap>=79.99)&(gap<=150.01)&(nozzle[:,2]>=r["low"]-1)&(nozzle[:,2]<=r["high"]+1)
         if not ok.any():continue
-        for x in np.unique(np.round(nozzle[ok,0]/30)*30):
+        # Keep the original lattice and refine at actual footprint centres.
+        locations=nozzle[ok,0]
+        grid=np.unique(np.round(locations/30)*30)
+        centres=np.quantile(locations,[.15,.5,.85])
+        adaptive=[x for x in np.unique(centres) if np.min(abs(grid-x))>2.]
+        for x in [*grid,*adaptive]:
             hit,_=hits(r,True,0.,points,normals[sample],x,0.,slope,14.,stop)
             if not hit.any():continue
             if rays is None:
+                legacy.append(x in grid)
                 probes.append((j,x,hit))
                 continue
             for section in rays.sections(r,x):
@@ -227,6 +282,7 @@ def tracking_candidates(rows,sample,xyz,normals,ref,speed,low,slope,maximum,stop
                     hit[k]=rays.surface.clear_to_plane((origins[k]-rays.offset)@rays.rotation,
                                                        (points[k]-rays.offset)@rays.rotation)
                 if hit.any():
+                    legacy.append(x in grid)
                     probes.append((len(rows)+len(extra),x,hit))
                     extra.append(section)
     rows.extend(extra)
@@ -241,14 +297,16 @@ def tracking_candidates(rows,sample,xyz,normals,ref,speed,low,slope,maximum,stop
     def endpoint(k,h):
         return ((xs[k],y[k],z[k,h]),tuple(q[k]))
     a,b=ref
-    for power in (.6,1.,.25,0.):
+    for power,original_grid in ((.6,True),(1.,True),(.25,True),(0.,True),(.6,False),(0.,False)):
+        if not original_grid and all(legacy):continue
         remaining=np.ones(len(sample),bool)
         t=a+RESERVE
         schedule=[]
         last=None
         for _ in range(50):
             stop()
-            gain=mask@remaining.astype(float)
+            gain=np.count_nonzero(mask & remaining,axis=1).astype(float)
+            if original_grid:gain[~np.asarray(legacy)]=0
             links=np.zeros_like(z)
             if last is not None:
                 k,h=last

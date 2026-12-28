@@ -37,7 +37,19 @@ def _passes(vertical,cycle,speed):
         return
     a,b = cycle["reference_s"]
     original = (cycle["schedule"][0]["start_s"]+cycle["schedule"][-1]["end_s"])/2
+    aligned=original
     centres = [original, (a+b)/2, (a+b)/2-.04*(b-a), (a+b)/2+.04*(b-a)]
+    # Place the actual sweep envelope around a screened TCP X, including
+    # the conveyor displacement accrued during each product-locked pass.
+    if vertical.get("rows") and vertical.get("x") is not None:
+        row=vertical["rows"][0]
+        low=row["left"]-row["xmax"]
+        offsets=[item["offset_x"]+speed*(item[key]-original)
+                 for item in cycle["schedule"] for key in ("start_s","end_s")]
+        half=cycle["seconds"]/2
+        aligned=(vertical["x"]-low-(min(offsets)+max(offsets))/2)/speed
+        aligned=float(np.clip(aligned,a+half,b-half))
+        centres.insert(1,aligned)
     centres=tuple(dict.fromkeys(centres))
     # Move the whole product-locked clock without changing its spray witnesses.
     slack=(b-a-cycle["seconds"])/2
@@ -51,6 +63,9 @@ def _passes(vertical,cycle,speed):
         yield alternative,centres,fine,12,1.025
         if wide:
             yield alternative,wide,(160,200,90,270),5,1.12
+    # Last resort: explore the other half of the axial roll circle at
+    # the envelope-aligned clock without changing the spray direction.
+    yield cycle,(aligned,),(0,30,330,60,300,90,270),5,1.025
 
 
 def recover(vertical, cycle, speed, frame, base, model, limits, stop, progress, meter=None):
@@ -93,15 +108,23 @@ def _search(vertical, speed, frame, base, model, limits, stop, progress,
             cycle, centres, angles, attempts, padding, seed=None, meter=None):
     for centre in dict.fromkeys(centres):
         progress(f"[F] Searching conveyor passage centred at {centre:.3f} s")
+        initial=rebuild(cycle,centre,1.)
+        initial_path=None
         for angle in (meter.rolls(angles) if meter else angles):
             if meter:
                 meter.begin(f"centre {centre:.3f} s · roll {angle}°")
-            plan = rebuild(cycle,centre,1.)
+            plan = initial
             for _ in range(attempts):
                 stop()
                 if plan is None:
                     break
-                path = trajectory(vertical,plan,speed,frame,stop)
+                if plan is initial:
+                    if initial_path is None:
+                        initial_path=trajectory(vertical,plan,speed,frame,stop)
+                    path=dict(initial_path)
+                    plan=dict(initial)
+                else:
+                    path=trajectory(vertical,plan,speed,frame,stop)
                 t = path["time_s"]
                 if len(t)>30000:
                     break
