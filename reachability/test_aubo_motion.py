@@ -100,7 +100,10 @@ class AuboMotionTests(unittest.TestCase):
                     source=load_at5_groups([path],30.,station)
                     result=build_schedule(source,settings,m,limits,lambda x,q:True)
                     exported=export_schedule(result,m,settings,station)
-                    for phase in exported:phase.update(robot_model_sha256=CONTEXT["sha256"],model_signature="fixture")
+                    # Mirror AT5_Simulation's post-export identity envelope.
+                    for phase in exported:
+                        phase.update(robot_model_sha256=CONTEXT["sha256"],model_signature="fixture",
+                                     workplace_sha256=workplace_signature(station,bases[station],bases))
                     complete=build_at5_payload(exported,station,source)
                     self.assertEqual(complete["transfers"],1)
                     self.assertTrue(all(len(q)==6 for p in exported for q in p["joints"]))
