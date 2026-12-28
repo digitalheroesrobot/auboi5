@@ -3,12 +3,12 @@ import numpy as np
 
 
 def _implicit_spray_records(records):
-    """Remove only validated legacy CSV OFF markers; group changes imply transfers.
+    """Normalize legacy CSV boundary markers without creating in-method OFF.
 
-    The CSV importer represents an OFF interval as a held-pose marker with
-    stroke_id == -group_id. Its group_id names the following ON group (or the
-    final group for a trailing stop). These rows are not paint waypoints and
-    must not enter fixed-X IK or hole-surface review.
+    A legacy zero-pose marker has stroke_id == -group_id and is not a physical
+    waypoint. Drop only that validated marker. A real waypoint with spray_on
+    false is invalid inside a method and must be regenerated; group/stroke
+    changes never imply spray-off.
     """
     rows = [dict(record) for record in records]
     on = []
@@ -33,12 +33,14 @@ def _implicit_spray_records(records):
             on.append(record)
             continue
 
-        # Do not silently discard arbitrary disabled targets. Only the
-        # exact legacy marker emitted by the CSV importer is a transfer.
+        # A real OFF waypoint inside a method is never valid. Only the
+        # exact zero-pose marker emitted by the legacy CSV importer may be
+        # discarded; the physical paint poses on either side remain ON.
         if group <= 0 or stroke != -group:
             raise ValueError(
-                f"Waypoint {index + 1}: explicit OFF row is not a recognized "
-                "held-pose transfer marker. Use separate spray groups."
+                f"Waypoint {index + 1}: this method contains an in-method "
+                "SPRAY-OFF waypoint. Hole, flange and side routes must remain "
+                "SPRAY ON from start to finish; regenerate the ATX route."
             )
 
         previous = on[-1] if on else None
@@ -128,8 +130,9 @@ def _spray_is_on(record):
 def prepare_fixed_x_records(records, unit):
     from core.conveyor_group_report import fixed_x_repeat_groups, route_signature
     from core.trajectory_reachability import fixed_x_hole_review
-    # Keep the original signature for stale-result detection. The analysis
-    # receives only paint poses; OFF intervals are implicit between groups.
+    # Keep the original signature for stale-result detection. Only legacy
+    # zero-pose markers are omitted; every physical waypoint passed to AT2
+    # is spray-on. Method changes are handled outside this one-method route.
     source_signature = route_signature(records)
     paint_records = _implicit_spray_records(records)
     groups = fixed_x_repeat_groups(paint_records)
