@@ -31,7 +31,8 @@ class FlangeClockTests(unittest.TestCase):
     def test_offset_tool_preserves_different_face_paths(self):
         from test_d1_vertical import fixture
         from scipy.spatial.transform import Rotation
-        from Flange_Clock import fixed_axis_candidates
+        from Flange_Clock import (fixed_axis_candidates,propose_profile,
+                                  retime_profile)
         from Compute_Backend import batch_fk_cpu
         model=fixture()
         model.chain[-1]=(np.array([.2,0.,.15]),Rotation.from_euler("y",90,degrees=True).as_matrix(),None,None)
@@ -66,6 +67,20 @@ class FlangeClockTests(unittest.TestCase):
                     self.assertAlmostEqual(plan["duration"],window)
                     with self.assertRaises(PlanRejected):
                         retime(.01)
+
+                    # The flange-specific profile keeps the exact joint path
+                    # and source knots while redistributing time under live limits.
+                    profile=propose_profile(q,actual,np.full(6,2.),np.full(6,3.),
+                                            window,.35,lambda:None)
+                    self.assertIsNotNone(profile)
+                    flange_plan=retime_profile(q,model,np.full(6,2.),np.full(6,3.),
+                        paint_speed=2*np.pi*radius/window,window=window,maximum_speed=.35,
+                        geometry_check=certify,profile=profile)
+                    self.assertEqual(len(flange_plan["side_source_times_s"]),n)
+                    self.assertAlmostEqual(flange_plan["duration"],window)
+                    np.testing.assert_allclose(
+                        flange_plan["spline"](flange_plan["_flange_source_times_s"]),
+                        q,atol=1e-8,rtol=0.)
                 source[2,:3]=source[1,:3]
                 self.assertEqual(list(candidates(window,90.)),[])
 
