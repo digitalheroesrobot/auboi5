@@ -84,27 +84,29 @@ def generate_sparse_controls(vertices,faces,labels,allowed,selected,profile,spac
             return "flange"
         return None
 
-    method_group_ids={}
+    special_method_group_ids={}
     for guide in guides:
         method=method_for_surface(guide["kind"])
         if method in ("hole","flange"):
             gid=int(guide["group_id"])
-            if method in method_group_ids and method_group_ids[method]!=gid:
+            if method in special_method_group_ids and special_method_group_ids[method]!=gid:
                 raise ValueError(f"ATX {method.title()} guides must share one method group ID.")
-            method_group_ids[method]=gid
+            special_method_group_ids[method]=gid
+    method_group_ids=dict(special_method_group_ids)
     next_method_group=max((int(g) for g in groups.values()),default=0)+1
     for patch in regular:
         method=method_for_surface(design_methods.get(patch,methods.get(patch,"")))
         if method not in ("hole","flange"):
             continue
-        if method in method_group_ids:
+        if method in special_method_group_ids:
             raise ValueError(
                 f"ATX cannot mix special and standard {method.title()} guides in one method group. "
                 "Select one continuous guide representation and regenerate."
             )
-        method_group_ids[method]=next_method_group
-        groups[patch]=next_method_group
-        next_method_group+=1
+        if method not in method_group_ids:
+            method_group_ids[method]=next_method_group
+            next_method_group+=1
+        groups[patch]=method_group_ids[method]
 
     geometry={"strokes":[],"rejected":{},"coverage":{"patches":{}}}
     if regular:
