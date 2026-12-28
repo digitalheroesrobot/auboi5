@@ -44,6 +44,7 @@ class AuboSprayerProfileTests(unittest.TestCase):
         self.assertEqual(profile["gun_body_diameter_mm"], DEFAULT_TCP["body_diameter_mm"])
         self.assertEqual(profile["gun_collision_clearance_mm"], DEFAULT_TCP["clearance_mm"])
         self.assertEqual(profile["technology"], "Electrostatic")
+        self.assertEqual(profile["atomizing_air_pressure_bar"], 0.0)
         self.assertEqual(profile["tcp_to_nozzle_tip_mm"], 0.0)
 
     def test_legacy_generic_profile_migrates_to_active_aubo_tcp(self):
@@ -74,6 +75,7 @@ class AuboSprayerProfileTests(unittest.TestCase):
             self.assertEqual(profile["gun_body_diameter_mm"], 50.0)
             self.assertEqual(profile["gun_collision_clearance_mm"], 3.0)
             self.assertEqual(profile["technology"], "Electrostatic")
+            self.assertEqual(profile["atomizing_air_pressure_bar"], 0.0)
             self.assertEqual(profile["tcp_to_nozzle_tip_mm"], 0.0)
             saved = json.loads(path.read_text(encoding="utf-8"))
             self.assertEqual(saved["profiles"][0]["gun_body_length_mm"], 315.0)
