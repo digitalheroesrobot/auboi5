@@ -11,7 +11,7 @@ from core.standard_waypoints import preview_world_points
 class SideScope(QDialog):
     def __init__(self,ctx,data,parent):
         super().__init__(parent)
-        self.setWindowTitle("F AUTO SIDE · Automatic inspection · Stages 1–4")
+        self.setWindowTitle("F AUTO SIDE · Automatic inspection · Stages 1–5")
         self.resize(1120,780)
         layout=QVBoxLayout(self)
         self.ctx=ctx
@@ -21,7 +21,7 @@ class SideScope(QDialog):
         selected=float(data["weights_mm2"].sum())
         reached=auto["reached"]
         area=auto["area"]
-        status="97% met" if auto["passed"] else "Below 97%"
+        status="90% met" if auto["passed"] else "Below 90%"
         title=(f"{auto['percent']:.3f}% of target · {status}" if area else "No applicable side area")
         headline=QLabel("Stage 2 · "+title+f"    |    {100*reached/selected:.3f}% of original selection")
         headline.setStyleSheet("font-size: 19px; font-weight: bold")
@@ -61,24 +61,36 @@ class SideScope(QDialog):
             layout.addWidget(QLabel("Stage 4 · "+data["passage_error"]))
         cycle=data.get("cycle")
         timed=bool(cycle and "mask" in cycle)
+        path=data.get("trajectory")
+        if path:
+            verdict="90% sampled target met" if path["met"] else "Below 90% · partial candidate"
+            if path["too_close"].any():
+                verdict=f"REJECTED · nearest side sample {path['nearest_sample_mm'].min():.2f} mm · magenta <80 mm"
+                headline.setStyleSheet("font-size: 17px; font-weight: bold; color:#ff8585")
+            headline.setText(f"Stage 5 · {cycle['percent']:.2f}% · {verdict} · {cycle['seconds']:.2f} s · Preview only")
+            layout.addWidget(QLabel(f"Yellow = nozzle path relative to product · spray ON throughout · "
+                                    f"{len(path['time_s'])} poses · remaining reference time "
+                                    f"{cycle['side_budget_s']+10-cycle['seconds']:.2f} s"))
+        elif data.get("trajectory_error"):
+            layout.addWidget(QLabel("Stage 5 unavailable · "+data["trajectory_error"]))
         if cycle:
             message=f"Single arm · flange + holes reserved 10 s · {cycle['status']}"
             if "side_budget_s" in cycle:
                 message+=f" · side allowance {cycle['side_budget_s']:.2f} s (primary reach estimate)"
             if timed:
                 green=cycle["mask"]
-                message+=f" · timed hits {cycle['percent']:.2f}% / 97% in {cycle['seconds']:.2f} s"
+                message+=f" · timed hits {cycle['percent']:.2f}% / 90% in {cycle['seconds']:.2f} s"
             label=QLabel(message)
             label.setWordWrap(True)
             layout.addWidget(label)
         elif passage and data.get("passage_error"):
             layout.addWidget(QLabel("Cycle unavailable · "+data["passage_error"]))
-        layout.addWidget(QLabel(("Green = timed ray hit · Orange = missed eligible sample" if timed else
+        layout.addWidget(QLabel(("Green = timed ray hit · Red = missed target" if timed else
                                "Green = vertical IK passed · Orange = no passing vertical test at this X" if vertical
                                else "Green = distance and angle met")+
-                               " · Red = unresolved geometry · Grey = excluded rear"))
+                               (" · Grey = excluded rear" if timed else " · Red = unresolved geometry · Grey = excluded rear")))
         note=QLabel("80–150 mm, incidence ≤60°. Only rear-facing samples beyond the CAD midpoint with no clear same-side "
-                    "direction found at 80 mm are excluded. Sample estimates only. Transfers, other operations, collisions and coating quality unverified. Execution disabled.")
+                    "direction found at 80 mm are excluded. Sampled rays only. Moving IK, dynamics, other operations, collisions and coating quality unverified. Execution disabled.")
         note.setWordWrap(True)
         layout.addWidget(note)
         tabs=QTabWidget()
@@ -92,7 +104,7 @@ class SideScope(QDialog):
                    f"Conveyor {passage['speed_mm_s']:.2f} mm/s · global window {vertical['window_s']:.2f} s",
                    f"All settings {len(vertical['rows'])} · {passage['original_s']:.2f} s · axial span {passage['all_span_s']:.2f} s",
                    f"Reduced set {len(passage['settings'])} · {passage['seconds']:.2f} s · axial span {passage['span_s']:.2f} s",
-                   f"Geometry only {passage['percent']:.3f}% · 97% search · "+("minimum time within solver tolerance" if passage["optimal"] else "best found")]
+                   f"Geometry only {passage['percent']:.3f}% · 90% search · "+("minimum time within solver tolerance" if passage["optimal"] else "best found")]
             if passage["upper_percent"] is not None:
                 lines.append(f"Full-stroke area upper bound within all-settings axial span: {passage['upper_percent']:.3f}%")
             lines.extend(["One full pass per setting. No transitions, spray width, synchronized hits or collision checks.",
@@ -103,7 +115,7 @@ class SideScope(QDialog):
             if cycle:
                 timing=["Single-arm estimate · "+cycle["status"],
                         "Reference uses primary vertical IK at up to 25 mm spacing. Other work reach is unknown.",
-                        "Time from conveyor window entry. Transfer time estimated from joint endpoints.",
+                        "Time from conveyor window entry. Transfer time estimated from nominal joints or Cartesian motion.",
                         "Greedy search across screened settings. Transfers get no coverage credit."]
                 if cycle["reference_s"] is not None:
                     lo,hi=cycle["reference_s"]
@@ -139,10 +151,30 @@ class SideScope(QDialog):
         self.depth_plot=QtInteractor(self)
         tabs.addTab(self.depth_plot.interactor,"Stage 1 · X–Z depth")
         self.plot.set_background("#162330")
-        for mask,color in ((auto["excluded"],"#8996a6"),(green,"#31da87"),
-                           (auto["covered"] & ~green,"#ffa332"),
-                           (~(auto["excluded"]|auto["covered"]|green),"#ff5555")):
+        unresolved=~(auto["excluded"]|green)
+        colors=[(auto["excluded"],"#8996a6"),(green,"#31da87")]
+        if not timed:
+            colors.append((auto["covered"] & unresolved,"#ffa332"))
+            unresolved &= ~auto["covered"]
+        colors.append((unresolved,"#ff5555"))
+        for mask,color in colors:
             if mask.any():self.plot.add_points(self.xyz[mask],color=color,point_size=4)
+        if path:
+            pts=path["display_mm"]
+            self.plot.add_mesh(pv.lines_from_points(pts),color="#ffdb44",line_width=3)
+            if path["too_close"].any():
+                self.plot.add_points(pts[path["too_close"]],color="#ff55dc",point_size=6)
+            self.plot.add_points(pts[[0,-1]],color="white",point_size=10)
+            detail=QPlainTextEdit()
+            detail.setReadOnly(True)
+            lines=["Stage 5 · World TCP mm · preview only · all samples spray ON",
+                   "Time from entry (s)    X    Y    Z    Quaternion (x y z w)    Product X    Motion"]
+            for t,pos,q,x,link in zip(path["time_s"],path["world_mm"],path["world_quat_xyzw"],
+                                      path["origin_x_mm"],path["transfer"]):
+                lines.append(f"{t:.5f}    "+"    ".join(f"{n:.5f}" for n in (*pos,*q,x))+
+                             ("    transfer" if link else "    sweep"))
+            detail.setPlainText("\n".join(lines))
+            tabs.insertTab(1,detail,"Stage 5 · TCP trajectory")
         self.plot.view_xz(negative=bool(data["side_sign"]>0))
         self.plot.enable_parallel_projection()
         self.plot.reset_camera()
@@ -170,6 +202,7 @@ class SideScope(QDialog):
             with open(path,"xb") as out:
                 np.savez_compressed(out,vertices_mm=self.ctx["vertices"],faces=self.ctx["faces"],
                     product=self.ctx["product"],owner=np.where(auto["covered"],self.data["multi"]["owner"],-1),
+                    trajectory_json=json.dumps(self.data.get("trajectory"),default=lambda a:a.tolist()),
                     cycle_json=json.dumps(self.data.get("cycle"),default=lambda a:a.tolist()),
                     passage_json=json.dumps(self.data.get("passage"),default=lambda a:a.tolist()),
                     vertical_json=json.dumps(self.data.get("vertical"),default=lambda a:a.tolist()),

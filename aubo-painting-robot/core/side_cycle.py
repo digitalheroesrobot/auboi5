@@ -61,7 +61,7 @@ def cycle(data,vertices,faces,frame,surface,cone,stop,progress):
     bounds=np.asarray(v["bounds"])
     if bounds.shape!=(2,6) or not np.isfinite(bounds).all() or bounds.min()<=0:
         raise ValueError("Invalid joint limits")
-    speed=p["speed_mm_s"]
+    conveyor=p["speed_mm_s"]
     low=rows[0]["left"]-rows[0]["xmax"]
     x=v["x"]-low
     slope=np.tan(np.deg2rad(cone)/2)
@@ -76,7 +76,7 @@ def cycle(data,vertices,faces,frame,surface,cone,stop,progress):
     target=np.flatnonzero(~data["excluded"])
     w=data["weights_mm2"]
     total=float(w[target].sum())
-    contact=((x-xyz[target,0].max()-150)/speed,(x-xyz[target,0].min()+150)/speed)
+
     # Area-stratified preview. Final ranking uses all target samples and CAD rays.
     cumulative=np.cumsum(w[target])
     sample=target[np.searchsorted(cumulative,(np.arange(768)+.5)*total/768)]
@@ -89,54 +89,202 @@ def cycle(data,vertices,faces,frame,surface,cone,stop,progress):
     candidates=[]
     seen=set()
     primary=rows[0]
-    center=(x-(primary["xmin"]+primary["xmax"])/2)/speed
-    for a,b,other in slots(ref,contact):
-        for start in np.unique(np.clip([a,center-primary["seconds"]*3,center-primary["seconds"]*2],a,b)):
-            if (start,b) in seen:continue
-            seen.add((start,b))
-            progress(f"[F 4] Round spray search · side start {start:.2f} s")
-            remaining=np.ones(len(sample),bool)
-            schedule=[]
-            t=start
-            last=None
-            for _ in range(40):
-                best=None
-                ids=sample[remaining]
-                if not len(ids):break
-                for j,r in enumerate(rows):
-                    if t+r["seconds"]>b or not possible[j,remaining].any():continue
-                    for up in (True,False):
-                        q0,q1=r["ends"][::1 if up else -1]
-                        link=0. if last is None else transfer(last,q0,bounds)
-                        end=t+link+r["seconds"]
-                        if end>b:continue
-                        if best is not None and possible[j,remaining].sum()<=best[0]*max(end-t,.25):
-                            continue
-                        hit,_=hits(r,up,t+link,xyz[ids],normals[ids],x,speed,slope,24.,stop)
-                        score=hit.sum()/max(end-t,.25)
-                        if score>0 and (best is None or score>best[0]):
-                            best=score,hit,q1,end,dict(row=int(j),index=r["index"],up=up,
-                                                       transfer_s=link,start_s=t+link,end_s=end)
-                if best is None:break
-                _,hit,last,t,item=best
-                remaining[np.flatnonzero(remaining)[hit]]=False
-                schedule.append(item)
-                if not remaining.any():break
-            if schedule:candidates.append((remaining.sum(),t-start,other,schedule))
+    mid=(primary["xmin"]+primary["xmax"])/2
+    fixed=x
+    # Keep the original station and compare slower relative product motion.
+    # Tracking candidates shift the TCP in +X and require fresh IK in Stage 6.
+    for ratio in (1.,.3):
+        speed=conveyor*ratio
+        center=(fixed-mid)/conveyor if ratio==1. else sum(ref)/2
+        x=mid+center*speed
+        contact=((x-xyz[target,0].max()-150)/speed,(x-xyz[target,0].min()+150)/speed)
+        for a,b,other in slots(ref,contact):
+            for start in np.unique(np.clip([a,center-primary["seconds"]*3,center-primary["seconds"]*2],a,b)):
+                if (start,b,speed) in seen:continue
+                seen.add((start,b,speed))
+                progress(f"[F 4] Round spray search · side start {start:.2f} s")
+                remaining=np.ones(len(sample),bool)
+                schedule=[]
+                t=start
+                last=None
+                for _ in range(40):
+                    best=None
+                    ids=sample[remaining]
+                    if not len(ids):break
+                    for j,r in enumerate(rows):
+                        if t+r["seconds"]>b or not possible[j,remaining].any():continue
+                        for up in (True,False):
+                            q0,q1=r["ends"][::1 if up else -1]
+                            link=0. if last is None else transfer(last,q0,bounds)
+                            if last is not None:
+                                prev=rows[schedule[-1]["row"]]
+                                z0=prev["high" if schedule[-1]["up"] else "low"]
+                                z1=r["low" if up else "high"]
+                                cap=np.sqrt(v.get("max_speed",350.)**2-speed**2)
+                                link=max(link,1.875*np.hypot(prev["y"]-r["y"],z1-z0)/cap)
+                            end=t+link+r["seconds"]
+                            if end>b:continue
+                            if best is not None and possible[j,remaining].sum()<=best[0]*max(end-t,.25):
+                                continue
+                            hit,_=hits(r,up,t+link,xyz[ids],normals[ids],x,speed,slope,24.,stop)
+                            score=hit.sum()/max(end-t,.25)
+                            if score>0 and (best is None or score>best[0]):
+                                best=score,hit,q1,end,dict(row=int(j),index=r["index"],up=up,
+                                                           transfer_s=link,start_s=t+link,end_s=end)
+                    if best is None:break
+                    _,hit,last,t,item=best
+                    remaining[np.flatnonzero(remaining)[hit]]=False
+                    schedule.append(item)
+                    if not remaining.any():break
+                if schedule:candidates.append((remaining.sum(),t-start,other,schedule,x,speed))
     best=None
-    for _,duration,other,schedule in sorted(candidates,key=lambda c:c[:2])[:2]:
+    finalists=sorted(candidates,key=lambda c:c[:2])[:2]
+    if "base_rotation" in v:
+        progress("[F 5] Searching product-tracking vertical sweeps")
+        tracked=tracking_candidates(rows,sample,xyz,normals,ref,conveyor,low,slope,v["max_speed"],stop)
+        finalists+=sorted(tracked,key=lambda c:c[:2])[:2]
+    best_score=None
+    for _,duration,other,schedule,x,speed in finalists:
         progress("[F 4] Checking timed rays against complete CAD")
         mask=np.zeros(len(w),bool)
         for item in schedule:
-            ids=target[~mask[target]]
-            hit,origin=hits(rows[item["row"]],item["up"],item["start_s"],xyz[ids],
-                            normals[ids],x,speed,slope,5.,stop)
-            local=(origin[hit]-offset)@rot
-            for k,i in enumerate(ids[hit]):
-                if k%256==0:stop()
-                mask[i]=surface.clear_to_plane(local[k],data["points_mm"][i])
+            # For product-locked sweeps both traversals sample the same poses.
+            # Retry blocked first rays from the other end of that same sweep.
+            directions=(item["up"],not item["up"]) if speed==0 else (item["up"],)
+            for direction in directions:
+                ids=target[~mask[target]]
+                hit,origin=hits(rows[item["row"]],direction,item["start_s"],xyz[ids],
+                                normals[ids],item.get("offset_x",x),speed,slope,5.,stop)
+                local=(origin[hit]-offset)@rot
+                for k,i in enumerate(ids[hit]):
+                    if k%256==0:stop()
+                    mask[i]=surface.clear_to_plane(local[k],data["points_mm"][i])
         percent=100*float(w[mask].sum())/total
-        if best is None or (percent,-duration)>(best["percent"],-best["seconds"]):
-            best=dict(result,status="TIMED_SAMPLE_ONLY",percent=percent,seconds=duration,
-                      other_start_s=(schedule[0]["start_s"]-RESERVE if other==ref[0] else schedule[-1]["end_s"]),schedule=schedule,mask=mask)
+        candidate=dict(result,relative_speed=speed,world_x0=low+x,status="TIMED_SAMPLE_ONLY",
+                       percent=percent,seconds=duration,schedule=schedule,mask=mask,
+                       other_start_s=(schedule[0]["start_s"]-RESERVE if other==ref[0]
+                                      else schedule[-1]["end_s"]))
+        clear=True
+        if "base_rotation" in v:
+            from core.side_trajectory import trajectory,screen_proximity
+            path=trajectory(v,candidate,conveyor,frame,stop)
+            screen_proximity(path,data,frame)
+            clear=not path["too_close"].any()
+            progress(f"[F 5] Timed rays {percent:.2f}% · {path['status']}")
+        score=(clear,rank(percent,duration,schedule))
+        if best_score is None or score>best_score:
+            best_score,best=score,candidate
     return best or dict(result,status="NO_SCHEDULE_FOUND")
+
+
+def rank(percent,duration,schedule):
+    transfers=sum(i["transfer_s"] for i in schedule)
+    if percent>=90:
+        return (1,-duration,-transfers,percent)
+    return (0,percent,-duration,-transfers)
+
+
+def tracking_candidates(rows,sample,xyz,normals,ref,speed,low,slope,maximum,stop):
+    """Product-fixed vertical passes. Reposition X between sweeps.
+    Estimate transfer time in Cartesian space. Joint validation is pending.
+    """
+    from scipy.spatial.transform import Rotation
+    probes=[]
+    points=xyz[sample]
+    for j,r in enumerate(rows):
+        stop()
+        axis=np.asarray(r["axis"])
+        gap=(points[:,1]-r["y"])/axis[1]
+        nozzle=points-gap[:,None]*axis
+        ok=(gap>=79.99)&(gap<=150.01)&(nozzle[:,2]>=r["low"]-1)&(nozzle[:,2]<=r["high"]+1)
+        if not ok.any():continue
+        for x in np.unique(np.round(nozzle[ok,0]/30)*30):
+            hit,_=hits(r,True,0.,points,normals[sample],x,0.,slope,14.,stop)
+            if hit.any():probes.append((j,x,hit))
+    if not probes:return
+    mask=np.array([p[2] for p in probes])
+    index=np.array([p[0] for p in probes])
+    xs=np.array([p[1] for p in probes])
+    q=Rotation.from_quat([r["quat"] for r in rows]).as_quat()[index]
+    cost=np.array([r["seconds"] for r in rows])[index]
+    y=np.array([r["y"] for r in rows])[index]
+    z=np.array([[r["low"],r["high"]] for r in rows])[index]
+    a,b=ref
+    for power in (.6,1.,.25):
+        remaining=np.ones(len(sample),bool)
+        t=a+RESERVE
+        schedule=[]
+        last=None
+        for _ in range(50):
+            stop()
+            gain=mask@remaining.astype(float)
+            links=np.zeros_like(z)
+            if last is not None:
+                k,h=last
+                dist=np.sqrt(((xs-xs[k])**2+(y-y[k])**2)[:,None]+(z-z[k,1-h])**2)
+                angle=2*np.arccos(np.clip(abs(q@q[k]),0.,1.))
+                angle[angle<1e-6]=0.
+                # Quintic peak factor, nominal angular speed for preview only.
+                links=1.875*np.maximum(dist/min(250.,maximum-speed),angle[:,None]/2.)
+            dt=links+cost[:,None]
+            scores=np.where(t+dt<=b,gain[:,None]/dt**power,0.)
+            k,h=np.unravel_index(scores.argmax(),scores.shape)
+            if scores[k,h]<=0:break
+            j=int(index[k])
+            schedule.append(dict(row=j,index=rows[j]["index"],up=bool(h==0),
+                transfer_s=links[k,h],start_s=t+links[k,h],end_s=t+dt[k,h],offset_x=xs[k]))
+            remaining[mask[k]]=False
+            t+=dt[k,h]
+            last=k,h
+        if schedule:
+            schedule=reorder(schedule,rows,a+RESERVE,maximum-speed,stop)
+            yield remaining.sum(),schedule[-1]["end_s"]-a-RESERVE,a,schedule,0.,0.
+
+
+def reorder(schedule,rows,start,cap,stop):
+    """Reverse subsequences and their sweep directions in product coordinates.
+    Every spray witness stays fixed on the moving part. Links get no area credit.
+    """
+    from scipy.spatial.transform import Rotation
+    n=len(schedule)
+    points=[]
+    turns=[]
+    for item in schedule:
+        r=rows[item["row"]]
+        turns.append(r["quat"])
+        for z in (r["low"],r["high"]):
+            points.append([item["offset_x"],r["y"],z])
+    points=np.asarray(points)
+    q=Rotation.from_quat(turns).as_quat()
+    angle=2*np.arccos(np.clip(abs(q@q.T),0.,1.))
+    angle[angle<1e-6]=0.
+    dist=np.linalg.norm(points[:,None]-points,axis=2)
+    links=1.875*np.maximum(dist/min(250.,cap),angle.repeat(2,0).repeat(2,1)/2.)
+    path=[2*i+int(not item["up"]) for i,item in enumerate(schedule)]
+    for _ in range(n*2):
+        stop()
+        best=1e-8
+        change=None
+        for i in range(n):
+            for j in range(i,n):
+                gain=0.
+                if i:
+                    prev=path[i-1]^1
+                    gain+=links[prev,path[i]]-links[prev,path[j]^1]
+                if j+1<n:
+                    nxt=path[j+1]
+                    gain+=links[path[j]^1,nxt]-links[path[i],nxt]
+                if gain>best:
+                    best=gain
+                    change=i,j
+        if change is None:break
+        i,j=change
+        path[i:j+1]=[k^1 for k in reversed(path[i:j+1])]
+    result=[]
+    for i,k in enumerate(path):
+        item=schedule[k//2]
+        link=links[path[i-1]^1,k] if i else 0.
+        t=start+link
+        start=t+rows[item["row"]]["seconds"]
+        result.append(dict(item,up=bool(k%2==0),transfer_s=link,start_s=t,end_s=start))
+    return result

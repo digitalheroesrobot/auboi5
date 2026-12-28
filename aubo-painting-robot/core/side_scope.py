@@ -1,8 +1,8 @@
-"""F stages 1–4. Sample selected side CAD only, without generating nozzle poses."""
+"""F stages 1–5. Simulation only."""
 import numpy as np
 
 INSPECTION_ONLY=True
-LOCKED="F AUTO SIDE is limited to Stage 1 through Stage 4. Trajectory generation and validation are disabled."
+LOCKED="F AUTO SIDE is limited to Stage 1 through Stage 5. Preview only. Execution disabled."
 
 
 def require_planning():
@@ -71,7 +71,7 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,view,event,pr
     progress(f"[F 2] Automatic same-side coverage {result['auto']['percent']:.3f}%")
     if vertical_config is not None:
         if not result["auto"]["passed"]:
-            result["vertical_error"]="Stage 2 below 97% of target. Vertical screening paused."
+            result["vertical_error"]="Stage 2 below 90% of target. Vertical screening paused."
         else:
             from core.side_vertical_screen import installed
             try:
@@ -81,8 +81,8 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,view,event,pr
                 result["vertical_error"]=str(exc)
                 progress("[F 3] Unavailable · "+str(exc))
     if "vertical" in result:
-        if result["vertical"]["percent"]<97:
-            result["passage_error"]="Stage 3 below 97% of target. Combination paused."
+        if result["vertical"]["percent"]<90:
+            result["passage_error"]="Stage 3 below 90% of target. Combination paused."
         else:
             from core.side_passage import passage
             try:
@@ -93,6 +93,14 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,view,event,pr
                 result["cycle"]=cycle(result,v,f,frame,camera.surface,
                                       float(profile.get("spray_cone_angle_deg",0)),stop,progress)
                 progress("[F 4] "+result["cycle"]["status"])
+                from core.side_trajectory import trajectory,screen_proximity
+                progress("[F 5] Sampling continuous world and conveyor-relative paths")
+                try:
+                    result["trajectory"]=trajectory(result["vertical"],result["cycle"],
+                        result["passage"]["speed_mm_s"],frame,stop)
+                    screen_proximity(result["trajectory"],result,frame)
+                except ValueError as exc:
+                    result["trajectory_error"]=str(exc)
             except (ValueError,RuntimeError,ImportError) as exc:
                 stop()
                 result["passage_error"]=str(exc)
@@ -165,7 +173,7 @@ def multi_plane(points,normals,y,w,sign,frame,surface,stop,progress,rear,compare
         while rays:
             stop()
             pending=np.flatnonzero(owner<0)
-            if w[pending].sum()<=.03*total and (tilt>90 or not excluded.any()):break
+            if w[pending].sum()<=.10*total and (tilt>90 or not excluded.any()):break
             # Estimate priority only. Every accepted sample gets an exact ray.
             sample=pending[::max(1,len(pending)//1024)]
             scores=(normals[sample]@rotation.T@np.asarray(rays).T>=.5-1e-9).T@w[sample]
@@ -197,10 +205,10 @@ def multi_plane(points,normals,y,w,sign,frame,surface,stop,progress,rear,compare
         area=float(w[owner>=0].sum())
         if tilt<90:same_area=area
         progress(f"[F 2] {len(settings)} plane/direction settings · {100*area/total:.3f}% selected area")
-        if area>=.97*total and (tilt>90 or not excluded.any()):break
+        if area>=.90*total and (tilt>90 or not excluded.any()):break
     return dict(owner=owner,excluded=excluded,settings=settings,area_mm2=area,percent=100*area/total,
-                passed=bool(area>=.97*total),same_percent=100*same_area/total,
-                same_passed=bool(same_area>=.97*total))
+                passed=bool(area>=.90*total),same_percent=100*same_area/total,
+                same_passed=bool(same_area>=.90*total))
 
 
 def automatic_report(multi,w):
@@ -217,6 +225,6 @@ def automatic_report(multi,w):
     straight=[i for i in same if abs(settings[i]["spray"][1])>.999999]
     best=max(straight or same,key=lambda i:settings[i]["area_mm2"],default=None)
     return dict(covered=covered,excluded=excluded,area=area,reached=reached,
-                percent=100*reached/area if area else 0.,passed=bool(area and reached>=.97*area),
+                percent=100*reached/area if area else 0.,passed=bool(area and reached>=.90*area),
                 primary=settings[best] if best is not None else None,
                 settings=[settings[i] for i in same])

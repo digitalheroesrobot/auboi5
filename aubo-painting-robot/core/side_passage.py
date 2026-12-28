@@ -6,7 +6,7 @@ from core.side_scope import NEAR_MM,FAR_MM,clear_rays
 def passage(data,vertices,faces,frame,surface,stop,progress):
     vertical=data["vertical"]
     rows=vertical["rows"]
-    if not rows or vertical["percent"]<97:
+    if not rows or vertical["percent"]<90:
         return dict(status="STAGE_3_BELOW_TARGET",executable=False)
     x=vertical["x"]
     w=data["weights_mm2"]
@@ -76,7 +76,7 @@ def budget(rows,masks,windows,w,total,speed,stop):
     cost=np.array([r["seconds"] for r in rows])
     if not np.isfinite(cost).all() or np.any(cost<=0):raise ValueError("Invalid stroke duration")
     available=float(windows[:,1].max()-windows[:,0].min())
-    goal=.97*total
+    goal=.90*total
     def reduce(power):
         from scipy.sparse import csr_matrix
         membership=csr_matrix((np.ones(sum(map(len,masks))),np.concatenate(masks),

@@ -344,7 +344,8 @@ class Tests(unittest.TestCase):
         f=np.r_[f,f+4]
         r=analyse(v,f,[1]*4,[True]*4,[1],{1:"visible_side"},PROFILE,VIEW,threading.Event(),lambda _:None)
         m=r["multi"]
-        self.assertFalse(m["passed"])
+        self.assertTrue(m["passed"])
+        self.assertGreaterEqual(m["percent"],90.)
         self.assertLess(m["percent"],97.)
         self.assertAlmostEqual(sum(x["area_mm2"] for x in m["settings"]),m["area_mm2"])
         self.assertAlmostEqual(m["percent"],100*m["area_mm2"]/24000)
@@ -443,10 +444,10 @@ class Tests(unittest.TestCase):
             self.assertIn("model missing",r["vertical_error"])
             self.assertTrue(r["auto"]["passed"])
             self.assertFalse(r["executable"])
-            r=analyse(np.r_[v,v+[0,30,0]],np.r_[f,f+4],[1]*4,[True]*4,[1],{1:"visible_side"},
+            r=analyse(np.r_[v,v+[0,5,0]],np.r_[f,f+4],[1]*4,[True]*4,[1],{1:"visible_side"},
                       PROFILE,VIEW,threading.Event(),lambda _:None,robot_base=robot,vertical_config=({},150,350))
             self.assertEqual(run.call_count,1)
-            self.assertIn("below 97%",r["vertical_error"])
+            self.assertIn("below 90%",r["vertical_error"])
 
     def test_stage_four_time_budget(self):
         from core.side_passage import budget
@@ -481,7 +482,7 @@ class Tests(unittest.TestCase):
         self.assertAlmostEqual(result["speed_mm_s"],30.)
         self.assertAlmostEqual(result["span_s"],2.)
         self.assertFalse(result["executable"])
-        vertical["percent"]=96.
+        vertical["percent"]=89.
         self.assertEqual(run()["status"],"STAGE_3_BELOW_TARGET")
         vertical["percent"]=100.
         row["y"]=-160.

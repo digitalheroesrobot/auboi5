@@ -150,7 +150,7 @@ def screen(data,product,base,motion,speed,maximum,model,bounds,stop,progress):
     (area,_),i,ok=best
     mask=np.isin(data["multi"]["owner"],[r["index"] for r in ok])
     reference=None
-    if ok and ok[0]["index"]==main["index"] and area>=.97*data["auto"]["area"]:
+    if ok and ok[0]["index"]==main["index"] and area>=.90*data["auto"]["area"]:
         progress("[F 4] Sampling connected primary stroke reach around the selected station")
         # Register product X at the midpoint of the primary band's axial hits.
         offset=(main["xmin"]+main["xmax"])/2
@@ -165,6 +165,6 @@ def screen(data,product,base,motion,speed,maximum,model,bounds,stop,progress):
                 here=nxt
             edges.append(float((here-offset-lo)/conveyor))
         reference=edges
-    return dict(reference_s=reference,bounds=np.asarray(bounds).tolist(),x=float(grid[i]) if ok else None,rows=ok,total=len(rows),area=area,
+    return dict(base_rotation=base[:3,:3].tolist(),max_speed=float(maximum),reference_s=reference,bounds=np.asarray(bounds).tolist(),x=float(grid[i]) if ok else None,rows=ok,total=len(rows),area=area,
                 percent=100*area/data["auto"]["area"],mask=mask,
                 scanned=len({k[0] for k in cache}),window_s=(hi-lo)/conveyor)
