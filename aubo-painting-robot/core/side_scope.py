@@ -118,15 +118,20 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,view,event,pr
                         six["stages"]["6-9"]=None
                         if six["scene"]=="UNAVAILABLE":break
                         if not six["passed"]:continue
-                        progress("[F 6-8/9] Verifying continuous spray and RViz import")
+                        progress("[F 6-8/9] Running AT4 and verifying the standard RViz CSV / joints JSON")
                         try:
                             spec,_=load_model(workspace)
-                            result["replay"]=prepare(candidate,six,spec,robot_name,base,saved_bases(workspace),frame)
+                            result["at4"]=prepare(candidate,six,spec,robot_name,base,saved_bases(workspace),frame,
+                                vertical_config[0],vertical_config[2],v,f,camera.surface,event,stop,progress)
+                            result.pop("replay_error",None)
                             six["stages"]["6-9"]=True
                         except (ValueError,KeyError,RuntimeError,OSError,ImportError) as exc:
+                            stop()
                             six["passed"]=False
                             six["stages"]["6-9"]=False
                             result["replay_error"]=str(exc)
+                            progress("[F AT4] "+str(exc))
+                            continue
                         break
                 except ValueError as exc:
                     result["trajectory_error"]=str(exc)

@@ -561,6 +561,10 @@ def paint_candidate(ref, poses, check, model, limits, offset, velocity, stop, ik
         if candidate_validator is not None:
             candidate_validator(plan)
         return plan
+    # F6 clearance is bound to this exact clock and joint interpolation.
+    # A rejection must return to the outer schedule search for fresh CAD checks.
+    if ref.get("_f_locked"):
+        return certify(ref["spline"])
     if np.linalg.norm(velocity)==0 and np.linalg.norm(offset)<1e-12:
         return certify(ref["spline"])
     # The reference is identical across all proposed X positions. Cache
@@ -1139,6 +1143,47 @@ def moving_side_reference(section,source,transform,x,settings,model,timing,stop)
         _at4_immutable_conveyor_clock=all(r.get("_atx_side_conveyor_clock") is True for r in source))
 
 
+def f_side_item(group,job,source,transform,x,settings,model,timing,stop):
+    """Reconstruct F's exact compensated spline, with an independent relative TCP reference."""
+    section=job["plan"]["sections"][0]
+    t=np.asarray(section["time_s"],float)
+    q=np.asarray(section["joints_rad"],float)
+    distance=np.asarray(section["spray_mm"],float)
+    n=len(source)
+    if (not 2<=n<=30000 or t.shape!=(n,) or q.shape!=(n,6) or distance.shape!=(n,)
+            or not np.isfinite(np.c_[t,q,distance]).all() or t[0]!=0 or np.any(np.diff(t)<=0)
+            or np.any(np.diff(t)>.010000001) or abs(t[-1]-timing["window"])>1e-9
+            or abs(t[-1]-timing["nominal"])>1e-9 or np.any(distance<80-1e-7)
+            or np.any(distance>150+1e-7) or any(row.get("spray_on") is not True for row in source)):
+        raise PlanRejected("Invalid F spray, clock or joint samples")
+    local=np.array([row["nozzle_point_product"] for row in source],float)*.001
+    xyz=local@transform[:3,:3].T+transform[:3,3]
+    rot=transform[:3,:3]@Rotation.from_quat([row["quaternion_product_xyzw"] for row in source]).as_matrix()
+    poses=np.c_[xyz,Rotation.from_matrix(rot).as_quat()]
+    axis=np.asarray(settings["axis"])
+    p,r,*_=batch_fk_cpu(model,q,stop)
+    if (not np.isfinite(poses).all() or not np.isfinite(p).all() or not np.isfinite(r).all()
+            or np.max(np.linalg.norm(p-xyz-t[:,None]*axis*settings["conveyor"],axis=1))>1e-6
+            or np.max(abs(r-rot))>1e-6):
+        raise PlanRejected("F moving TCP does not match live FK")
+    spline=BPoly.from_power_basis(CubicSpline(t,q,bc_type="natural"))
+    ref=dict(times=t,positions=q,spline=spline,duration=t[-1],paint=True,
+             cruise_speed=timing["speed"],ramp=0.,speed_profile=SIDE_ADAPTIVE_PROFILE,
+             side_max_speed=min(SIDE_MAX_SPEED_M_S,settings["paint_speed"]),
+             _at4_moving_side=True,_at4_immutable_conveyor_clock=True,
+             _at4_ordered_source_times=t,_f_locked=True)
+    def check(i,alpha,joints,point,rotation):
+        stop()
+        # F uses the measured first-hit depth at each source, including links.
+        # The GUI repeats full CAD ray/gun checks on every exported sample.
+        if not np.isfinite(point).all() or not np.isfinite(rotation).all():
+            raise PlanRejected("Nonfinite F sample")
+        if np.linalg.norm(point-(xyz[i]+alpha*(xyz[i+1]-xyz[i])))>.0005:
+            raise PlanRejected("F sample left its source segment")
+    return dict(group=group,stroke=1,x=x,start_x=x,end_x=timing["end_x"],rows=n,
+                ref=ref,speed=timing["speed"],poses=poses,check=check)
+
+
 def prepare(groups, model, limits, settings, stop, log=lambda _:None, *, footprint_mesh=None):
     """Build one timed, compensated-pose proposal per complete ATX/AT2 stroke.
 
@@ -1167,6 +1212,11 @@ def prepare(groups, model, limits, settings, stop, log=lambda _:None, *, footpri
         if any(int(r.get("_repeat_count",1))!=1 or not r.get("spray_on",True) for r in source):
             raise PlanRejected("AT4 does not yet support repeated or explicit spray-off source strokes")
         timing=atx_timing(source,x,settings)
+        if job["plan"].get("status")=="F6_CHECKED_SPLINE":
+            if len(groups)!=1 or aubo_context() is None:
+                raise PlanRejected("F requires a single AUBO side group")
+            prepared.append(f_side_item(g["group_id"],job,source,transform,x,settings,model,timing,stop))
+            continue
         corridor=side_corridor(source,transform,x,settings["axis"])
         baseline_first=any(r.get("_atx_side_baseline_first") for r in source)
         if baseline_first:

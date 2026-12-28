@@ -87,7 +87,7 @@ class SideScope(QDialog):
                     checks[4]+=f" {min(six['margin_deg']):.3f}° (required {six['reserve_deg']:.2f}°)"
                     checks[5]+=f" {max(six['velocity_ratio']):.2%} / {max(six['acceleration_ratio']):.2%}"
                 if "conveyor_mm_s" in six:checks[6]+=f" {six['conveyor_mm_s']:.3f} mm/s"
-                checks.extend(["6-8 · Continuous spray","6-9 · RViz round trip"])
+                checks.extend(["6-8 · Continuous spray","6-9 · AT4 + RViz import"])
                 states={True:"PASS",False:"FAIL",None:"UNCHECKED"}
                 checks=[row+" "+states[six["stages"].get(row[:3])] for row in checks]
                 banner=QLabel(("6-1 … 6-9 · Sample checks passed · " if six["passed"] else
@@ -238,8 +238,8 @@ class SideScope(QDialog):
         else:self.depth_plot.add_text("No direct line of sight")
         if data.get("replay_error"):
             layout.addWidget(QLabel(data["replay_error"]))
-        if "replay" in data:
-            export=QPushButton("Save F CSV + joints JSON for RViz Replay")
+        if "at4" in data:
+            export=QPushButton("Save AT4 CSV + joints JSON for RViz Replay")
             export.clicked.connect(self.save_replay)
             layout.addWidget(export)
         save=QPushButton("Save local inspection data · includes CAD (.npz)")
@@ -250,13 +250,13 @@ class SideScope(QDialog):
         layout.addWidget(button)
 
     def save_replay(self):
-        from core.side_replay import write_pair
-        file,_=QFileDialog.getSaveFileName(self,"RViz Replay","F_side.csv","CSV (*.csv)")
+        from core.trajectory_4 import save_at4_exports
+        file,_=QFileDialog.getSaveFileName(self,"AT4 export","F_side_AT4.csv","CSV (*.csv)")
         if file:
             try:
-                write_pair(file,self.data["replay"])
+                save_at4_exports(file,self.data["at4"])
                 QMessageBox.information(self,"RViz Replay","Load the CSV for "+self.ctx["robot"]+" and keep its .joints.json beside it.")
-            except (OSError,ValueError) as exc:
+            except (OSError,ValueError,RuntimeError) as exc:
                 QMessageBox.warning(self,"RViz Replay",str(exc))
 
     def save_inspection(self):

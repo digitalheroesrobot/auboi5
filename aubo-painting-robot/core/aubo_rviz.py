@@ -185,7 +185,7 @@ def target_pose_lines(track,base):
         points=group.target_xyz@base[:3,:3].T+base[:3,3]
         for a,b in zip(points[:-1],points[1:]):lines.extend((a,b))
         if group.target_quat is None:continue
-        frames=base[:3,:3]@Rotation.from_quat(group.target_quat).as_matrix()
+        frames=base[:3,:3]@Rotation.from_quat(group.target_quat.copy()).as_matrix()
         # Display only a representative subset of actual CSV poses, never
         # decimate the target trajectory or the data used for validation.
         distance=np.r_[0.,np.cumsum(np.linalg.norm(np.diff(points,axis=0),axis=1))]

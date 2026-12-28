@@ -1,73 +1,79 @@
-"""F6-8 continuous spray and F6-9 offline RViz round trip. No controller output."""
-import csv
-import json
-import tempfile
+"""Hand a checked F spline to AT4. Only AT4 can produce a replay export."""
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from core.aubo_replay import _chain, load_track
-from core.trajectory_4 import AT4_WAYPOINT_COLUMNS
+from core.aubo_replay import _chain,load_track
+from core.aubo_workplace import require_signature
+from core.side_motion import conveyor
+from core.trajectory_4 import run_at4
 from auboi5_painting_moveit.tcp import model_identity
 
 
-def prepare(path, report, spec, station, base, bases, product):
-    from core.aubo_workplace import require_signature
-    from core import compute_backend
-    from core.side_motion import bounds
-    from types import SimpleNamespace
-    from core.aubo_preview import joint_bounds
+def job(path,report,spec,station,base,bases,product,motion,maximum):
     require_signature(report,station,base,bases)
+    speed=conveyor(path,product,motion)
     t=np.asarray(path["time_s"],float)
+    t=t-t[0]
     x=path["origin_x_mm"]/1000.
-    q=report["joints_rad"]
     spray=np.asarray(path["spray_on"])
     if (not report["passed"] or report["scene"]!="CLEAR_AT_SAMPLES"
-            or not all(report["stages"].get(f"6-{i}") is True for i in range(1,8))
+            or not all(report["stages"].get(f"6-{i}") is True for i in range(1,9))
             or report["robot_model_sha256"]!=model_identity(spec)
-            or not path["met"] or spray.shape!=t.shape or spray.dtype!=bool or not spray.all()):
+            or speed!=report["conveyor_mm_s"] or not path["met"]
+            or spray.shape!=t.shape or spray.dtype!=bool or not spray.all()):
         raise ValueError("F requires a cleared, continuous spray-on trajectory")
-    lo,hi=np.asarray(joint_bounds(spec)).T
-    curve,check=bounds(t,q,SimpleNamespace(lower=lo,upper=hi),spec)
-    if not check["position_ok"] or not check["dynamics_ok"]:
-        raise ValueError("F spline limits changed")
-    xyz=(path["world_mm"]/1000.-base[:3,3])@base[:3,:3]
-    rot=Rotation.from_matrix(base[:3,:3]).inv()*Rotation.from_quat(path["world_quat_xyzw"])
-    group=dict(group_id="F_SIDE",phase="PAINT",robot_name=station,robot_family="aubo_i5_proxy",
-        robot_model_sha256=model_identity(spec),model_signature=_chain(spec)[1],
-        workplace_sha256=report["workplace_sha256"],joint_names=list(spec["joints"]),
-        robot_base_frame=spec["base"],validation_scope="F_SIDE_SIMULATION",
-        product_matrix=np.asarray(product).tolist(),interpolation="QUINTIC_HERMITE_Q_V_A",
-        spray_state_semantics="FOLLOWING_INTERVAL",live_dynamics_passed=True,executable=False,
-        execution_preflight_required=True,sampled_collision_validation_only=True,
-        conveyor_mm_s=report["conveyor_mm_s"],time_s=t.tolist(),world_x_m=x.tolist(),
-        joints=q.tolist(),joint_velocity_rad_s=curve(t,1).tolist(),
-        joint_acceleration_rad_s2=curve(t,2).tolist(),poses=np.c_[xyz,rot.as_quat()].tolist(),
-        spray_on=[1]*(len(t)-1)+[0])  # final knot has no following interval
-    with tempfile.TemporaryDirectory() as tmp:
-        file=Path(tmp)/"F.csv"
-        write_pair(file,group)
-        replay=load_track(file,station,spec,group["conveyor_mm_s"],base,bases,product=product)
-        mid=t[:-1]+np.diff(t)/2
-        if not np.allclose(replay.spline(mid),curve(mid),atol=1e-10,rtol=0):
-            raise ValueError("F replay changed the checked spline")
-    return group
+    local=(path["display_mm"]-1000*product[:3,3])@product[:3,:3]
+    quat=(Rotation.from_matrix(product[:3,:3]).inv()*
+          Rotation.from_quat(path["world_quat_xyzw"])).as_quat()
+    mean=np.linalg.norm(np.diff(local,axis=0),axis=1).sum()/t[-1]
+    rows=[dict(nozzle_point_product=p,quaternion_product_xyzw=r,spray_on=True,
+               _atx_target_speed_mm_s=mean,_atx_end_x_m=x[-1],_atx_window_s=t[-1],
+               _atx_painting_time_s=t[-1],_atx_calculated_speed=True)
+          for p,r in zip(local,quat)]
+    transform=np.linalg.inv(base)@product
+    axis=base[0,:3].copy()
+    current=product[0,3]
+    start=transform.copy()
+    start[:3,3]+=axis*(x[0]-current)
+    plan=dict(status="F6_CHECKED_SPLINE",robot=station,world_x_m=x[0],frame=spec["base"],
+              joint_names=list(spec["joints"]),model_signature=_chain(spec)[1],
+              robot_model_sha256=report["robot_model_sha256"],workplace_sha256=report["workplace_sha256"],
+              sections=[dict(time_s=t,joints_rad=report["joints_rad"],spray_mm=path["spray_mm"])])
+    group=dict(group_id=1,selected_x_m=x[0],validated_job=dict(source_records=rows,
+               plan=plan,approved_tilt_deg=0.,robot_product_transform=start))
+    settings=dict(conveyor=speed/1000.,axis=axis,current_x=current,
+                  x_min=motion["workspace_x_min_m"],x_max=motion["workspace_x_max_m"],
+                  paint_speed=min(350.,maximum)/1000.,nominal_mm=float(np.median(path["spray_mm"])),
+                  scale=.001,velocity_scale=1.,acceleration_scale=1.)
+    return group,transform,settings
 
 
-def write_pair(file,group):
-    file=Path(file)
-    companion=Path(str(file)+".joints.json")
-    if file.suffix.lower()!=".csv" or file.exists() or companion.exists():
-        raise ValueError("Choose a new CSV filename for both replay files")
-    with companion.open("x",encoding="utf-8") as out:
-        json.dump([group],out,allow_nan=False)
-    try:
-        with file.open("x",newline="",encoding="utf-8") as out:
-            writer=csv.writer(out)
-            writer.writerow(AT4_WAYPOINT_COLUMNS+("spray_on",))
-            for t,x,pose,on in zip(group["time_s"],group["world_x_m"],group["poses"],group["spray_on"],strict=True):
-                writer.writerow([t,x,*pose,group["group_id"],on])
-    except Exception:
-        companion.unlink()
-        raise
+def prepare(path,report,spec,station,base,bases,product,motion,maximum,vertices,faces,
+            surface,event,stop,progress):
+    from core.side_validation import clearance,gun_test
+    group,transform,settings=job(path,report,spec,station,base,bases,product,motion,maximum)
+    directory=Path(__file__).resolve().parents[2]/"reachability"
+    output=run_at4([group],np.asarray(vertices)*.001,faces,transform,settings,directory,
+                   stop_event=event,progress_callback=progress,robot_name=station)
+    stop()
+    csv,joints,_=output["_export_payload"]
+    with TemporaryDirectory() as tmp:
+        file=Path(tmp)/"side.csv"
+        file.write_bytes(csv)
+        Path(str(file)+".joints.json").write_bytes(joints)
+        track=load_track(file,station,spec,report["conveyor_mm_s"],base,bases,product=product)
+    if len(track.groups)!=1 or not track.groups[0].paint:
+        raise ValueError("Expected a single continuous AT4 painting group")
+    g=track.groups[0]
+    world=g.target_xyz@base[:3,:3].T+base[:3,3]
+    world[:,0]+=product[0,3]-g.world_x
+    turns=Rotation.from_matrix(base[:3,:3])*Rotation.from_quat(g.target_quat.copy())
+    checked=dict(display_mm=1000*world,world_quat_xyzw=turns.as_quat(),met=True)
+    clearance(checked,product,surface,stop)
+    if not checked["met"] or gun_test(checked,product,surface,stop).any():
+        raise ValueError("AT4 dense samples failed F spray or gun clearance")
+    stop()
+    return output

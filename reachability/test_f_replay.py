@@ -7,7 +7,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 from test_d1_vertical import fixture,Scene
 from Axial_IK import AxialIK
-from core.side_replay import prepare,write_pair
+from core.side_replay import job
 from core.aubo_replay import load_track
 from core.aubo_workplace import signature,STATIONS
 from auboi5_painting_moveit.tcp import model_identity
@@ -29,27 +29,67 @@ class ReplayTest(unittest.TestCase):
         self.p,self.r=map(np.array,zip(*(self.model.fk(q)[:2] for q in self.q)))
         self.path=dict(met=True,spray_on=np.ones(5,bool),time_s=self.t,origin_x_mm=100+30*self.t,
             world_mm=1000*self.p,world_quat_xyzw=Rotation.from_matrix(self.r).as_quat())
+        self.path.update(display_mm=self.path["world_mm"]-self.path["origin_x_mm"][:,None]*[1,0,0],spray_mm=np.full(5,110.))
         self.report=dict(passed=True,scene="CLEAR_AT_SAMPLES",conveyor_mm_s=30.,joints_rad=self.q,
-            stages={f"6-{i}":True for i in range(1,8)},robot_model_sha256=model_identity(self.spec),
+            stages={f"6-{i}":True for i in range(1,9)},robot_model_sha256=model_identity(self.spec),
             workplace_sha256=signature("robot1",self.base,self.bases))
 
     def export(self):
-        return prepare(self.path,self.report,self.spec,"robot1",self.base,self.bases,np.eye(4))
+        return job(self.path,self.report,self.spec,"robot1",self.base,self.bases,np.eye(4),
+                   dict(workspace_x_min_m=.1,workspace_x_max_m=1.,workspace_conveyor_speed_mm_s=30.),350.)
 
     def test_roundtrip(self):
-        group=self.export()
-        self.assertFalse(group["executable"])
-        with tempfile.TemporaryDirectory() as directory:
+        import json
+        from AT4_Planner import prepare,schedule_paint_only,export_csv,PlanRejected
+        from core.trajectory_4 import save_at4_exports,AT4_WAYPOINT_COLUMNS
+        group,transform,settings=self.export()
+        limits=[np.ones(6),2*np.ones(6),np.full(6,np.inf)]
+        with patch("AT4_Planner.aubo_context",return_value={"station":"robot1"}):
+            prepared=prepare([group],self.model,limits,settings,lambda:None)
+        def schedule(valid):
+            return schedule_paint_only(prepared,self.model,limits,settings,lambda x,q:valid)
+        with self.assertRaises(PlanRejected):schedule(False)
+        phases,selected=schedule(True)
+        with tempfile.TemporaryDirectory() as directory, \
+             patch("AT4_Planner.joint_count",return_value=6), \
+             patch("core.aubo_workplace.saved_bases",return_value=self.bases), \
+             patch("core.aubo_motion.export_identity",return_value=(list(self.spec["joints"]),model_identity(self.spec))):
+            raw=Path(directory)/"result.csv"
+            export_csv(raw,phases,self.model,selected)
+            plan=group["validated_job"]["plan"]
+            phase=dict(phase="PAINT",group=1,stroke=1,start_s=0.,end_s=self.t[-1],
+                       start_x_m=.1,end_x_m=.1012,target_mm_s=phases[0][2]["speed"]*1000,
+                       validation_scope="PAINT_ONLY_SIMULATION",execution_preflight_required=True,
+                       **{k:plan[k] for k in ("robot_model_sha256","joint_names","model_signature","workplace_sha256")})
+            output=dict(phases=[phase],csv=raw.read_bytes(),robot_name="robot1")
+            from core.trajectory_4 import build_at4_export_payload
+            from core.side_replay import prepare as finish
+            from threading import Event
+            output["_export_payload"]=build_at4_export_payload(output)
+            class Surface:
+                def first_hit(self,p,end):return p+(end-p)*110/150.001,0
+                def closest_point(self,p):return None,None,110.
+                def collides(self,p,axis):return False
+            with patch("core.side_replay.run_at4",return_value=output) as worker:
+                done=finish(self.path,self.report,self.spec,"robot1",self.base,self.bases,np.eye(4),
+                            dict(workspace_x_min_m=.1,workspace_x_max_m=1.,workspace_conveyor_speed_mm_s=30.),
+                            350.,[],[],Surface(),Event(),lambda:None,lambda _:None)
+                worker.assert_called_once()
+                self.assertIs(done,output)
             file=Path(directory)/"side.csv"
-            write_pair(file,group)
-            def load(speed=30.,product=np.eye(4)):
-                return load_track(file,"robot1",self.spec,speed,self.base,self.bases,product=product)
+            _,companion,_=save_at4_exports(file,output)
+            self.assertEqual(file.read_text().splitlines()[0],",".join(AT4_WAYPOINT_COLUMNS))
+            self.assertEqual(companion,Path(str(file)+".joints.json"))
+            self.assertFalse(json.loads(companion.read_text())[0]["executable"])
+            def load(speed=30.):
+                return load_track(file,"robot1",self.spec,speed,self.base,self.bases,product=np.eye(4))
             track=load()
             self.assertTrue(track.sample(.10045)[2])
             np.testing.assert_allclose(track.sample(.10045)[0],self.q[1:3].mean(axis=0))
             with self.assertRaises(ValueError):load(31.)
-            with self.assertRaises(ValueError):load(product=np.zeros((4,4)))
-            with self.assertRaises(ValueError):write_pair(file,group)
+            with self.assertRaises(ValueError):save_at4_exports(file,output)
+            companion.unlink()
+            with self.assertRaises(ValueError):load()
         self.path["spray_on"][2]=False
         with self.assertRaises(ValueError):self.export()
 
