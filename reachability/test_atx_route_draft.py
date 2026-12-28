@@ -311,6 +311,7 @@ class PartialBoreDraftTests(unittest.TestCase):
         self.assertEqual({r["group_id"] for r in hole_rows},{2})
         self.assertEqual({r["stroke_id"] for r in hole_rows},{0})
         self.assertTrue(all(r["spray_on"] and r[BATCH]==sparse[0][BATCH] for r in hole_rows))
+        self.assertEqual({r["surface_point_source"] for r in hole_rows},{"INTERNAL_BORE_SURFACE"})
         self.assertEqual(confirmed_x(hole_rows,.8),.405)
         # Every selected control survives, and the missing arc is filled only
         # by the checked full-mesh SPRAY-ON connector.
