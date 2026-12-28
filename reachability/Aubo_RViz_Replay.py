@@ -29,7 +29,7 @@ import yaml
 from core.aubo_preview import load_model, link_transforms
 from core.aubo_replay import STATIONS, load_track, clock, preview_clock, preview_boundaries, preview_time
 from core.aubo_replay_approach import approach_key,accept_prepared_approach
-from core.aubo_rviz import DOMAIN, station_frame, station_urdf, base_matrix, root_matrix, replay_pose, rviz_config, ExactReplayTF, tcp_residual, WORLD_AXES_TOPIC, world_axes_markers, TARGET_TOPIC, TRACE_TOPIC, ActualTrace, trajectory_markers, WORKPLACE_TOPIC, workplace_markers
+from core.aubo_rviz import DOMAIN, station_frame, station_urdf, base_matrix, replay_pose, rviz_config, ExactReplayTF, tcp_residual, WORLD_AXES_TOPIC, world_axes_markers, TARGET_TOPIC, TRACE_TOPIC, ActualTrace, trajectory_markers, WORKPLACE_TOPIC, workplace_markers
 from core.aubo_cell_collision import CellGuard,track_digest
 
 
@@ -93,9 +93,8 @@ def run(directory):
     from rclpy.qos import QoSProfile, DurabilityPolicy
     from ament_index_python.packages import get_package_prefix
     from sensor_msgs.msg import JointState
-    from geometry_msgs.msg import TransformStamped, Point
+    from geometry_msgs.msg import Point
     from visualization_msgs.msg import Marker, MarkerArray
-    from tf2_ros import StaticTransformBroadcaster
     from tf2_msgs.msg import TFMessage
 
     event("progress",percent=8,message="Checking installed AUBO model and replay settings")
@@ -197,23 +196,12 @@ def run(directory):
             for s in STATIONS:
                 params = directory/f"{s}.yaml"
                 params.write_text(yaml.safe_dump({f"/{s}/robot_state_publisher":{"ros__parameters":{
-                    "robot_description":station_urdf(model,s,mesh_path=mesh_path),"publish_frequency":100.,
+                    "robot_description":station_urdf(model,s,mesh_path=mesh_path,world_base=bases[s]),"publish_frequency":100.,
                     "use_sim_time":False}}}))
                 launch("robot_state_publisher","robot_state_publisher",
                        ["--ros-args","-r",f"__ns:=/{s}","--params-file",str(params)])
                 pubs[s]=node.create_publisher(JointState,f"/{s}/joint_states",10)
-            static = StaticTransformBroadcaster(node)
-            transforms = []
-            for s in STATIONS:
-                mat = root_matrix(model,bases[s])
-                tf = TransformStamped()
-                tf.header.frame_id = "world"
-                tf.child_frame_id = station_frame(s,model["root"])
-                tf.header.stamp = node.get_clock().now().to_msg()
-                tf.transform.translation.x,tf.transform.translation.y,tf.transform.translation.z = map(float,mat[:3,3])
-                tf.transform.rotation.x,tf.transform.rotation.y,tf.transform.rotation.z,tf.transform.rotation.w = map(float,Rotation.from_matrix(mat[:3,:3]).as_quat())
-                transforms.append(tf)
-            static.sendTransform(transforms)
+            # The three state publishers own the fixed world mounts via URDF.
             # A single TF collector avoids duplicate subscription backlog.
             # Every probe arms its exact timestamp before sending joint states.
             exact_tf=ExactReplayTF(model)

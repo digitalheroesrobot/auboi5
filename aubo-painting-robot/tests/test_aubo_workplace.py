@@ -16,17 +16,34 @@ class WorkplaceTests(unittest.TestCase):
             "robot2":{"position":[.395,-.5,.5],"rpy_deg":[0,0,60.]},
             "robot3":{"position":[1.7,-.45,.8],"rpy_deg":[0,0,90.]}}}
 
-    def test_migrate_only_orientation_and_preserve_operator_edits(self):
+    def test_migrate_default_mount_and_preserve_operator_edits(self):
         old=self.settings();new=migrate_settings(old)
         for name,yaw in (("robot1",0),("robot2",180),("robot3",180)):
             a=old["robots"][name];b=new["robots"][name]
-            self.assertEqual(a["position"],b["position"])
+            self.assertEqual([.94,.64,.8] if name=="robot1" else a["position"],b["position"])
             self.assertEqual(b["rpy_deg"],[0,0,yaw])
             # Actual AUBO nominal nozzle local -Y points toward conveyor Y=0.
             direction=station_matrix(b)[:3,:3]@[0.,-1.,0.]
             self.assertLess(direction[1]*b["position"][1],0)
         new["robots"]["robot2"]["rpy_deg"]=[0,0,170]
         self.assertEqual(migrate_settings(new),new)
+
+    def test_existing_station_upgrade_once(self):
+        from copy import deepcopy
+        saved=migrate_settings(self.settings())
+        saved["aubo_workplace_version"]=1
+        saved["robots"]["robot1"]["position"][1]=.655
+        saved["robots"]["robot2"]["rpy_deg"][2]=127.
+        saved["product_world"]={"position":[.59,.005,1.2]}
+        expected=deepcopy(saved)
+        expected["aubo_workplace_version"]=2
+        expected["robots"]["robot1"]["position"][1]=.640
+        self.assertEqual(migrate_settings(saved),expected)
+        saved["robots"]["robot1"]["rpy_deg"][2]=20.
+        custom=migrate_settings(saved)
+        self.assertEqual(custom["robots"],saved["robots"])
+        custom["robots"]["robot1"]["rpy_deg"][2]=0.
+        self.assertEqual(migrate_settings(custom),custom)
 
     def test_archived_aubo_initial_tcp_faces_inward_below_ceiling(self):
         fixture=os.environ.get("AUBO_TEST_MODEL_DIR")
@@ -121,6 +138,7 @@ class ReplayWallTests(unittest.TestCase):
         model=dict(urdf=xml+'</robot>',root="base_link",base="base_link",joints=joints,
                    initial=dict.fromkeys(joints,0.))
         settings=migrate_settings(WorkplaceTests().settings())
+        settings["robots"]["robot1"]["position"][1]=.655
         original=deepcopy(settings)
         new,why,gap=replay_wall_proposal(model,None,settings,None)
         self.assertIn("0.7524",why)

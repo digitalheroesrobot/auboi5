@@ -1,7 +1,7 @@
 """World-frame AUBO installation and fixed workcell collision boundaries.
 
-The room geometry is shared by MoveIt and RViz. No robot base translations
-are migrated; only inherited OpenArmX orientations are replaced once.
+The room geometry is shared by MoveIt and RViz. Only the legacy Robot 1 default
+mount moves inward during the version 2 settings upgrade.
 """
 import copy
 import hashlib
@@ -12,7 +12,8 @@ import xml.etree.ElementTree as ET
 import numpy as np
 from core.world_pose import world_rpy_to_rotation_matrix
 
-VERSION=1
+VERSION=1  # Geometry signature format. Actual base matrices are signed below.
+SETTINGS_VERSION=2
 STATIONS=("robot1","robot2","robot3")
 SIDE_X=(0.,5.1)
 SIDE_Y=.75
@@ -37,19 +38,27 @@ def validate_base(value):
 def migrate_settings(settings):
     """Proposed upright installation, zero-joint nozzle points inward."""
     result=copy.deepcopy(settings)
-    if result.get("aubo_workplace_version")==VERSION:return result
-    for s in STATIONS:
-        pose=result["robots"][s]
-        position=np.asarray(pose["position"],float)
-        if position.shape!=(3,) or not np.isfinite(position).all():raise ValueError("Invalid station position")
-        pose["rpy_deg"]=[0.,0.,0. if position[1]>=0 else 180.]
-    result["aubo_workplace_version"]=VERSION
+    version=result.get("aubo_workplace_version")
+    if version==SETTINGS_VERSION:return result
+    if version not in (None,1):raise ValueError("Unknown AUBO workplace settings version")
+    first=result["robots"]["robot1"]
+    legacy=(list(first["position"])==[.94,.655,.8] and
+            list(first["rpy_deg"])==([0.,0.,180.] if version is None else [0.,0.,0.]))
+    if version is None:
+        for s in STATIONS:
+            pose=result["robots"][s]
+            position=np.asarray(pose["position"],float)
+            if position.shape!=(3,) or not np.isfinite(position).all():raise ValueError("Invalid station position")
+            pose["rpy_deg"]=[0.,0.,0. if position[1]>=0 else 180.]
+    if legacy:
+        first["position"]=[.94,.640,.8]
+    result["aubo_workplace_version"]=SETTINGS_VERSION
     return result
 
 def saved_bases(workspace):
     path=Path(workspace)/"aubo-painting-robot/config/world_robot_settings.json"
     settings=json.loads(path.read_text())
-    if settings.get("aubo_workplace_version")!=VERSION:
+    if settings.get("aubo_workplace_version")!=SETTINGS_VERSION:
         raise ValueError("Restart AUBO Control Station to initialize the workplace settings")
     return {s:station_matrix(settings["robots"][s]) for s in STATIONS}
 

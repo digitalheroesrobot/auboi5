@@ -33,7 +33,7 @@ class AuboWindow(MainWindow):
             self._refresh_selected_robot_pose_display()
             self._atx_handoff=None
             self._confirmed_x_export_state=None
-            self.status_bar.showMessage("AUBO workplace initialized: base XYZ preserved, inward upright orientations. Regenerate ATX–AT4.",20000)
+            self.status_bar.showMessage("AUBO installation updated. Verify Robot 1 Y before use. Regenerate ATX–AT5 if mounts changed.",20000)
         self.product_file_settings = QSettings("DigitalHeroesRobot","AuboI5PaintingRobot")
         # The live simulation profile already applies the requested 5% margin.
         # Migrate the old AUBO defaults once; future explicit user settings

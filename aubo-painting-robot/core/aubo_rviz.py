@@ -19,7 +19,7 @@ def station_frame(station, link):
     return f"{station}_{link}"
 
 
-def station_urdf(model, station, *, mesh_path=None):
+def station_urdf(model, station, *, mesh_path=None, world_base=None):
     """Prefix link names in the actual URDF so RViz and TF cannot collide.
 
     Joint names remain the authentic six vendor names in private namespaces.
@@ -44,6 +44,19 @@ def station_urdf(model, station, *, mesh_path=None):
         for tag in ("parent", "child"):
             element = joint.find(tag)
             element.set("link", station_frame(station, element.get("link")))
+    if world_base is not None:
+        from scipy.spatial.transform import Rotation
+        from core.aubo_workplace import validate_base
+        # Keep the vendor root-to-base transform intact. Compose its inverse
+        # once so that the physical base, not the URDF root, lands at the mount.
+        mount = root_matrix(model, validate_base(world_base))
+        rpy = Rotation.from_matrix(mount[:3,:3]).as_euler("xyz")
+        ET.SubElement(robot, "link", name="world")
+        fixed = ET.SubElement(robot, "joint", name=station_frame(station,"cell_mount"), type="fixed")
+        ET.SubElement(fixed, "parent", link="world")
+        ET.SubElement(fixed, "child", link=station_frame(station,model["root"]))
+        ET.SubElement(fixed, "origin", xyz=" ".join(map(str,mount[:3,3])),
+                      rpy=" ".join(map(str,rpy)))
     return ET.tostring(robot, encoding="unicode")
 
 

@@ -242,3 +242,21 @@ class NozzleReplayTests(unittest.TestCase):
         self.assertEqual(model["urdf"].count(SPRAYER_MESH_URI),2)
         with self.assertRaises(FileNotFoundError):
             station_urdf(model,STATIONS[0],mesh_path=lambda _:mesh.with_suffix(".missing"))
+
+    def test_description_mount_includes_vendor_root_offset_once(self):
+        from core.aubo_workplace import migrate_settings,station_matrix
+        import json
+        settings=migrate_settings(json.loads((ROOT/"config/world_robot_settings.json").read_text()))
+        xml='<robot name="i5"><link name="world"/><link name="base_link"/><joint name="vendor" type="fixed"><parent link="world"/><child link="base_link"/><origin xyz=".01 -.04 .2" rpy="0 0 .4"/></joint>'
+        names=[f"j{i}" for i in range(6)]
+        parent="base_link"
+        for name in names:
+            xml+=f'<link name="{name}"/><joint name="{name}" type="revolute"><parent link="{parent}"/><child link="{name}"/><limit lower="-3" upper="3"/></joint>'
+            parent=name
+        model=dict(root="world",base="base_link",urdf=xml+"</robot>",joints=names,initial=dict.fromkeys(names,0.))
+        for station in STATIONS:
+            mount=station_matrix(settings["robots"][station])
+            description=station_urdf(model,station,world_base=mount)
+            frames=link_transforms(dict(model,urdf=description,base="world"),np.zeros(6))
+            np.testing.assert_allclose(frames[station+"_base_link"],mount,atol=1e-12)
+            self.assertEqual(description.count('<parent link="world"'),1)
