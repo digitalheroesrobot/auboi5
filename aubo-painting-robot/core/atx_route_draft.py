@@ -1038,6 +1038,8 @@ def finish_sparse_groups(records,vertices,faces,labels,allowed,profile,spacing,t
         curvature_surface=curvature_surface_route(route,strokes)
         separate_bore_arcs=len(strokes)>1 and any(s.get("internal") for s in strokes)
         if separate_bore_arcs:
+            if not all(s.get("internal") for s in strokes):
+                raise ValueError("ATX group mixes internal-bore and exterior strokes; separate the Hole method.")
             if search is None:
                 raise ValueError("Hole method requires a full-mesh connector for its separate bore arcs.")
             strokes=_join_internal_strokes(strokes,search)
