@@ -188,9 +188,26 @@ def _merge_method_guides(method, entries, vertices, faces, labels, allowed,
 def generate(vertices,faces,labels,allowed,selected,profile,spacing,groups,methods,views,stop,progress,
              side_view=None,side_conveyor=None,side_pattern="vertical",tilt_deg=45.):
     from core.standard_target_preview import build_standard_target_preview
-    from core.standard_special_patterns import SPECIAL_METHODS
+    from core.standard_special_patterns import SPECIAL_METHODS,FLANGE_METHODS
     special=sorted(p for p in selected if methods[p] in SPECIAL_METHODS)
     if not special:return [],[],dict(groups),dict(methods)
+    groups=dict(groups)
+    # Normalize all selected Flange front/rim patches BEFORE guide design so
+    # an adjacent front and rim can be generated as one exact offset path.
+    # Reuse an exclusive existing ID; otherwise allocate a stable fresh ID.
+    flange_patches={p for p in special if methods[p] in FLANGE_METHODS}
+    if flange_patches:
+        candidate_ids={int(groups[p]) for p in flange_patches}
+        other_ids={int(g) for p,g in groups.items() if int(p) not in flange_patches}
+        candidate=next(iter(candidate_ids)) if len(candidate_ids)==1 else None
+        if candidate is not None and candidate not in other_ids:
+            flange_group=candidate
+        else:
+            flange_group=max((int(g) for g in groups.values()),default=0)+1
+            while flange_group in other_ids or flange_group in candidate_ids:
+                flange_group+=1
+        for patch in flange_patches:
+            groups[patch]=flange_group
     class Cancellation:
         def is_set(self):
             stop()
