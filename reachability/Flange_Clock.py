@@ -1,8 +1,9 @@
 """Numerical AT2 proposals for a fixed-duration circular face pass."""
 import numpy as np
-from scipy.interpolate import CubicSpline
+from numpy.polynomial.legendre import leggauss
+from scipy.interpolate import BPoly, CubicSpline, PchipInterpolator
 from scipy.ndimage import gaussian_filter1d
-from scipy.optimize import linprog
+from scipy.optimize import brentq, linprog
 from scipy.sparse import coo_matrix, vstack
 from scipy.spatial.transform import Rotation
 
@@ -49,6 +50,217 @@ def propose_clock(q,xyz,v,a,window,cap,stop):
     if np.any(denom<=0):return None
     clock=np.r_[0.,np.cumsum(2./denom)]
     return window*clock/clock[-1]
+
+
+def _inverse_speed_integral(x_path, interval, end, count, nodes, weights):
+    """Integrate dt/ds=1/sqrt(x(s)) on one source interval."""
+    lo=float(interval);hi=float(end)
+    if hi<=lo:return 0.
+    length=hi-lo
+    u=(nodes+1.)*.5
+    w=weights*.5
+    if interval==0:
+        s=lo+length*u*u
+        factor=2.*u
+    elif interval==count-2:
+        s=hi-length*(1.-u)**2
+        factor=2.*(1.-u)
+    else:
+        s=lo+length*u
+        factor=np.ones_like(u)
+    values=np.asarray(x_path(s),float)
+    if not np.isfinite(values).all() or np.any(values<=0.):
+        return float("inf")
+    return float(length*np.sum(w*factor/np.sqrt(values)))
+
+
+def propose_profile(q,xyz,velocity,acceleration,window,cap,stop=lambda:None):
+    """Find a fixed-window, acceleration-certified clock for a flange circle.
+
+    The LP collocates the exact joint-path acceleration at 19 positions in
+    every source interval. It also bounds joint velocity and TCP speed.
+    A shape-preserving squared-rate curve is then checked densely before it
+    can be used as a proposal. No source joint or TCP waypoint is changed.
+    """
+    q=np.asarray(q,float);xyz=np.asarray(xyz,float)
+    v=np.asarray(velocity,float);a=np.asarray(acceleration,float)
+    if (q.ndim!=2 or len(q)<4 or xyz.shape!=(len(q),3) or q.shape[1]!=len(v)
+            or v.shape!=a.shape or not np.isfinite(q).all() or not np.isfinite(xyz).all()
+            or not np.isfinite(v).all() or not np.isfinite(a).all()
+            or np.any(v<=0.) or np.any(a<=0.) or not np.isfinite([window,cap]).all()
+            or window<=0. or cap<=0.):
+        return None
+    n,joints=q.shape
+    source=np.arange(n,dtype=float)
+    path=CubicSpline(source,q,axis=0)
+    tcp_path=CubicSpline(source,xyz,axis=0)
+    fractions=np.linspace(.05,.95,19)
+    row_index=[];column_index=[];values=[];limits=[]
+    row=0
+    def add(left_index,left,right_index,right,bound):
+        nonlocal row
+        if not np.isfinite(bound) or bound<0.:return False
+        row_index.extend((row,row))
+        column_index.extend((left_index,right_index))
+        values.extend((float(left),float(right)))
+        limits.append(float(bound))
+        row+=1
+        return True
+    for interval in range(n-1):
+        for fraction in fractions:
+            stop()
+            s=interval+float(fraction)
+            qs=np.asarray(path(s,1),float)
+            qss=np.asarray(path(s,2),float)
+            tcp_s=float(np.linalg.norm(tcp_path(s,1)))
+            left=1.-fraction;right=fraction
+            for joint in range(joints):
+                c0=qss[joint]*left-.5*qs[joint]
+                c1=qss[joint]*right+.5*qs[joint]
+                if not add(interval,c0,interval+1,c1,a[joint]):
+                    return None
+                if not add(interval,-c0,interval+1,-c1,a[joint]):
+                    return None
+                if abs(qs[joint])>1e-12:
+                    if not add(interval,left,interval+1,right,
+                               (v[joint]/abs(qs[joint]))**2):
+                        return None
+            if tcp_s>1e-12:
+                if not add(interval,left,interval+1,right,(cap/tcp_s)**2):
+                    return None
+    matrix=coo_matrix((values,(row_index,column_index)),shape=(row,n)).tocsr()
+    bounds=[(0.,0.)]+[(0.,None)]*(n-2)+[(0.,0.)]
+    fit=linprog(-np.ones(n),A_ub=matrix,b_ub=np.asarray(limits),
+                bounds=bounds,method="highs",options={"time_limit":5.})
+    stop()
+    if not fit.success or np.any(fit.x[1:-1]<=1e-12):
+        return None
+
+    nodes,weights=leggauss(24)
+    raw_path=PchipInterpolator(source,fit.x)
+    minimum_dt=np.asarray([
+        _inverse_speed_integral(raw_path,i,i+1,n,nodes,weights)
+        for i in range(n-1)],float)
+    minimum_time=float(minimum_dt.sum())
+    if not np.isfinite(minimum_time) or minimum_time<=0. or minimum_time>window+1e-8:
+        return None
+
+    # Stretch the fastest feasible profile to the exact ATX slot. Scaling
+    # squared path rate by k^2 scales time by 1/k and acceleration by k^2.
+    scale=minimum_time/float(window)
+    squared=fit.x*scale*scale
+    rate_path=PchipInterpolator(source,squared)
+    dense=np.linspace(0.,n-1,max(2049,(n-1)*64+1))
+    x=np.maximum(np.asarray(rate_path(dense),float),0.)
+    dx=np.asarray(rate_path(dense,1),float)
+    qs=np.asarray(path(dense,1),float)
+    qss=np.asarray(path(dense,2),float)
+    joint_velocity=qs*np.sqrt(x)[:,None]
+    joint_acceleration=qss*x[:,None]+qs*(.5*dx[:,None])
+    velocity_ratio=float(np.max(np.abs(joint_velocity)/v))
+    acceleration_ratio=float(np.sqrt(np.max(np.abs(joint_acceleration)/a)))
+    tcp_ratio=float(np.max(np.linalg.norm(tcp_path(dense,1),axis=1)*np.sqrt(x))/cap)
+    if max(velocity_ratio,acceleration_ratio,tcp_ratio)>1.+1e-6:
+        return None
+
+    return dict(kind="FLANGE_CIRCLE_RATE_PROFILE",
+        source_q=q.copy(),source_xyz=xyz.copy(),speed_squared=squared.copy(),
+        window_s=float(window),minimum_time_s=minimum_time,
+        peak_joint_velocity_ratio=velocity_ratio,
+        peak_joint_acceleration_ratio=acceleration_ratio,
+        peak_tcp_speed_ratio=tcp_ratio)
+
+
+def retime_profile(points,model,velocity,acceleration,*,paint_speed,window,
+                   maximum_speed,jerk=None,geometry_check,stop=lambda:None,
+                   profile=None):
+    """Build a dense C2 controller spline from the exact flange path and clock.
+
+    Unlike a fresh cubic through timed source knots, this composes the original
+    joint-space circle path with its bounded path-rate law. Every original
+    source knot remains an exact interpolation witness.
+    """
+    from Painting_Timing import (EXTERIOR_ADAPTIVE_PROFILE,PlanRejected,
+                                 validate_bounds)
+    q=np.asarray(points,float)
+    v=np.asarray(velocity,float);a=np.asarray(acceleration,float)
+    j=None if jerk is None else np.asarray(jerk,float)
+    if (q.ndim!=2 or len(q)<4 or q.shape[1]!=len(v) or v.shape!=a.shape
+            or not np.isfinite(q).all() or not callable(geometry_check)
+            or not np.isfinite([paint_speed,window,maximum_speed]).all()
+            or not 0.<paint_speed<=maximum_speed or window<=0.
+            or np.any(q<model.lower-1e-9) or np.any(q>model.upper+1e-9)):
+        raise PlanRejected("Invalid flange circle path or fixed timing window")
+    xyz=np.asarray([model.fk(x)[0] for x in q],float)
+    same=(isinstance(profile,dict)
+          and profile.get("kind")=="FLANGE_CIRCLE_RATE_PROFILE"
+          and np.asarray(profile.get("source_q",[])).shape==q.shape
+          and np.allclose(profile["source_q"],q,rtol=0.,atol=1e-8)
+          and np.asarray(profile.get("source_xyz",[])).shape==xyz.shape
+          and np.allclose(profile["source_xyz"],xyz,rtol=0.,atol=1e-7)
+          and np.isclose(profile.get("window_s",float("nan")),window,rtol=0.,atol=1e-9))
+    if not same:
+        profile=propose_profile(q,xyz,v,a,window,maximum_speed,stop)
+    if profile is None:
+        raise PlanRejected("No collocation-certified flange circle clock fits the original ATX window")
+    squared=np.asarray(profile["speed_squared"],float)
+    if squared.shape!=(len(q),) or not np.isfinite(squared).all() or np.any(squared[1:-1]<=0.):
+        raise PlanRejected("Invalid flange circle squared-rate profile")
+
+    n=len(q);source=np.arange(n,dtype=float)
+    rate_path=PchipInterpolator(source,squared)
+    nodes,weights=leggauss(24)
+    dt=np.asarray([
+        _inverse_speed_integral(rate_path,i,i+1,n,nodes,weights)
+        for i in range(n-1)],float)
+    if not np.isfinite(dt).all() or np.any(dt<=0.):
+        raise PlanRejected("Flange circle clock contains a nonpositive interval")
+    source_times=np.r_[0.,np.cumsum(dt)]
+    if not np.isclose(source_times[-1],window,rtol=0.,atol=2e-6):
+        raise PlanRejected("Flange circle clock does not fill the original ATX window")
+    source_times[-1]=float(window)
+
+    def partial_time(interval,end):
+        return _inverse_speed_integral(rate_path,interval,end,n,nodes,weights)
+
+    def invert_time(t):
+        stop()
+        if t<=0.:return 0.
+        if t>=window:return float(n-1)
+        k=int(np.searchsorted(source_times,t,side="left"))
+        if k<n and abs(source_times[k]-t)<=1e-12:return float(k)
+        if k>0 and abs(source_times[k-1]-t)<=1e-12:return float(k-1)
+        interval=max(0,min(n-2,k-1))
+        return float(brentq(lambda s:source_times[interval]+partial_time(interval,s)-t,
+                            float(interval),float(interval+1),xtol=1e-12,rtol=1e-14))
+
+    times=np.unique(np.r_[np.arange(0.,window,.002),source_times,window])
+    parameter=np.asarray([invert_time(float(t)) for t in times],float)
+    x=np.maximum(np.asarray(rate_path(parameter),float),0.)
+    dx=np.asarray(rate_path(parameter,1),float)
+    path=CubicSpline(source,q,axis=0)
+    q_value=np.asarray(path(parameter),float)
+    q_s=np.asarray(path(parameter,1),float)
+    q_ss=np.asarray(path(parameter,2),float)
+    q_velocity=q_s*np.sqrt(x)[:,None]
+    q_acceleration=q_ss*x[:,None]+q_s*(.5*dx[:,None])
+    q_velocity[[0,-1]]=0.
+    spline=BPoly.from_derivatives(times,
+        np.stack((q_value,q_velocity,q_acceleration),axis=1))
+    validate_bounds(spline,model.lower,model.upper,v,a,j,subdivide_derivatives=True)
+    plan=dict(times=times,positions=spline(times),velocities=spline(times,1),
+        accelerations=spline(times,2),spline=spline,duration=float(window),
+        ramp=0.,paint=True,cruise_speed=float(paint_speed),
+        target_speed=float(paint_speed),side_max_speed=float(maximum_speed),
+        path_mode="FLANGE_CIRCLE_PATH_PRESERVING_C2",
+        speed_profile=EXTERIOR_ADAPTIVE_PROFILE,
+        flange_clock_minimum_time_s=float(profile["minimum_time_s"]),
+        flange_clock_peak_acceleration_ratio=float(profile["peak_joint_acceleration_ratio"]),
+        _flange_source_times_s=source_times.tolist())
+    geometry_check(plan)
+    if "side_source_times_s" not in plan:
+        raise PlanRejected("Flange circle timing did not certify every ordered source TCP row")
+    return plan
 
 
 def exact_branch(model,reference,seeds,stop):
