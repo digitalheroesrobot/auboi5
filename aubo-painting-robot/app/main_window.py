@@ -7849,9 +7849,9 @@ class MainWindow(QMainWindow):
         if cavity_view is not None:
             from functools import partial
             from core.big_hole import analyse as analyse_cavity
-            analyse=partial(analyse_cavity,view=cavity_view)
+            analyse=partial(analyse_cavity,view=cavity_view,surface_offset=True)
             spacing=float(self.robot_settings["waypoint_spacing_mm"])
-            title="F6 · Big Hole · AT2–AT4"
+            title="F6 · Big Hole · Surface Offset · AT2–AT4"
         elif hole_views is not None:
             from functools import partial
             from core.hole_auto import analyse as analyse_holes

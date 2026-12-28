@@ -419,6 +419,8 @@ def projected_curve(arc,position,orientation,route):
     if arc[-1]>59996:raise ValueError("Cavity exceeds dense F6 sample budget")
     grid=np.unique(np.r_[arc,np.linspace(0,arc[-1],int(np.ceil(arc[-1]))+1)])
     lengths=np.r_[0,np.cumsum(np.linalg.norm(np.diff(project(grid),axis=0),axis=1))]
+    if route.get("offset") and np.any(np.diff(lengths)>2.):
+        raise ValueError("Discontinuous Surface Offset projection between selected surfaces")
     keep=np.r_[True,np.diff(lengths)>1e-10]
     clock=interp1d(lengths[keep],grid[keep],bounds_error=True)
     cached={}
@@ -489,7 +491,7 @@ def verify_coverage(result,g,surface,profile,xyz,axes,stop):
 
 
 def analyse(vertices,faces,labels,allowed,selected,methods,profile,spacing,event,progress,
-            *,product,robot_base,vertical_config,robot_name,view):
+            *,product,robot_base,vertical_config,robot_name,view,surface_offset=False):
     from core.flange_auto import _inspect,guide_curve,sample
     from core.side_validation import gun_test
     from core.aubo_atx import validate_profile
@@ -507,39 +509,63 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,spacing,event
     pitch=2*d*np.tan(np.deg2rad(angle/2))*(1-overlap/100)
     mask=np.isin(labels,list(selected))
     if set(np.unique(labels[mask]))!=set(selected) or not mask.any() or not np.all(allowed[mask]):raise ValueError("Select complete approved interior patches")
-    original=mask
-    review={}
-    mask=connect_selection(vertices,faces,mask,np.asarray(allowed,bool),np.asarray(labels),stop,review=review)
-    if review:
-        return dict(status="CAVITY_INSPECTION",executable=False,attempts=[],motion=vertical_config[0],
-                    robot_base=robot_base,robot_name=robot_name,classification="Selection review",
-                    standoff_mm=d,coverage_surface_mm=np.empty((0,3)),coverage_face_ids=np.empty(0,int),
-                    coverage_weights_mm2=np.empty(0),coverage_owner_index=np.empty(0,int),guides=[],**review)
-    added=np.flatnonzero(mask & ~original)
-    if len(added):progress(f"[Big Hole] Included {len(added)} approved throat triangles for inspection")
-    g=inspect(vertices,faces,mask,view,profile)
-    progress(f"[Big Hole] {g['kind']} · depth {g['depth']:.2f} mm")
-    if not g["kind"].endswith("cavity"):
-        raise ValueError(g["kind"]+" · use Hole for conventional bores or select all interior walls and bottom")
+    if surface_offset:
+        from core.surface_offset import strokes,assemble
+        added=[]
+        g=dict(kind="Surface Offset",depth=float(np.ptp(vertices[faces[mask]]@unit(np.asarray(view["direction"],float)))))
+    else:
+        original=mask
+        review={}
+        mask=connect_selection(vertices,faces,mask,np.asarray(allowed,bool),np.asarray(labels),stop,review=review)
+        if review:
+            return dict(status="CAVITY_INSPECTION",executable=False,attempts=[],motion=vertical_config[0],
+                        robot_base=robot_base,robot_name=robot_name,classification="Selection review",
+                        standoff_mm=d,coverage_surface_mm=np.empty((0,3)),coverage_face_ids=np.empty(0,int),
+                        coverage_weights_mm2=np.empty(0),coverage_owner_index=np.empty(0,int),guides=[],**review)
+        added=np.flatnonzero(mask & ~original)
+        if len(added):progress(f"[Big Hole] Included {len(added)} approved throat triangles for inspection")
+        g=inspect(vertices,faces,mask,view,profile)
+        progress(f"[Big Hole] {g['kind']} · depth {g['depth']:.2f} mm")
+        if not g["kind"].endswith("cavity"):
+            raise ValueError(g["kind"]+" · use Hole for conventional bores or select all interior walls and bottom")
     surface=VTKSurface(vertices,faces,profile,1.,solid_gun=True)
-    surface.cavity_normals=g["normals"]
+    if not surface_offset:surface.cavity_normals=g["normals"]
     points,ids,w,_,_=_triangle_samples(vertices,faces,mask,min(5.,pitch/5),event,500000)
     result=dict(status="CAVITY_INSPECTION",executable=False,attempts=[],motion=vertical_config[0],
                 robot_base=robot_base,robot_name=robot_name,classification=g["kind"],depth_mm=g["depth"],
                 standoff_mm=d,coverage_surface_mm=points,coverage_face_ids=ids,coverage_weights_mm2=w,
                 coverage_owner_index=np.full(len(ids),-1),sampled_coverage_percent=0.,guides=[])
     result.update(added_faces=added,added_patches=np.unique(np.asarray(labels)[added]).tolist() if len(added) else [])
+    if surface_offset:
+        progress("[F6 Surface Offset] Computing 30 mm inward guides on selected surfaces")
+        records,missing=strokes(vertices,faces,labels,mask,surface,pitch,spacing,stop)
+        g.update(normals=surface.cavity_normals,seam=[])
+        result.update(inset_mm=30.,offset_targets=[p for _,p,_,_ in records],
+                      offset_labels=[label for label,_,_,_ in records],
+                      centerlines=[narrow for _,_,_,narrow in records],
+                      guides=[p+d*out for _,p,out,_ in records],
+                      missing_guide_faces=sorted(set(missing)),
+                      selected_face_ids=np.flatnonzero(mask),selected_face_labels=labels[mask],
+                      entry_view=view,profile=profile,requested_speed_mm_s=requested)
+        progress(f"[F6 Surface Offset] {len(records)} strokes, {sum(result['centerlines'])} narrow centerlines")
+        if not records:
+            result["reason"]="No offset or centerline could be projected onto the selected surfaces"
+            return result
     result["junction"]=(cKDTree(g["seam"]).query(points)[0]<=pitch/2 if len(g["seam"]) else np.zeros(len(ids),bool))
     def coverage(xyz,axes):
         verify_coverage(result,g,surface,profile,xyz,axes,stop)
     surface.cavity_coverage=coverage
-    options=((1.25,1.),(.85,1.),(1.45,.85))
+    options=((0,1.),(1,1.)) if surface_offset else ((1.25,1.),(.85,1.),(1.45,.85))
     for attempt,(tilt,factor) in enumerate(options):
         stop()
         try:
-            route=guide(vertices,faces,g,surface,d,pitch*factor,spacing,stop,tilt)
+            if surface_offset:
+                route=assemble(records,surface,d,stop,reverse=bool(attempt))
+            else:
+                route=guide(vertices,faces,g,surface,d,pitch*factor,spacing,stop,tilt)
+                result["guides"]=[route["nozzle_mm"]]
             result.pop("regions",None)
-            result.update(guides=[route["nozzle_mm"]],coverage_owner_index=np.full(len(ids),-1),
+            result.update(coverage_owner_index=np.full(len(ids),-1),
                           sampled_coverage_percent=0.,excess_samples=0)
             for key in ("exposure_mm","visit_count","reason"):result.pop(key,None)
             curve=guide_curve([route],kind="big_hole")

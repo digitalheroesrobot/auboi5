@@ -280,8 +280,8 @@ class StandardWaypointDialog(QDialog):
             self.hole_button=buttons.addButton("F6 · Analyse holes",QDialogButtonBox.ActionRole)
             self.hole_button.setToolTip("Select inner bores from their entrance views. Keep the 25 mm insertion and 10° orbit.")
             self.hole_button.clicked.connect(self.analyse_holes)
-            self.cavity_button=buttons.addButton("F6 · Big Hole",QDialogButtonBox.ActionRole)
-            self.cavity_button.setToolTip("Select the interior walls and any bottom of one cavity. Look through its entrance. Review orange gap patches before selecting them.")
+            self.cavity_button=buttons.addButton("F6 · Big Hole · Surface Offset",QDialogButtonBox.ActionRole)
+            self.cavity_button.setToolTip("Follow each selected surface 30 mm inside its boundary using the configured spray distance. Narrow strips use centerlines.")
             self.cavity_button.clicked.connect(self.analyse_cavity)
         for button in buttons.buttons():
             button.installEventFilter(self)

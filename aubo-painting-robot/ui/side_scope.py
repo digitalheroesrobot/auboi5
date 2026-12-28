@@ -360,7 +360,7 @@ class FlangeScope(QDialog):
         self.setWindowTitle("F6 · Hole · Simulation only" if self.hole else "F6 · Circular flange · Simulation only")
         if self.cavity:
             self.export_name="F_big_hole_AT4.csv"
-            self.setWindowTitle("F6 · Big Hole · Simulation only")
+            self.setWindowTitle("F6 · Big Hole · Surface Offset · Simulation only" if "inset_mm" in data else "F6 · Big Hole · Simulation only")
         self.resize(1050,760)
         layout=QVBoxLayout(self)
         def label(message):
@@ -374,6 +374,9 @@ class FlangeScope(QDialog):
                       if "visit_count" in data else "Coverage unchecked")
             label(f"{data['classification']} · {data['depth_mm']:.1f} mm deep · {data['standoff_mm']:.1f} mm standoff"
                   f" · {coverage} · {data.get('excess_samples',0)} high-exposure samples · Film thickness unverified")
+            if "inset_mm" in data:
+                label(f"30 mm inward · {len(data['guides'])} strokes · {sum(data['centerlines'])} narrow centerlines"
+                      f" · {len(data['missing_guide_faces'])} triangles without direct guides · coverage required")
         elif self.hole:
             label(f"{data['robot_name']} · {len(data['holes'])} bore(s) · 25 mm insertion · 10° orbit"
                   " · Gun clearance checked on guides · Coating coverage not evaluated")
@@ -449,7 +452,12 @@ class FlangeScope(QDialog):
                 include.clicked.connect(lambda:retry(set(selected).union(extra)))
                 layout.addWidget(include)
             self.plot.add_mesh(mesh.extract_cells(np.flatnonzero(np.isin(args[0],extra)) if args else data["added_faces"]),color="orange",opacity=.85)
-        for line in ([path["display_mm"]] if path else map(world,data["guides"])):
+        if "inset_mm" in data and not path:
+            label("Cyan · surface targets   Gold · TCP guide   Violet · narrow centerline TCP")
+            for points,tcp,narrow in zip(data["offset_targets"],data["guides"],data["centerlines"]):
+                self.plot.add_mesh(pv.lines_from_points(world(points)),color="cyan",line_width=2)
+                self.plot.add_mesh(pv.lines_from_points(world(tcp)),color="violet" if narrow else "gold",line_width=3)
+        for line in ([path["display_mm"]] if path else [] if "inset_mm" in data else map(world,data["guides"])):
             self.plot.add_mesh(pv.lines_from_points(line),color="gold",line_width=3)
         self.plot.reset_camera()
         diagnostics=QPlainTextEdit()

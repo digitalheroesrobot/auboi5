@@ -1,4 +1,14 @@
-# F6 Big Hole inspection
+# F6 Big Hole Surface Offset
+
+In Standard Waypoints and automatic ATX, choose **F6 · Big Hole · Surface Offset**. Select the faces to coat. Separate selections are accepted for preview. The generator never adds throat or exterior faces.
+
+Each connected, similarly oriented part of a selected surface gets a local contour approximately 30 mm inside its edges. This is a sampled 3D chord distance. Smoothing and projection introduce small differences around corners. Wide interiors get parallel fill passes spaced from the configured footprint and overlap. Narrow areas use section centerlines where possible. Cyan shows targets, gold shows nozzle guides and violet identifies centerline guides. The configured spray distance is measured from target to nozzle independently of the boundary inset.
+
+All selected triangles remain coverage targets, including any without direct guides. A preview can show multiple local guides even when continuous spray cannot cross a gap. A failed connection, incomplete coverage or missing F6 validation blocks approval. Saved inspections include selected triangle labels and profile information.
+
+## Historical connected-cavity implementation
+
+The following notes describe the earlier standalone analyzer, retained for compatibility. The interface uses Surface Offset directly and never retries with the earlier generator.
 
 In Standard Waypoints or automatic ATX selection, select all approved inner wall and bottom patches of one blind pocket. Look into the entrance and choose **F6 · Big Hole**. The entrance perimeter is derived from the wall boundary. Do not include the surrounding outer flange. Existing Hole remains available for conventional bores. This is a simulation workflow.
 
