@@ -472,7 +472,7 @@ def sparse_group_records(route,factor,actor,reference_speed,signature):
     pose_methods={painting_method_key(p) for p in route["poses"]}
     surface_methods=set(route.get("surface_methods",{}).values())
     hole_method=("hole" in pose_methods
-        or bool(surface_methods & {"hole","internal_bore","bore","internal"}))
+        or bool(surface_methods & {"hole","internal_bore","internal_circular","bore","internal"}))
     flange_method=("flange" in pose_methods
         or bool(surface_methods & {"flange","flange_side","flange_face","flange_method"}))
     if hole_method and flange_method:
@@ -983,7 +983,7 @@ def finish_sparse_groups(records,vertices,faces,labels,allowed,profile,spacing,t
         method_values=set(route.get("surface_methods",{}).values())
         source_poses=route.get("source_poses",[])
         hole_method=(separate_bore_arcs
-            or bool(method_values & {"hole","internal_bore","bore","internal"})
+            or bool(method_values & {"hole","internal_bore","internal_circular","bore","internal"})
             or any(p.get("hole_route") is True or p.get("_hole_route") is True
                    or p.get("special_kind") in ("hole","internal_bore") for p in source_poses))
         flange_method=(bool(method_values & {"flange","flange_side","flange_face","flange_method"})
