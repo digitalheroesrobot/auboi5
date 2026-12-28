@@ -217,6 +217,12 @@ class StandardWaypointDialog(QDialog):
         self.hole_entry_button.clicked.connect(self.set_hole_entry_from_view)
         self.hole_entry_button.setVisible(False)
         layout.view_row.addWidget(self.hole_entry_button)
+        self.side_seed=None
+        if self.f6:
+            self.seed_button=QPushButton("Load previous side path (.npz)")
+            self.seed_button.setToolTip("Optional. Recheck previous strokes against this selection and robot.")
+            self.seed_button.clicked.connect(self.choose_side_seed)
+            layout.view_row.addWidget(self.seed_button)
         self.group_id.valueChanged.connect(self.change_group_id)
         vertices=preview_world_points(vertices,world_product)
         self.mesh=pv.PolyData(vertices,np.column_stack((np.full(len(faces),3),faces)).ravel())
@@ -403,6 +409,19 @@ class StandardWaypointDialog(QDialog):
     def selected(self):
         return {patch for patch,item in self.items.items() if item.checkState()==Qt.Checked}
 
+    def choose_side_seed(self):
+        from PySide6.QtWidgets import QFileDialog
+        if self.side_seed:
+            self.side_seed=None
+            self.seed_button.setText("Load previous side path (.npz)")
+            self.seed_button.setToolTip("Optional. Recheck previous strokes against this selection and robot.")
+            return
+        filename,_=QFileDialog.getOpenFileName(self,"Successful side inspection","","Side inspection (*.npz)")
+        if filename:
+            self.side_seed=filename
+            self.seed_button.setText("Remove previous side path")
+            self.seed_button.setToolTip(filename)
+
     def accept(self):
         if self.f6:
             if not self.ok.isEnabled():
@@ -410,6 +429,8 @@ class StandardWaypointDialog(QDialog):
             self.f6_options=scope_options(self.default_method.currentData(),self.selected(),
                 entry_view=self.current_entry_view,bore_views=self._hole_entry_views,
                 pick=getattr(self,"_entrance_pick",None),atx=self.atx)
+            if self.default_method.currentData()=="visible_side" and self.side_seed:
+                self.f6_options["side_seed"]=self.side_seed
         super().accept()
 
     def selected_methods(self):
@@ -559,6 +580,7 @@ class StandardWaypointDialog(QDialog):
         if self.geometry_group_mode:
             self.select_group_button.setEnabled(highlighted)
         if self.f6:
+            self.seed_button.setVisible(kind=="visible_side")
             message+=" · "+HINTS[kind]
             if kind=="large_opening":
                 valid=len(selected)==1

@@ -241,7 +241,7 @@ def tracking_candidates(rows,sample,xyz,normals,ref,speed,low,slope,maximum,stop
     def endpoint(k,h):
         return ((xs[k],y[k],z[k,h]),tuple(q[k]))
     a,b=ref
-    for power in (.6,1.,.25):
+    for power in (.6,1.,.25,0.):
         remaining=np.ones(len(sample),bool)
         t=a+RESERVE
         schedule=[]
@@ -272,6 +272,7 @@ def tracking_candidates(rows,sample,xyz,normals,ref,speed,low,slope,maximum,stop
             t+=dt[k,h]
             last=k,h
         if schedule:
+            original=schedule
             revised=reorder(schedule,rows,a+RESERVE,maximum-speed,stop)
             def edge(item,first):
                 row=rows[item["row"]]
@@ -279,12 +280,13 @@ def tracking_candidates(rows,sample,xyz,normals,ref,speed,low,slope,maximum,stop
                 return ((item["offset_x"],row["y"],height),tuple(row["quat"]))
             if rays is None or all(rays.link(edge(i,False),edge(j,True)) for i,j in zip(revised,revised[1:])):
                 schedule=revised
-            duration=schedule[-1]["end_s"]-a-RESERVE
-            # Product-locked geometry is invariant to a common clock shift.
-            # Centre the sweep in reach instead of starting at the boundary.
-            shift=max(0.,(b-schedule[-1]["end_s"])/2)
-            centred=[dict(i,start_s=i["start_s"]+shift,end_s=i["end_s"]+shift) for i in schedule]
-            yield remaining.sum(),duration,a,centred,0.,0.
+            # Preserve the original traversal if transfer shortening changes it.
+            # Both must independently pass exact coverage, CAD and motion checks.
+            for route in (schedule,original) if schedule is not original else (schedule,):
+                duration=route[-1]["end_s"]-a-RESERVE
+                shift=max(0.,(b-route[-1]["end_s"])/2)
+                centred=[dict(i,start_s=i["start_s"]+shift,end_s=i["end_s"]+shift) for i in route]
+                yield remaining.sum(),duration,a,centred,0.,0.
 
 
 def reorder(schedule,rows,start,cap,stop):

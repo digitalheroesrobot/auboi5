@@ -72,6 +72,17 @@ class SideScope(QDialog):
                 headline.setStyleSheet("font-size: 17px; font-weight: bold; color:#ff8585")
             headline.setText(f"Stage 5 · {cycle['percent']:.2f}% · {verdict} · {cycle['seconds']:.2f} s · Preview only")
             if six:
+                history=six.get("schedule_history",[])
+                if history:
+                    from collections import Counter
+                    causes=Counter(b["cause"] for h in history for b in h["branches"] if b.get("cause"))
+                    at2_count=sum(any(b.get("at2") for b in h["branches"]) for h in history)
+                    summary=QLabel(f"Showing schedule {data.get('shown_schedule',history[-1]['schedule'])} "
+                                   f"({cycle.get('order_change','original')}) · {len(history)} tried · "
+                                   f"{at2_count} reached AT2 pass · collision branches "
+                                   +(", ".join(f"{k} {n}" for k,n in causes.most_common()) or "none"))
+                    summary.setWordWrap(True)
+                    layout.addWidget(summary)
                 count=six.get("ik_counts")
                 cut=six.get("first_break")
                 ik=f"{np.count_nonzero(count)}/{len(count)}" if count is not None else "unavailable"

@@ -39,11 +39,18 @@ def _passes(vertical,cycle,speed):
     original = (cycle["schedule"][0]["start_s"]+cycle["schedule"][-1]["end_s"])/2
     centres = [original, (a+b)/2, (a+b)/2-.04*(b-a), (a+b)/2+.04*(b-a)]
     centres=tuple(dict.fromkeys(centres))
+    # Move the whole product-locked clock without changing its spray witnesses.
+    slack=(b-a-cycle["seconds"])/2
+    wide=tuple((a+b)/2+k*slack for k in (-.45,.45,-.8,.8) if slack>0)
     yield cycle,centres,(180,160,200,140,220,120,240,100,260),5,1.12
     fine=(170,190,180,160,200,150,210,130,230,110,250)
+    if wide:
+        yield cycle,wide,(180,140,220,90,270,0),5,1.12
     yield cycle,centres,fine,12,1.025
     for alternative in _orders(cycle,vertical.get("max_speed",350.)-speed):
         yield alternative,centres,fine,12,1.025
+        if wide:
+            yield alternative,wide,(160,200,90,270),5,1.12
 
 
 def recover(vertical, cycle, speed, frame, base, model, limits, stop, progress, meter=None):
@@ -170,15 +177,40 @@ def trial_count(vertical,plans,speed):
         for _,centres,angles,_,_ in _passes(vertical,plan,speed))
 
 
-def schedules(vertical, plans, speed, frame, base, workspace, stop, progress,meter=None):
+def schedules(vertical, plans, speed, frame, base, workspace, stop, progress,meter=None,*,previous=None):
     from core.aubo_preview import load_model
     from Axial_IK import AxialIK
     from D1_Vertical import limits
+    pending=[]
     for plan in plans:
+        stop()
         if meter:meter.begin("original schedule")
-        yield plan, trajectory(vertical, plan, speed, frame, stop)
-        if plan.get("relative_speed")!=0 or plan.get("percent",0)<90:
-            continue
-        spec,_ = load_model(workspace)
-        model = AxialIK(spec["urdf"],spec["base"],spec["tip"],spec["joints"])
-        yield from recover(vertical,plan,speed,frame,base,model,limits(spec),stop,progress,meter)
+        if previous is not None and plan is previous[0]:
+            yield previous
+        else:
+            yield plan,trajectory(vertical,plan,speed,frame,stop)
+        if plan.get("relative_speed")==0 and plan.get("percent",0)>=90:
+            pending.append(list(_passes(vertical,plan,speed)))
+    pending=[group for group in pending if group]
+    if not pending:return
+    spec,_=load_model(workspace)
+    model=AxialIK(spec["urdf"],spec["base"],spec["tip"],spec["joints"])
+    bounds=limits(spec)
+    # Interleave search passes so one short pattern cannot monopolize the search.
+    while pending:
+        for options in pending:
+            stop()
+            collision=meter and meter.cause in ("wall","self")
+            index=0
+            if collision:
+                # Try changing the traversal before repeating the same posture family.
+                index=next((i for i,opt in enumerate(options)
+                            if opt[0].get("order_change") in ("reverse","rotate")),0)
+            plan,centres,angles,attempts,padding=options.pop(index)
+            if collision:
+                centres=sorted(centres,key=lambda t:-abs(t-sum(plan["reference_s"])/2))
+                angles=sorted(angles,key=lambda angle:-abs(angle-180))
+            progress("[F] Retrying "+plan.get("order_change","original")+" strokes")
+            yield from _search(vertical,speed,frame,base,model,bounds,stop,progress,
+                               plan,centres,angles,attempts,padding,meter=meter)
+        pending=[group for group in pending if group]

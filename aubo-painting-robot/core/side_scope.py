@@ -11,7 +11,7 @@ def require_planning():
 
 
 def analyse(vertices,faces,labels,allowed,selected,methods,profile,view,event,progress,
-            budget=250000, *, product=None,robot_base=None,vertical_config=None,robot_name="robot1"):
+            budget=250000, *, product=None,robot_base=None,vertical_config=None,robot_name="robot1",side_seed=None):
     from core.fast_paint_coverage import _triangle_samples,VTKSurface
     from core.visible_side import CameraView
     v=np.asarray(vertices,float)
@@ -108,14 +108,26 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,view,event,pr
                     alternatives=first.pop("alternatives",[])
                     plans=[first,*alternatives]
                     speed=result["passage"]["speed_mm_s"]
+                    previous=None
+                    if side_seed is not None:
+                        from core.side_seed import reassess
+                        from zipfile import BadZipFile
+                        try:
+                            previous=reassess(side_seed,result,v,f,frame,camera.surface,
+                                             float(profile["spray_cone_angle_deg"]),stop)
+                        except (ValueError,TypeError,IndexError,KeyError,OSError,BadZipFile,OverflowError,AttributeError,EOFError) as exc:
+                            progress(f"[F] Previous path skipped · {exc}")
+                        else:
+                            progress(f"[F] Previous path · current coverage {previous[0]['percent']:.4f}% · rechecking AT2–AT4")
+                            plans=[previous[0]]+[p for p in plans if p.get("schedule")]
                     meter=SearchProgress(progress,trial_count(result["vertical"],plans,speed))
-                    options=schedules(result["vertical"],plans,speed,frame,base,workspace,stop,progress,meter)
+                    options=schedules(result["vertical"],plans,speed,frame,base,workspace,stop,progress,meter,previous=previous)
                     history=[]
+                    best=None
                     for index,(plan,candidate) in enumerate(options):
                         stop()
                         if not meter.unique(candidate):continue
                         clearance(candidate,frame,camera.surface,stop)
-                        result.update(trajectory=candidate,cycle=plan)
                         progress(f"[F 6] Schedule {index+1}, {plan['seconds']:.3f} s")
                         def finish(report):
                             progress("[F AT4] Certifying the moving path and checking the RViz CSV / joints JSON")
@@ -132,7 +144,13 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,view,event,pr
                             branch_retimed=plan.get("branch_retimed",False),
                             branches=six.get("branch_history",[]),passed=six["passed"]))
                         six["schedule_history"]=history
-                        result["six"]=six
+                        score=(bool("_at4" in six),six["scene"]=="UNAVAILABLE",
+                               bool(six.get("at2_passed")),bool(six.get("at3_samples")),bool(six.get("continuous")),
+                               bool(candidate["met"]),plan.get("percent",0))
+                        if best is not None and score<=best:
+                            continue
+                        best=score
+                        result.update(trajectory=candidate,cycle=plan,six=six,shown_schedule=index+1)
                         result.pop("replay_error",None)
                         if "replay_error" in six:
                             result["replay_error"]=six["replay_error"]

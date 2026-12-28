@@ -7757,7 +7757,7 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             self._standard_waypoints_failed(str(exc))
 
-    def _start_side_scope(self,vertices,faces,labels,allowed,selected,methods,product,robot_base,*,flange=False,hole_views=None,cavity_view=None):
+    def _start_side_scope(self,vertices,faces,labels,allowed,selected,methods,product,robot_base,*,flange=False,hole_views=None,cavity_view=None,side_seed=None):
         from core.side_scope import analyse
         spacing=None
         title="F6 · Curved Surface · Trajectory and IK checks"
@@ -7778,6 +7778,13 @@ class MainWindow(QMainWindow):
             from core.flange_auto import analyse
             spacing=float(self.robot_settings["waypoint_spacing_mm"])
             title="F6 · Flange · AT2–AT4"
+        else:
+            from functools import partial
+            cached=getattr(self,"_side_seeds",{}).get(self.selected_robot)
+            if side_seed is None and cached and cached[0] is self.current_mesh:
+                side_seed=cached[1]
+            if side_seed is not None:
+                analyse=partial(analyse,side_seed=side_seed)
         from ui.world_robot_settings import workspace_motion_settings
         vertical_config=(workspace_motion_settings(self.world_robot_settings),
                          float(self.robot_settings["painting_speed_mm_s"]),
@@ -7836,6 +7843,11 @@ class MainWindow(QMainWindow):
                 return
             if result.get("status")=="F_SIDE_SCOPE_ONLY":
                 from ui.side_scope import SideScope
+                from core.side_seed import snapshot
+                seed=snapshot(result,context["product"]) if "at4" in result else None
+                if seed is not None:
+                    if not hasattr(self,"_side_seeds"):self._side_seeds={}
+                    self._side_seeds[self.selected_robot]=(self.current_mesh,seed)
                 SideScope(context,result,self).exec()
                 self.status_bar.showMessage("F · Through 6-9 · Simulation only",15000)
                 return
