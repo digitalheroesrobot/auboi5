@@ -382,7 +382,11 @@ class FlangeScope(QDialog):
             if "contour_insets_mm" in data:
                 if "insertion_mm" in data:
                     label(f"20 mm insertion · corner radius {data['corner_radius_mm']:.1f} mm · length {data['orbit_length_mm']:.1f} mm")
-                label(f"30 mm entrance inset · {len(data['contour_insets_mm'])} passes · continuous spray · up to 5° tilt")
+                if "opening_size_mm" in data:
+                    a,b=data["opening_size_mm"]
+                    label(f"Opening {a:.1f} × {b:.1f} mm")
+                inset=data["contour_insets_mm"][0]
+                label(f"{inset:.1f} mm entrance inset · {len(data['contour_insets_mm'])} passes · continuous spray · up to 5° tilt")
             if "inset_mm" in data:
                 label(f"30 mm inward · {len(data['guides'])} strokes · {sum(data['centerlines'])} narrow centerlines"
                       f" · {len(data['missing_guide_faces'])} triangles without direct guides · coverage required")

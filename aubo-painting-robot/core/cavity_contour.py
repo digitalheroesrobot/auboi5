@@ -19,7 +19,7 @@ def entrance(g):
     return fit_rectangle(g,rim)
 
 
-def fit_rectangle(g,rim):
+def fit_rectangle(g,rim,*,preview=False):
     """Fit from the centered entrance ring alone, independent of floor topology."""
     xy = rim @ g["basis"][:2].T
     try:
@@ -44,24 +44,31 @@ def fit_rectangle(g,rim):
     axes = np.array([u[:,k],v[:,k]])
     local = ring@axes.T
     center = ((local.min(0)+local.max(0))/2)@axes
-    half = np.ptp(local,axis=0)/2-INSET
-    if half.min() <= 20.:
-        raise ValueError("Opening too small for 30 mm inset and 20 mm corners")
-    radius = min(40.,max(20.,half.min()*.6))
-    # Support of a rectangle dilated by a disc. Shrink the straight spans
-    # together if a rounded entrance corner cuts into the nominal orbit.
+    size = np.ptp(local,axis=0)
     normals = hull.equations[:,:2]
-    available = -hull.equations[:,2]-normals@center-INSET-radius
+    distance = -hull.equations[:,2]-normals@center
+    room = min(float(size.min()/2),float(distance.min()))
+    if room <= 1e-6:
+        raise ValueError("No usable clearance at the entrance center")
+    inset = INSET
+    if room <= INSET+1e-6:
+        if not preview:
+            raise ValueError(f"Opening {size[0]:.1f} × {size[1]:.1f} mm cannot retain a 30 mm inset")
+        inset = .75*room
+    half = size/2-inset
+    # Keep straight sections even when a 20 mm fillet would consume them.
+    radius = min(40.,max(20.,half.min()*.6),.8*(room-inset))
+    available = distance-inset-radius
     spans = half-radius
     scale = min(1.,float(np.min(available/(abs(normals@axes.T)@spans))))
     if scale <= 0:
         raise ValueError("No rounded rectangle fits the entrance clearance")
-    return (g["center"]+center@g["basis"][:2],axes@g["basis"][:2],spans*scale,radius)
+    return (g["center"]+center@g["basis"][:2],axes@g["basis"][:2],spans*scale,radius,inset,size)
 
 
 def build(g,geometry,spacing,labels,stop):
     stop()
-    center,basis,spans,radius = geometry
+    center,basis,spans,radius = geometry[:4]
     origin = center+INSERTION*g["axis"]
     normal = np.array([[0.,-1.],[1.,0.],[0.,1.],[-1.,0.]])
     tangent = np.roll(normal,-1,axis=0)
@@ -92,7 +99,7 @@ def build(g,geometry,spacing,labels,stop):
         y /= np.linalg.norm(y,axis=1)[:,None]
         return xyz,Rotation.from_matrix(np.stack([np.cross(y,z),y,z],axis=2))
 
-    count = max(64,int(np.ceil(length/min(2.,spacing))))
+    count = max(64,int(np.ceil(length/min(2.,spacing,max(.1,radius/4)))))
     if count >= MAX_KNOTS:
         raise ValueError("Contour sample budget exceeded")
     xyz,rot = evaluate(np.linspace(0,length,count+1))

@@ -520,31 +520,37 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,spacing,event
             mouth=opening(vertices,faces,mask,view)
             detected=None
             if mouth is not None:
-                try:
-                    detected=interior(vertices,faces,mask,allowed,view,stop,mouth=mouth)
-                except IncompleteShell as exc:
-                    # No inferred floor, coverage targets or motion approval.
-                    geometry=contour.fit_rectangle(mouth,mouth["ring"]-mouth["center"])
-                    route=contour.build(mouth,geometry,spacing,selected,stop)
-                    progress(f"[F6] {exc} · showing entrance guide only")
+                entrance_label=int(next(iter(selected)))
+                def preview(reason,geometry):
+                    route=contour.build(mouth,geometry,spacing,{entrance_label},stop)
+                    progress(f"[F6] {reason} · showing entrance guide only")
                     return dict(status="CAVITY_INSPECTION",classification="Entrance preview",
                                 preview_only=True,executable=False,attempts=[],motion=vertical_config[0],
                                 robot_base=robot_base,robot_name=robot_name,entry_view=view,profile=profile,
-                                entrance_label=int(next(iter(selected))),entrance_center_mm=geometry[0],
+                                entrance_label=entrance_label,entrance_center_mm=geometry[0],
                                 entrance_ring_mm=mouth["ring"],corner_radius_mm=geometry[3],
-                                insertion_mm=contour.INSERTION,contour_insets_mm=[contour.INSET],
+                                insertion_mm=contour.INSERTION,contour_insets_mm=[geometry[4]],opening_size_mm=geometry[5],
                                 orbit_length_mm=route["planar_orbit"][0],guides=[route["nozzle_mm"]],
                                 guide_axes=route["direction"],standoff_mm=d,depth_mm=None,
                                 selected_face_ids=np.empty(0,int),coverage_surface_mm=np.empty((0,3)),
                                 coverage_face_ids=np.empty(0,int),coverage_weights_mm2=np.empty(0),
                                 coverage_owner_index=np.empty(0,int),
-                                reason=f"{exc} · interior coverage, clearance and motion unverified")
+                                reason=f"{reason} · interior coverage, clearance and motion unverified")
+                try:
+                    detected=interior(vertices,faces,mask,allowed,view,stop,mouth=mouth)
+                except IncompleteShell as exc:
+                    return preview(str(exc),contour.fit_rectangle(mouth,mouth["ring"]-mouth["center"],preview=True))
             if detected is not None:
-                entrance_label=int(next(iter(selected)))
                 mask=detected
                 selected=set(np.unique(np.asarray(labels)[mask]).tolist())
                 progress(f"[F6] Entrance {entrance_label} · detected {mask.sum()} interior triangles")
         g=inspect(vertices,faces,mask,view,profile)
+        if entrance_label is not None and not g["kind"].endswith("blind cavity"):
+            fit=contour.fit_rectangle(mouth,mouth["ring"]-mouth["center"],preview=True)
+            if fit[4]<contour.INSET:
+                return preview("Reduced inset for visualization only",fit)
+            if fit[5].min()<=100.:
+                return preview("Opening outside Big Hole validation limits",fit)
         geometry=contour.entrance(g)
     elif surface_offset:
         from core.surface_offset import strokes,assemble
@@ -604,7 +610,7 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,spacing,event
             if cavity_contour:
                 progress("[F6 Cavity Contour] One rounded rectangle at 20 mm insertion")
                 route=contour.build(g,geometry,spacing,selected,stop)
-                result.update(guides=[route["nozzle_mm"]],contour_insets_mm=[contour.INSET],
+                result.update(guides=[route["nozzle_mm"]],contour_insets_mm=[geometry[4]],opening_size_mm=geometry[5],
                               insertion_mm=contour.INSERTION,entrance_center_mm=geometry[0],
                               corner_radius_mm=geometry[3],orbit_length_mm=route["planar_orbit"][0])
             elif surface_offset:

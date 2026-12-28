@@ -96,3 +96,27 @@ class EntranceTests(unittest.TestCase):
                 with tempfile.TemporaryDirectory() as directory:
                     save_inspection(Path(directory)/"preview.npz",
                         dict(vertices=v,faces=f[indices],product=np.eye(4)),report)
+
+    def test_small_entrance_preview(self):
+        for width,radius,inset in [(100,16,30),(80,8,30),(60,6,22.5),(48,4.8,18)]:
+            for closed in (False,True):
+                v,f,labels=pocket()
+                v[:,1]*=width/180
+                if not closed:
+                    f,labels=f[2:],labels[2:]
+                with self.subTest(width=width,closed=closed),patch("core.aubo_atx.validate_profile"), \
+                        patch("core.flange_auto._inspect") as motion:
+                    report=analyse(v,f,labels,np.ones(len(f),bool),{10},{},PROFILE,5.,Event(),
+                        lambda msg:None,product=np.eye(4),robot_base=np.eye(4),
+                        vertical_config=({},180.,300.),robot_name="robot1",view=VIEW,cavity_contour=True)
+                    motion.assert_not_called()
+                    self.assertFalse(report["executable"])
+                    self.assertEqual(report["entrance_label"],10)
+                    self.assertAlmostEqual(report["corner_radius_mm"],radius)
+                    self.assertAlmostEqual(report["contour_insets_mm"][0],inset)
+                    guide,=report["guides"]
+                    np.testing.assert_allclose(guide[:,2],-20)
+                    np.testing.assert_allclose(guide[0],guide[-1])
+                    self.assertAlmostEqual(guide[:,1].min(),inset,places=5)
+                    if inset<30:
+                        self.assertTrue(report["preview_only"])
