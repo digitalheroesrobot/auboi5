@@ -433,8 +433,9 @@ def scan(model, poses, product, robot, lo, hi, step, scene, *,
         preferred=float(poses[d1[0]]["d1_start_m"])
         world=local[d1]@product[:3,:3].T+offsets[d1,None]*[1,0,0]
         powder=all(poses[i].get("powder_sync") is True for i in d1)
+        auto=powder and all(poses[i].get("auto_side") is True for i in d1)
         if (hole_ik_only or len(d1)<3 or not np.isfinite(times).all() or times[0]!=0
-                or np.any(np.diff(times)<=0) or np.ptp(world[:,0])>1e-7
+                or np.any(np.diff(times)<=0) or np.ptp(world[:,0])>(.0080001 if auto else 1e-7)
                 or np.ptp(world[:,1])>(.0500001 if powder else 1e-7)
                 or not all(poses[i].get("spray_on") for i in d1)):
             raise ValueError("D1 requires a complete fixed XY continuous spray passage")

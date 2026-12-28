@@ -29,7 +29,7 @@ def demand(q, t, bounds):
     return float(max(np.max(abs(v)/bounds[0]),np.max(abs(a)/bounds[1])))
 
 
-def paths(model, positions, rotations, t, bounds, stop, diagnostics=None):
+def paths(model, positions, rotations, t, bounds, stop, diagnostics=None, *, center_roll=False):
     """Follow each shoulder/elbow/wrist branch through every original row."""
     if diagnostics is not None:
         diagnostics.setdefault("reason","unsupported model or orientation")
@@ -50,6 +50,12 @@ def paths(model, positions, rotations, t, bounds, stop, diagnostics=None):
         delta = r.transpose(0,2,1)@rotations
         q[:,5] += np.unwrap(np.arctan2(delta[:,1,0],delta[:,0,0]))
         q += TURN*np.rint((model.center-(q.min(0)+q.max(0))/2)/TURN)
+        roll = 0.
+        if center_roll:
+            # Coaxial circular nozzle. A constant roll offset preserves the
+            # entire wrist velocity history. Recheck the rotated frame by FK.
+            roll = float(model.center[5]-(q[:,5].min()+q[:,5].max())/2)
+            q[:,5] += roll
         margin = np.minimum(q-model.lower,model.upper-q).min()
         if margin < 1e-5 or np.min(abs(np.sin(q[:,[2,4]]))) < 1e-4:
             continue
@@ -61,10 +67,14 @@ def paths(model, positions, rotations, t, bounds, stop, diagnostics=None):
         if not ratio <= 1.:
             continue
         p,r,*_ = batch_fk_cpu(model,q,stop)
+        expected = rotations
+        if center_roll:
+            from scipy.spatial.transform import Rotation
+            expected = rotations @ Rotation.from_rotvec([0.,0.,roll]).as_matrix()
         if (not np.allclose(p,positions,atol=1e-6,rtol=0)
-                or not np.allclose(r,rotations,atol=1e-6,rtol=0)):
+                or not np.allclose(r,expected,atol=1e-6,rtol=0)):
             continue
-        found.append((ratio,float(margin),q))
+        found.append((ratio,float(margin),q,roll) if center_roll else (ratio,float(margin),q))
     return sorted(found,key=lambda row:(row[0],-row[1]))
 
 

@@ -236,12 +236,12 @@ def load_catalogue(path,vertices,faces,labels,allowed,profile,spacing,product,ro
             raise ValueError("Historical stationary side catalogue: regenerate ATX for conveyor-synchronized strokes.")
         if "visible_side" in methods.values() and "side_conveyor" in result:
             from core.visible_side_conveyor import config
-            _require(result.get("side_pattern") in ("vertical","horizontal","conveyor_sync","robot_sync","powder_sync"),
+            _require(result.get("side_pattern") in ("vertical","horizontal","conveyor_sync","robot_sync","powder_sync","auto_side"),
                      "Historical side generator changed; rerun ATX.")
             side_conveyor=config(product,motion,side_speed_bounds)
-            if result.get("side_pattern") in ("robot_sync","powder_sync"):
+            if result.get("side_pattern") in ("robot_sync","powder_sync","auto_side"):
                 skip=result["side_conveyor"].get("d1_skip")
-                _require(type(skip) is int and 0<=skip<=2,"D1 generator changed; rerun ATX.")
+                _require(type(skip) is int and 0<=skip<=(4 if result["side_pattern"]=="auto_side" else 2),"D1 generator changed; rerun ATX.")
                 side_conveyor.update(d1_skip=skip,robot_base=np.asarray(robot).tolist(),product_frame=np.asarray(product).tolist(),
                                      grid_step_m=float(motion["workspace_x_resolution_mm"])/1000.,workspace=[float(motion["workspace_x_min_m"]),float(motion["workspace_x_max_m"])])
             _require(side_conveyor==result["side_conveyor"],"Conveyor speed, pose or painting speed changed; rerun ATX.")
@@ -253,7 +253,7 @@ def load_catalogue(path,vertices,faces,labels,allowed,profile,spacing,product,ro
         _require(len(regenerated)==n and all(_same_pose(a,b) for a,b in zip(poses,regenerated)),
                  "Side surface CAD guides changed; rerun ATX.")
         if special:
-            fields=("special_kind","special_guide_index","special_point_index","special_phase","spray_on","conveyor_offset_m","conveyor_unplanned","d1_time_s","d1_start_m","powder_sync")
+            fields=("special_kind","special_guide_index","special_point_index","special_phase","spray_on","conveyor_offset_m","conveyor_unplanned","d1_time_s","d1_start_m","powder_sync","auto_side")
             _require(all(all(a.get(k)==b.get(k) for k in fields) for a,b in zip(poses,regenerated)),
                 "Saved special-guide order or spray phase changed; rerun ATX.")
             _require(geometry[0].get("effective_surface_groups")==assignments,

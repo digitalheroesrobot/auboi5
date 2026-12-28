@@ -252,6 +252,12 @@ def generate_and_scan(vertices,faces,labels,allowed,selected,profile,spacing,pro
         if cancel_event.is_set(): raise RuntimeError("ATX cancelled")
     if robot_name not in ("robot1","robot2","robot3"): raise ValueError("Unsupported ATX robot")
     standard_geometry=[]
+    auto_cache={}
+    def controls(*args,**kwargs):
+        if side_pattern!="auto_side":
+            return generate_sparse_controls(*args,**kwargs)
+        from core.auto_side import scan_with_cache
+        return scan_with_cache(auto_cache,generate_sparse_controls,*args,**kwargs)
     if side_view is not None and manual_records is None:
         methods={p:("visible_side" if m=="side_surface" else m) for p,m in methods.items()}
     side_config=None
@@ -259,7 +265,7 @@ def generate_and_scan(vertices,faces,labels,allowed,selected,profile,spacing,pro
     if manual_records is None and "visible_side" in methods.values():
         from core.visible_side_conveyor import config
         side_conveyor=config(product,motion,side_speed_bounds)
-        if side_pattern in ("robot_sync","powder_sync"):
+        if side_pattern in ("robot_sync","powder_sync","auto_side"):
             side_conveyor.update(d1_skip=0,robot_base=np.asarray(robot).tolist(),product_frame=np.asarray(product).tolist(),
                                  grid_step_m=float(motion["workspace_x_resolution_mm"])/1000.,workspace=[float(motion["workspace_x_min_m"]),float(motion["workspace_x_max_m"])])
     if manual_records is None and "side_surface" in methods.values():
@@ -273,7 +279,7 @@ def generate_and_scan(vertices,faces,labels,allowed,selected,profile,spacing,pro
                                   "original Circle, Edge and Hole groups retained.")
         surface_groups=separated
     if manual_records is None:
-        poses,rejected=generate_sparse_controls(vertices,faces,labels,allowed,selected,profile,spacing,
+        poses,rejected=controls(vertices,faces,labels,allowed,selected,profile,spacing,
             surface_groups=surface_groups,methods=methods,tilt_deg=tilt_deg,stop=stop,progress_callback=progress_callback,
             geometry_callback=standard_geometry.append,side_vertical=np.asarray(product)[:3,:3].T@[0.,0.,1.],
             hole_entry_views=hole_entry_views,side_view=side_view,side_conveyor=side_conveyor,side_pattern=side_pattern)
@@ -323,33 +329,54 @@ def generate_and_scan(vertices,faces,labels,allowed,selected,profile,spacing,pro
             cone=float(profile["spray_cone_angle_deg"]);cone_limit(cone)
             request["electrostatic_cone_deg"]=cone
         result=run_scan(request,vertices,faces,directory,cancel_event,progress_callback)
-        if side_conveyor is not None and side_pattern in ("robot_sync","powder_sync"):
+        if side_conveyor is not None and side_pattern in ("robot_sync","powder_sync","auto_side"):
             # Retry a different complete clock/depth only after all sampled
             # placements of the previous candidate failed. Share scan budget.
-            for skip in (1,2):
+            auto=side_pattern=="auto_side"
+            failure="No complete ATX station"
+            for skip in range(1,6 if auto else 3):
                 ids={i for i,p in enumerate(poses) if "d1_time_s" in p}
-                if not ids or result.get("interruption_reason") or any(
+                if not ids or result.get("interruption_reason"):
+                    failure=result.get("interruption_reason") or failure
+                    break
+                if any(
                     ids.issubset({r["pose_index"] for r in station["solutions"] if "d1_ratio" in r})
-                    for station in result["stations"]):break
+                    for station in result["stations"]):
+                    if not auto:break
+                    from core.auto_side import validate_side,Rejected
+                    try:
+                        result["_auto_side_output"]=validate_side(result,standard_geometry[0],poses,
+                            vertices,faces,labels,allowed,profile,spacing,product,robot,motion,
+                            tilt_deg,directory,robot_name,cancel_event,progress_callback)
+                        stop()
+                        progress_callback("[F AUTO] ATX, moving AT2 and painting-only AT4 passed.")
+                        break
+                    except Rejected as exc:
+                        stop()
+                        failure=str(exc)
+                        progress_callback("[F AUTO] "+failure)
+                if auto and (skip>=5 or skip>=len(auto_cache["bank"][0])):break
                 request["budget_s"]-=float(result["elapsed_s"])
                 if request["budget_s"]<=0:break
                 stop()
-                progress_callback(f"[D1] No full passage. Trying alternative {skip}.")
+                progress_callback(f"[{side_pattern}] Trying alternative {skip}.")
                 cfg=dict(side_conveyor,d1_skip=skip)
                 geometry=[]
                 try:
-                    trial,loss=generate_sparse_controls(vertices,faces,labels,allowed,selected,profile,spacing,
+                    trial,loss=controls(vertices,faces,labels,allowed,selected,profile,spacing,
                         surface_groups=surface_groups,methods=methods,tilt_deg=tilt_deg,stop=stop,
                         progress_callback=progress_callback,geometry_callback=geometry.append,
                         side_vertical=np.asarray(product)[:3,:3].T@[0.,0.,1.],hole_entry_views=hole_entry_views,
                         side_view=side_view,side_conveyor=cfg,side_pattern=side_pattern)
                 except ValueError as exc:
-                    if not str(exc).startswith(("D1: no full vertical passage","E: no complete candidate")):raise
+                    if not str(exc).startswith(("D1: no full vertical passage","E: no complete candidate","F AUTO: no complete candidate")):raise
                     break
                 preview_callback(trial)
                 request["poses"]=trial
                 result=run_scan(request,vertices,faces,directory,cancel_event,progress_callback)
                 standard_geometry,poses,rejected,side_conveyor=geometry,trial,loss,cfg
+            if auto and "_auto_side_output" not in result:
+                raise ValueError("F AUTO: no validated side passage. "+failure)
     else:
         with tempfile.TemporaryDirectory(prefix=robot_name+"_atx_") as tmp:
             root=Path(tmp)

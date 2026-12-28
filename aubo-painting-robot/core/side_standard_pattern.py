@@ -56,8 +56,8 @@ def standardize(result, regional, vertices, faces, labels, side_ids, view, confi
         if event.is_set():raise RuntimeError("Standard pattern cancelled.")
     def unavailable(msg):
         return dict(status="STANDARD_PATTERN_UNAVAILABLE", executable=False, mode=mode,message=msg)
-    if mode not in ("vertical","horizontal","conveyor_sync","robot_sync","powder_sync"):raise ValueError("Unknown standard pattern")
-    if mode not in ("conveyor_sync","robot_sync","powder_sync") and "nozzle_mm" not in regional:return unavailable("No regional sweep proposal; original targets retained.")
+    if mode not in ("vertical","horizontal","conveyor_sync","robot_sync","powder_sync","auto_side"):raise ValueError("Unknown standard pattern")
+    if mode not in ("conveyor_sync","robot_sync","powder_sync","auto_side") and "nozzle_mm" not in regional:return unavailable("No regional sweep proposal; original targets retained.")
     v=np.asarray(vertices,float);f=np.asarray(faces,int)
     fi=np.asarray(result["coverage_face_ids"],int)
     mask=np.isin(np.asarray(labels)[fi],list(side_ids))
@@ -85,7 +85,7 @@ def standardize(result, regional, vertices, faces, labels, side_ids, view, confi
     anchors=(np.asarray(regional["nozzle_mm"])[np.asarray(regional["spray_on"],bool)]
              if "nozzle_mm" in regional else np.empty((0,3)))
     center=float(np.clip(np.median(anchors@axis),xmin,xmax)) if len(anchors) else (xmin+xmax)/2
-    if mode in ("conveyor_sync","robot_sync","powder_sync"):
+    if mode in ("conveyor_sync","robot_sync","powder_sync","auto_side"):
         # Station position is a reference translation only; the local path
         # and ATX start-X sweep are independent of the obsolete regional path.
         center=(xmin+xmax)/2

@@ -7276,6 +7276,20 @@ class MainWindow(QMainWindow):
             from core.atx_side_surface import side_group_ids,manual_side_group_ids
             if result.get("robot_name","robot1")!=self.selected_robot:
                 raise ValueError("ATX result belongs to a different robot")
+            output=result.pop("_auto_side_output",None)
+            if output is not None:
+                from core.trajectory_4 import save_at4_exports
+                path,_=QFileDialog.getSaveFileName(self,
+                    "F AUTO SIDE passed · side only · simulation CSV + joints + analysis",
+                    f"{self.selected_robot}_auto_side.csv","CSV (*.csv)")
+                if path:
+                    try:
+                        files=save_at4_exports(path,output)
+                        QMessageBox.information(self,"F AUTO SIDE · AT4 passed",
+                            "Side painting only. Approach, transfers and stop require separate preflight.\n"+
+                            "\n".join(map(str,files)))
+                    except (ValueError,OSError) as exc:
+                        QMessageBox.warning(self,"F AUTO SIDE · export failed",str(exc))
             manual_side_groups=manual_side_group_ids(result)
             side_groups=side_group_ids(result)|manual_side_groups
             self._atx_handoff=dict(robot=self.selected_robot,routes=selection["groups"],failures=selection["failed_groups"],
@@ -7791,7 +7805,7 @@ class MainWindow(QMainWindow):
                     (float(self.robot_settings["at2_min_paint_speed_mm_s"]),
                      float(self.robot_settings["painting_speed_mm_s"]),
                      float(self.robot_settings["at2_max_paint_speed_mm_s"])))
-                if dialog.side_pattern.currentData()=="powder_sync":
+                if dialog.side_pattern.currentData() in ("powder_sync","auto_side"):
                     motion=context["motion"]
                     side_conveyor.update(robot_base=np.asarray(robots[self.selected_robot]).tolist(),
                         product_frame=np.asarray(product).tolist(), d1_skip=0,

@@ -67,6 +67,9 @@ class Tests(unittest.TestCase):
     def test_powder_panel_to_full_atx_run(self):
         self.panel_run("powder_sync")
 
+    def test_auto_side_panel_to_full_atx_run(self):
+        self.panel_run("auto_side")
+
     def panel_run(self,mode):
         from unittest.mock import patch
         from types import SimpleNamespace
@@ -92,7 +95,7 @@ class Tests(unittest.TestCase):
                 progress_callback=lambda _:None,geometry_callback=geo.append,side_view=VIEW,
                 side_conveyor=cfg,side_pattern=mode)
         guide=geo[0]["special_guides"][0]
-        if mode=="powder_sync":
+        if mode in ("powder_sync","auto_side"):
             pattern=guide["pattern"]
             self.assertTrue(pattern["powder_study"])
             self.assertAlmostEqual(sum(pattern["powder_deposit"]["areas"]),100.)
@@ -193,3 +196,81 @@ class Tests(unittest.TestCase):
         expected=surface.visible(origin,targets)
         self.assertTrue(expected.any() and not expected.all())
         np.testing.assert_array_equal(visible_batch(surface,origin,targets,lambda:None),expected)
+
+    def test_auto_retry_reuses_bank_and_validates_only_side(self):
+        import threading
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from core.trajectory_x_pose import generate_and_scan
+        from test_visible_side import panel,VIEW
+        from test_visible_side_conveyor import MOTION,BOUNDS
+        from test_standard_special_patterns import PROFILE
+        v,f=panel()
+        labels=np.ones(len(f),int)
+        robot=np.eye(4)
+        robot[:3,:3]=np.eye(3)[:,[2,0,1]]@self.r[0].T
+        robot[:3,3]=[.16,-PROFILE["standoff_mm"]*.001,.05]-robot[:3,:3]@self.xyz[16]
+        scene=Scene()
+        scene.block=False
+        log=[]
+        attempts=[]
+        def run_scan(request,*args):
+            return scan(self.model,request["poses"],np.eye(4),robot,0.,.5,.1,scene,workers=1,
+                backend=ComputeBackend("cpu",log=lambda _:None),progress=log.append,joint_names=NAMES)
+        def search(rows,*args,**kw):
+            from AT2_Moving_Side import eligible,STATUS
+            self.assertTrue(eligible(rows))
+            self.assertTrue(all(len(r["_atx_side_robot_first_seed_rad"])==6 for r in rows))
+            self.assertTrue(kw["confirmed_only"] and kw["retain_jobs"])
+            x=rows[0]["_atx_side_area_start_x_m"]
+            attempts.append(np.array([r["nozzle_point_product"] for r in rows]))
+            return dict(groups=[dict(selected_x_m=x,validated_job=dict(plan=dict(status=STATUS)))])
+        def at4(*args,**kw):
+            if len(attempts)==1:raise RuntimeError("compensated painting trajectory rejected")
+            return dict(phases=[dict(phase="PAINT")])
+        spec=dict(Scene.model,urdf="",base="",tip="")
+        with patch.dict("os.environ",AUBO_PAINTING_MODE="1"),patch.dict("sys.modules",{
+                "core.aubo_atx":SimpleNamespace(active=lambda:True,validate_profile=lambda _:None,run_scan=run_scan),
+                "core.aubo_preview":SimpleNamespace(load_model=lambda _: (spec,None)),
+                "core.trajectory_x_search":SimpleNamespace(search=search,cad_signature=lambda *a:"test")}),\
+                patch("Axial_IK.AxialIK",return_value=self.model),patch("core.trajectory_4.run_at4",at4):
+            result=generate_and_scan(v,f,labels,labels>0,[1],PROFILE,5.,np.eye(4),robot,MOTION,
+                threading.Event(),directory=".",surface_groups={1:1},methods={1:"side_surface"},
+                tilt_deg=45.,progress_callback=log.append,side_view=VIEW,side_speed_bounds=BOUNDS,
+                side_pattern="auto_side")
+        self.assertEqual(len(attempts),2)
+        self.assertFalse(np.array_equal(*attempts))
+        self.assertIn("_auto_side_output",result)
+        self.assertEqual(result["side_conveyor"]["d1_skip"],1)
+        self.assertTrue(any("Reusing" in line for line in log))
+
+    def test_auto_roll_and_mirrored_stroke(self):
+        from core.auto_side import vertical_choices
+        from unittest.mock import patch
+        with patch("D1_Vertical.paths",wraps=paths) as solve:
+            choices=vertical_choices(self.model,self.xyz,self.r,self.t,limits(Scene.model),lambda:None,{})
+        self.assertEqual(len(solve.call_args.args[1]),33)
+        self.assertTrue(choices)
+        for _,_,q,roll in choices:
+            self.assertAlmostEqual((q[:,5].min()+q[:,5].max())/2,self.model.center[5])
+            for i in (0,16,32,48,64):
+                pos,rotation,*_=self.model.fk(q[i])
+                np.testing.assert_allclose(pos,self.xyz[i],atol=1e-6)
+                np.testing.assert_allclose(rotation,self.r[i]@Rotation.from_rotvec([0,0,roll]).as_matrix(),atol=1e-6)
+
+    def test_auto_lateral_limit_is_scoped(self):
+        scene=Scene()
+        scene.block=False
+        poses=[dict(nozzle_mm=(1000*p-[30*t,0,0]).tolist(),quat_xyzw=Rotation.from_matrix(r).as_quat().tolist(),
+                    special_kind="visible_side",spray_on=True,conveyor_offset_m=.03*t,d1_time_s=t,
+                    d1_start_m=0.,powder_sync=True) for p,r,t in zip(self.xyz,self.r,self.t)]
+        def run():
+            return scan(self.model,poses,np.eye(4),np.eye(4),0.,.06,.06,scene,workers=1,
+                        backend=ComputeBackend("cpu",log=lambda _:None),progress=lambda _:None,
+                        joint_names=NAMES,envelope=False)
+        for t,row in zip(self.t,poses):row["nozzle_mm"][0]+=3*np.sin(np.pi*t/2)**2
+        with self.assertRaises(ValueError):run()
+        for row in poses:row["auto_side"]=True
+        self.assertEqual(run()["best_pass_count"],len(poses))
+        poses[32]["nozzle_mm"][0]+=6
+        with self.assertRaises(ValueError):run()

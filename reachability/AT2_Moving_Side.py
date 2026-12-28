@@ -199,7 +199,9 @@ def preflight(session,request,stop=lambda:None):
             q=solve_moving(model,poses,clock,axis,settings["conveyor"],session.arm,v,a,
                            request["roll"],stop,valid,start_x=x,
                            preferred=[r.get("_atx_side_robot_first_seed_rad") for r in rows]
-                           if all(r.get("_atx_side_robot_first") is True for r in rows) else None)
+                           if all(r.get("_atx_side_robot_first") is True or
+                                  (r.get("_atx_side_conveyor_clock") is True and
+                                   "_atx_side_robot_first_seed_rad" in r) for r in rows) else None)
         except PlanRejected as exc:
             # Exact model, timing and targets make the failed numerical IK
             # case reproducible without copying the CAD or starting ROS.

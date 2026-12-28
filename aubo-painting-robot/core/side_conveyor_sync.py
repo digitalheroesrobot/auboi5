@@ -31,7 +31,7 @@ def robot_clock(xmin,xmax,zmin,zmax,speed,pitch,margin,step,upper,phase,cfg):
     return t,xmax-speed*t,z,strokes,width/strokes
 
 
-def robot_probe(cfg):
+def robot_probe(cfg, *, auto=False):
     """Geometry-only previews lack a base. ATX requires a complete branch."""
     if "robot_base" not in cfg:return None
     from core import compute_backend
@@ -59,7 +59,7 @@ def robot_probe(cfg):
         offset=cfg["conveyor_mm_s"]*t/1000
         xyz=local@product[:3,:3].T/1000+product[:3,3]
         xyz[:,0]+=offset-product[0,3]
-        if np.ptp(xyz[:,0])>1e-7:return None
+        if np.ptp(xyz[:,0])>(.0080001 if auto else 1e-7):return None
         if np.ptp(xyz[:,1])>(.0500001 if report is not None else 1e-7):return None
         r=inv[:3,:3]@product[:3,:3]@Rotation.from_quat(periodic_quaternions(aim,vertical)).as_matrix()
         valid=grid[grid+offset[-1]<=grid[-1]+1e-9]
@@ -91,21 +91,36 @@ def robot_probe(cfg):
             reachable=(room.min()>=0)&(valid>=np.max(-along-cap)-1e-9)&(valid<=np.min(-along+cap)+1e-9)
             if not reachable.any() and diagnostics is not None:
                 diagnostics["reason"]="outside wrist reach at every X"
+        if auto:
+            # Rank within a deterministic coarse grid, then refine both
+            # neighbours. The workspace cache cannot change replay results.
+            order=[i for i in order if reachable[i]]
+            remaining=[i for i in remaining if reachable[i]]
+        coarse=None
         for j,i in enumerate(order+remaining):
             cancel()
-            if best is not None and j>=len(order):break
+            if best is not None and j>=len(order):
+                if not auto:break
+                if j==len(order):
+                    coarse=int(np.argmin(abs(valid-best[2])))
+                if coarse is not None and abs(i-coarse)>max(1,int(np.ceil(len(valid)/12))):continue
             start=valid[i]
             if report is not None and not reachable[i]:
                 report.append((float(start),float(np.ptp(xyz[:,2])*1000),None))
                 continue
             points=(xyz+[start,0,0])@inv[:3,:3].T+inv[:3,3]
-            choices=paths(model,points,r,t,bounds,cancel,diagnostics=diagnostics)
+            if auto:
+                from core.auto_side import vertical_choices
+                choices=vertical_choices(model,points,r,t,bounds,cancel,diagnostics)
+            else:
+                choices=paths(model,points,r,t,bounds,cancel,diagnostics=diagnostics)
             if report is not None:
                 report.append((float(start),float(np.ptp(xyz[:,2])*1000),
                                float(choices[0][0]) if choices else None))
             if choices:
-                ratio,margin,_=choices[0]
+                ratio,margin=choices[0][:2]
                 key=(ratio,-margin,float(start))
+                if auto:key+=(choices[0][3],)
                 if best is None or key<best:best=key
         return best
     return search
@@ -415,14 +430,16 @@ def retime_regional(route,axis,config,step):
 def generate(result,regional,v,f,p,fi,weights,mask,axis,vertical,outward,
              camera,surface,profile,config,center,step,cancel,progress,*,regional_factory=None,mode="conveyor_sync"):
     from core.standard_waypoints import progress_event
-    powder=mode=="powder_sync"
+    powder=mode in ("powder_sync","auto_side")
     robot_mode=mode=="robot_sync" or powder
+    auto=mode=="auto_side"
     study=[]
     deposits={}
     branches={}
-    probe=robot_probe(config) if robot_mode else None
+    probe=robot_probe(config,auto=auto) if robot_mode else None
     def unavailable(message):
         return dict(status="STANDARD_PATTERN_UNAVAILABLE",executable=False,mode=mode,message=message)
+    if auto and probe is None:return unavailable("F requires an AUBO robot base and conveyor workspace.")
     if robot_mode and "product_frame" in config:
         vertical=np.asarray(config["product_frame"])[:3,:3].T[:,2]
         normal=np.cross(axis,vertical)
@@ -460,13 +477,23 @@ def generate(result,regional,v,f,p,fi,weights,mask,axis,vertical,outward,
     if powder:
         from core.side_powder import search_passes,deposition,failure_summary
         bank=[]
-        keep=1+int(config.get("d1_skip",0))
+        cache=None
+        if auto:
+            from core.auto_side import auto_passes as search_passes,scan_cache
+            cache=scan_cache.get()
+            upper=min(350.,upper)
+        label="F AUTO" if auto else "E"
+        keep=5 if auto else 1+int(config.get("d1_skip",0))
         leading=[]
         face_normals=normals[fi]
         angle=float(profile["spray_cone_angle_deg"])
-        progress_event(progress,"geometry","E: screening circular powder sweeps and overlap.")
-        for t,local,aim,strokes,phase,field in search_passes(
-                p,normals[fi],weights,axis,vertical,outward,mesh_max,profile,speed,upper,step,cancel,candidates):
+        progress_event(progress,"geometry",f"{label}: screening circular powder sweeps and overlap.")
+        if cache:
+            candidates,branches,deposits,study=cache["bank"]
+            tried=len(study)
+            progress("[F AUTO] Reusing the ranked sweeps from this scan; repeating CAD and scene validation.")
+        for t,local,aim,strokes,phase,field in (() if cache else search_passes(
+                p,normals[fi],weights,axis,vertical,outward,mesh_max,profile,speed,upper,step,cancel,candidates)):
             cancel()
             tried+=1
             entry=center-float(local[0]@axis)
@@ -477,7 +504,7 @@ def generate(result,regional,v,f,p,fi,weights,mask,axis,vertical,outward,
             row=dict(field=field,stroke_mm=extent,stations=[],reason="speed",phase=phase,
                      peak=float(rates.max()),strokes=strokes)
             study.append(row)
-            progress_event(progress,"geometry",f"E {tried}: {field}, {extent:.1f} mm, {strokes} strokes")
+            progress_event(progress,"geometry",f"{label} {tried}: {field}, {extent:.1f} mm, {strokes} strokes")
             relative=np.linalg.norm(np.diff(local,axis=0),axis=1)
             if relative.sum()/t[-1]<lower:
                 row["reason"]="below minimum mean speed"
@@ -485,6 +512,13 @@ def generate(result,regional,v,f,p,fi,weights,mask,axis,vertical,outward,
             if max(rates.max(),np.max(relative/np.diff(t)))>upper+1e-8:
                 row["reason"]="above maximum speed"
                 continue
+            if auto:
+                # Occlusion can only remove contributions. Reject incomplete
+                # geometric coverage before doing thousands of VTK queries.
+                estimate=deposition(p,face_normals,weights,local,aim,t,angle,cancel,tree=coverage_tree)
+                if np.any(estimate["relative"]<=0):
+                    row["reason"]="uncoated samples before occlusion"
+                    continue
             mechanical,_,_,why=check(local,aim,False,d,surface,camera,allowed,normals,cancel)
             checked_count+=len(t)
             if not mechanical.all():
@@ -496,6 +530,9 @@ def generate(result,regional,v,f,p,fi,weights,mask,axis,vertical,outward,
             active &= (hit_distance>=100-1e-5)&(hit_distance<=150+1e-5)
             row["hits"]=int(active.sum())
             row["total"]=len(t)
+            if auto and not active.all():
+                row["reason"]="incomplete spray hits or outside 100–150 mm"
+                continue
             if not active.any():
                 why[why=="valid"]="outside 100–150 mm"
                 codes,counts=np.unique(why,return_counts=True)
@@ -503,7 +540,7 @@ def generate(result,regional,v,f,p,fi,weights,mask,axis,vertical,outward,
                 continue
             # Visibility can only remove covered witnesses. Retain ties
             # for dose uniformity and the requested number of ATX retries.
-            if len(leading)>=keep:
+            if not auto and len(leading)>=keep:
                 cutoff=leading[-1]
                 if bool(active.all())<cutoff[0]:
                     row["reason"]="partial hits below cutoff"
@@ -531,8 +568,27 @@ def generate(result,regional,v,f,p,fi,weights,mask,axis,vertical,outward,
             row.update(reason="full hits" if active.all() else "preview: missing hits",coverage=coverage,cv=stats["cv"])
             leading=sorted(leading+[(bool(active.all()),round(coverage,6))],reverse=True)[:keep]
             rank0=(bool(active.all()),round(coverage,6),-stats["cv"],float(stats["areas"][2]))
+            if auto:
+                ratio,neg_margin,_,roll=branch
+                row.update(demand=ratio,joint_margin_rad=-neg_margin,roll_rad=roll)
+                if not covered.all():
+                    deposits.pop(id(local))
+                    row["reason"]=f"uncoated witnesses: {int((~covered).sum())}"
+                    continue
+                # Penalize high dynamics demand above the preferred 80%.
+                rank0=(True,round(coverage,6),-stats["cv"]-50*max(0.,ratio-.8),
+                       float(stats["areas"][2]),-ratio,-neg_margin)
             candidates.append((rank0,t,local,station,aim,active,covered,coverage,hit_distance,
                                distances,rates,entry,strokes,(xmax-xmin)/strokes,field,phase,mechanical))
+            if auto and len(candidates)>keep:
+                # Retain exact ranking ties for the final travel tie-breaker.
+                candidates.sort(key=lambda option:option[0],reverse=True)
+                while candidates[-1][0]<candidates[keep-1][0]:
+                    dropped=candidates.pop()
+                    deposits.pop(id(dropped[2]))
+                    branches.pop(id(dropped[2]))
+        if cache is not None and not cache:
+            cache["bank"]=candidates,branches,deposits,study
     projected_x,projected_z=p@axis,p@vertical
     for factor,phase,xmargin,recovery,motion,span in bank:
         if recovery and best is not None and best[0]:break
@@ -731,6 +787,7 @@ def generate(result,regional,v,f,p,fi,weights,mask,axis,vertical,outward,
              + "; ".join(f"{k}={v:.3f}s" for k,v in stage_seconds.items()))
     if not winner and powder:
         message=failure_summary(study,int(config.get("d1_skip",0)))
+        if auto:message=message.replace("E:", "F AUTO:",1)
         progress(message)
         return dict(unavailable(message),powder_study=study)
     if not winner and probe is not None:return unavailable("D1: no full vertical passage passed CAD, IK and joint dynamics checks on the configured X grid.")
@@ -753,11 +810,16 @@ def generate(result,regional,v,f,p,fi,weights,mask,axis,vertical,outward,
         starts=np.unique(np.clip(np.searchsorted(t,np.linspace(0.,duration,strokes+1)),0,len(t)-1))
         stroke_rows=starts[:-1]
         quaternions=periodic_quaternions(aim,vertical)
+    if auto:
+        from scipy.spatial.transform import Rotation
+        quaternions=(Rotation.from_quat(quaternions)*Rotation.from_rotvec([0.,0.,branch[3]])).as_quat()
+        field+=f" · roll {math.degrees(branch[3]):.1f}° · demand {branch[0]:.1%}"
+        progress(f"[F AUTO] {field}, start X={branch[2]:.5f} m, dose CV {cv:.2f}%")
     on=active[:-1]&active[1:];spray_seconds=float(np.diff(t)[on].sum())
     source=np.asarray(regional["source_indices"] if "source_indices" in regional else
                       np.flatnonzero(np.isin(result["face_ids"],fi)),dtype=int)
     return dict(status="STANDARD_PATTERN_PREVIEW",d1_branch=branch,powder_study=study,
-        powder_deposit=deposits.get(id(local)),algorithm="CIRCULAR_POWDER" if powder else "D1_FIXED_VERTICAL" if robot_mode else "ADAPTIVE_CONVEYOR_SYNCHRONIZED_SIDE",
+        powder_deposit=deposits.get(id(local)),algorithm="AUTO_SIDE" if auto else "CIRCULAR_POWDER" if powder else "D1_FIXED_VERTICAL" if robot_mode else "ADAPTIVE_CONVEYOR_SYNCHRONIZED_SIDE",
         executable=False,mode=mode,periodic=False,nozzle_mm=station,direction=aim,
         quat_xyzw=quaternions,control_rows=starts,stroke_starts=stroke_rows,
         stroke_count=strokes,spray_on=active,clock_s=t,cycle_time_s=duration,
