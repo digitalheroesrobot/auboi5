@@ -316,6 +316,15 @@ def qualify_six_axis_backend(model, backend, stop=lambda:None):
 
 
 def batch_fk_cpu(model, joints, stop=lambda:None):
+    return _cpu_fk(model,joints,stop,True)
+
+
+def batch_poses_cpu(model, joints, stop=lambda:None):
+    """Same FP64 FK, omitting unused Jacobian construction for pose checks."""
+    return _cpu_fk(model,joints,stop,False)[:2]
+
+
+def _cpu_fk(model,joints,stop,jacobians):
     """Bounded FP64 CPU FK for *every* original sample, in original order.
 
     Native AxialIK uses the same SciPy rotation-vector conversion as scalar
@@ -343,14 +352,19 @@ def batch_fk_cpu(model, joints, stop=lambda:None):
         stop()
         rows=q[begin:begin+512]; n=len(rows)
         p=np.zeros((n,3));r=np.broadcast_to(np.eye(3),(n,3,3)).copy()
-        origins=np.zeros((n,q.shape[1],3));axes=np.zeros_like(origins)
+        if jacobians:
+            origins=np.zeros((n,q.shape[1],3));axes=np.zeros_like(origins)
         for xyz,rotation,index,axis in model.chain:
             p=p+(r@xyz[:,None])[:,:,0]
             r=r@rotation
             if index is not None:
-                origins[:,index]=p
-                axes[:,index]=(r@axis[:,None])[:,:,0]
+                if jacobians:
+                    origins[:,index]=p
+                    axes[:,index]=(r@axis[:,None])[:,:,0]
                 r=r@Rotation.from_rotvec(rows[:,index,None]*axis).as_matrix()
+        if not jacobians:
+            parts.append((p,r))
+            continue
         jp=np.cross(axes,p[:,None,:]-origins).transpose(0,2,1)
         ja=np.cross(axes,r[:,None,:,2]).transpose(0,2,1)
         parts.append((p,r,jp,ja))

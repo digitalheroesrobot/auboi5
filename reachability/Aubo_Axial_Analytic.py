@@ -35,7 +35,7 @@ def dimensions(model):
     return lengths
 
 
-def axial_branches(model,position,rotation,geometry,final_joint):
+def _raw_branches(position,rotation,geometry,final_joint):
     d1,d2,a2,a3,d4,d5,tool=geometry
     axis=rotation[:,2]
     p5=position-(d5+tool)*axis
@@ -61,6 +61,12 @@ def axial_branches(model,position,rotation,geometry,final_joint):
                 q=np.array([q1,q2,q3,q4,q5,final_joint])
                 q[:5]=(q[:5]+np.pi)%TURN-np.pi
                 result.append(q)
+    return result
+
+
+def axial_branches(model,position,rotation,geometry,final_joint):
+    axis=rotation[:,2]
+    result=_raw_branches(position,rotation,geometry,final_joint)
     if not result:return []
     points,rotations,*_=batch_fk_cpu(model,np.asarray(result))
     checked=[]

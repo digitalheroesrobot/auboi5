@@ -9,7 +9,7 @@ from scipy.spatial.transform import Rotation
 from scipy.ndimage import gaussian_filter1d
 
 from Aubo_Axial_Analytic import dimensions, TURN
-from Compute_Backend import batch_fk_cpu
+from Compute_Backend import batch_poses_cpu
 
 
 def branches(model, xyz, rotations, stop):
@@ -43,7 +43,7 @@ def branches(model, xyz, rotations, stop):
             for q3 in (np.arccos(cosine), -np.arccos(cosine)):
                 q2 = np.arctan2(-u, z)-np.arctan2(-a3*np.sin(q3), a2+a3*np.cos(q3))
                 q = np.c_[q1, q2, q3, beta-q2+q3, wrist_angle*sign, np.zeros_like(q1)]
-                _, actual, *_ = batch_fk_cpu(wrist, q, stop)
+                _, actual, *_ = batch_poses_cpu(wrist, q, stop)
                 delta = actual.transpose(0, 2, 1) @ r
                 q[:, 5] = np.arctan2(delta[:, 1, 0], delta[:, 0, 0])
                 q = np.unwrap(q, axis=0)
@@ -51,7 +51,7 @@ def branches(model, xyz, rotations, stop):
                 if (not np.isfinite(q).all() or np.any(q < model.lower) or np.any(q > model.upper)
                         or np.max(abs(np.diff(q, axis=0))) > JUMP):
                     continue
-                points, frames, *_ = batch_fk_cpu(model, q, stop)
+                points, frames, *_ = batch_poses_cpu(model, q, stop)
                 if (np.allclose(points, xyz, atol=1e-6, rtol=0)
                         and np.allclose(frames, rotations, atol=1e-6, rtol=0)):
                     yield q

@@ -1,5 +1,6 @@
 """Six-axis preview geometry; no ROS, motion commands or painting analysis."""
 from pathlib import Path
+from functools import lru_cache
 import xml.etree.ElementTree as ET
 import numpy as np
 from scipy.spatial.transform import Rotation
@@ -52,8 +53,14 @@ def load_model(workspace, settings=None):
     return model, mesh_path
 
 
+@lru_cache(maxsize=8)
+def _joint_tree(urdf):
+    """Private read-only joint elements, keyed by exact description text."""
+    return tuple(ET.fromstring(urdf).findall("joint"))
+
+
 def joint_bounds(model):
-    joints = {j.get("name"): j for j in ET.fromstring(model["urdf"]).findall("joint")}
+    joints = {j.get("name"): j for j in _joint_tree(model["urdf"])}
     return [(float(joints[n].find("limit").get("lower")), float(joints[n].find("limit").get("upper"))) for n in model["joints"]]
 
 
@@ -64,9 +71,8 @@ def link_transforms(model, positions):
     if values.shape!=(6,) or not np.all(np.isfinite(values)) or any(v<lo-1e-9 or v>hi+1e-9 for v,(lo,hi) in zip(values,bounds)):
         raise ValueError("Expected six finite in-range joint angles (radians).")
     q = dict(zip(model["joints"], values))
-    root = ET.fromstring(model["urdf"])
     transforms = {model["root"]: np.eye(4)}
-    pending = list(root.findall("joint"))
+    pending = _joint_tree(model["urdf"])
     while pending:
         remaining = []
         for j in pending:

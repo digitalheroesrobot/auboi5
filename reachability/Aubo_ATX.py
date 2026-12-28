@@ -3,6 +3,7 @@
 import argparse
 import copy
 import fcntl
+from functools import lru_cache
 import json
 import os
 from pathlib import Path
@@ -67,11 +68,33 @@ def geometry_matches(actual, faces, expected, expected_faces, tolerance=1e-7):
     return np.array_equal(order(triangles),order(target))
 
 
-def pose_matrix(p):
+def pose_values(p):
+    return (p.position.x,p.position.y,p.position.z,p.orientation.x,
+            p.orientation.y,p.orientation.z,p.orientation.w)
+
+
+@lru_cache(maxsize=256)
+def _pose_transform(values):
+    # Immutable numeric inputs only. No ROS object or scene validity is cached.
     t=np.eye(4)
-    t[:3,3]=[p.position.x,p.position.y,p.position.z]
-    t[:3,:3]=Rotation.from_quat([p.orientation.x,p.orientation.y,p.orientation.z,p.orientation.w]).as_matrix()
-    return rigid(t)
+    t[:3,3]=values[:3]
+    t[:3,:3]=Rotation.from_quat(values[3:]).as_matrix()
+    rigid(t)
+    t.flags.writeable=False
+    return t
+
+
+def pose_matrix(p):
+    return _pose_transform(pose_values(p)).copy()
+
+
+@lru_cache(maxsize=128)
+def _box_geometry(local,parent,dimensions,expected,expected_dimensions):
+    actual=_pose_transform(local)
+    if parent is not None:actual=_pose_transform(parent)@actual
+    if (not np.allclose(actual.ravel(),expected,atol=1e-8,rtol=0) or
+            not np.allclose(dimensions,expected_dimensions,atol=1e-8,rtol=0)):
+        raise RuntimeError("AUBO workplace collision geometry changed")
 
 
 class DiscoveryPending(RuntimeError):
@@ -151,10 +174,19 @@ class Scene:
         self.verify_graph()
         req=GetParameters.Request()
         req.names=["robot_description","robot_description_semantic","allow_trajectory_execution","disable_capabilities"]
-        values=self.call(self.parameters,req).values
+        cached=getattr(self,"_runtime_inputs",None)
+        if cached is not None:
+            req.names=list(req.names)+[name for name,_ in cached[1]]
+        reply=self.call(self.parameters,req).values
+        values=reply[:4]
         if len(values)!=4 or values[2].type!=1 or values[2].bool_value or not all(
                 s in values[3].string_value for s in ("MoveGroupExecuteTrajectoryAction","MoveGroupMoveAction")):
             raise RuntimeError("AUBO planner is not verified planning-only")
+        key=(values[0].string_value,values[1].string_value,self.expected,
+             json.dumps(self.tcp_settings,sort_keys=True))
+        if cached is not None and key==cached[0]:
+            verify_limit_profile(cached[1],reply[4:])
+            return self.model
         model=prepare_model(values[0].string_value,values[1].string_value)
         assert_tcp_matches(model,self.tcp_settings)
         if model_identity(model)!=self.expected:raise RuntimeError("Live AUBO model/TCP differs from the selected model. Restart MoveIt.")
@@ -181,6 +213,7 @@ class Scene:
             if next_set==identity:break
             identity=next_set
         self.identity=identity
+        self._runtime_inputs=(key,expected_limits)
         return model
 
     def read(self):
@@ -200,8 +233,12 @@ class Scene:
                 or any(acm.default_entry_values)
                 or len(acm.default_entry_names)!=len(acm.default_entry_values)):
             raise RuntimeError("Invalid or permissive planning-scene collision matrix")
-        allowed={frozenset((p.get("link1"),p.get("link2")))
-                 for p in ET.fromstring(self.model["srdf"]).findall("disable_collisions")}
+        srdf=self.model["srdf"]
+        if getattr(self,"_allowed_srdf",None)!=srdf:
+            self._allowed_pairs={frozenset((p.get("link1"),p.get("link2")))
+                                 for p in ET.fromstring(srdf).findall("disable_collisions")}
+            self._allowed_srdf=srdf
+        allowed=self._allowed_pairs
         pairs=set()
         for i,row in enumerate(acm.entry_values):
             for j,enabled in enumerate(row.enabled):
@@ -274,11 +311,9 @@ class Scene:
                 or len(obj.primitive_poses)!=1 or obj.meshes or obj.planes
                 or getattr(obj,"subframe_names",[]) or obj.primitives[0].type!=SolidPrimitive.BOX):
             raise RuntimeError("Cannot verify AUBO workplace collision box")
-        actual=pose_matrix(obj.primitive_poses[0])
-        if hasattr(obj,"pose"):actual=pose_matrix(obj.pose)@actual
-        if (not np.allclose(actual,matrix,atol=1e-8,rtol=0) or
-                not np.allclose(obj.primitives[0].dimensions,size,atol=1e-8,rtol=0)):
-            raise RuntimeError("AUBO workplace collision geometry changed")
+        _box_geometry(pose_values(obj.primitive_poses[0]),
+                      pose_values(obj.pose) if hasattr(obj,"pose") else None,
+                      tuple(obj.primitives[0].dimensions),tuple(np.asarray(matrix).ravel()),tuple(size))
 
     def apply_many(self,objects):
         from moveit_msgs.srv import ApplyPlanningScene
