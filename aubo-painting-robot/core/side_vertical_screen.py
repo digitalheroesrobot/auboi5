@@ -43,7 +43,7 @@ def bands(data,product):
 
 
 def branch(model,inv,x,row,speed,cap,bounds,stop):
-    from D1_Vertical import paths
+    from core.side_tool import vertical_paths
     from Painting_Timing import validate_bounds,PlanRejected
     from scipy.interpolate import BPoly,CubicSpline
     span=row["high"]-row["low"]
@@ -62,8 +62,8 @@ def branch(model,inv,x,row,speed,cap,bounds,stop):
     best=None
     # Slow probe obtains continuous branches; recompute duration from
     # conservative derivative bounds on the full clamped interpolant.
-    for _,margin,q,roll in paths(model,pos,rotations,phase*max(60.,duration),
-                                 bounds,stop,center_roll=True):
+    for _,margin,q,roll in vertical_paths(model,pos,rotations,phase*max(60.,duration),
+                                 bounds,stop):
         stop()
         curve=BPoly.from_power_basis(CubicSpline(phase,q,axis=0,bc_type="clamped"))
         v=float(np.max(abs(curve.derivative().c)/bounds[0]))
@@ -84,8 +84,8 @@ def branch(model,inv,x,row,speed,cap,bounds,stop):
 
 def screen(data,product,base,motion,speed,maximum,model,bounds,stop,progress):
     from ATX_Pose_Feasibility import x_grid
-    from Aubo_Axial_Analytic import dimensions
-    if dimensions(model) is None:raise ValueError("Coaxial AUBO TCP required")
+    from core.side_tool import solver_frame
+    solver_frame(model)
     if not np.isfinite([speed,maximum]).all() or min(speed,maximum)<=0:
         raise ValueError("Invalid painting speed")
     rows=bands(data,np.asarray(product))

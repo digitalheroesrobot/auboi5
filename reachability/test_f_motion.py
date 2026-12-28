@@ -102,3 +102,39 @@ class FTests(unittest.TestCase):
                 self.assertFalse(result["stages"][stage])
                 self.assertFalse(result["passed"])
                 self.assertFalse(result["executable"])
+
+    def test_electrostatic_vertical_to_continuous_ik(self):
+        from core.side_tool import vertical_paths
+        from core.side_validation import kinematics
+        from auboi5_painting_moveit.tcp import DEFAULT_TCP
+        offset=np.array(DEFAULT_TCP["xyz_mm"])/1000.
+        mount=Rotation.from_euler("xyz",DEFAULT_TCP["rpy_deg"],degrees=True).as_matrix()
+        self.model.chain[-1]=(offset,mount,None,None)
+        p,r,*_=self.model.fk(np.array([.3,.4,.7,-.5,.6,1.2]))
+        points=np.tile(p,(13,1))
+        points[:,2]+=np.linspace(0,.01,13)
+        rotations=np.tile(r,(13,1,1))
+        stop=lambda:None
+        options=list(vertical_paths(self.model,points,rotations,np.linspace(0,60,13),
+                                    np.ones((2,6)),stop))
+        self.assertTrue(options)
+        for _,_,joints,roll in options:
+            target=rotations@Rotation.from_rotvec([0,0,roll]).as_matrix()
+            path=dict(world_mm=points*1000,world_quat_xyzw=Rotation.from_matrix(target).as_quat())
+            result=kinematics(path,self.frame,self.model,stop,lambda _:None)
+            self.assertTrue(result["continuous"])
+            for route in (joints,result["joints_rad"]):
+                for i,q in enumerate(route):
+                    xyz,actual,*_=self.model.fk(q)
+                    np.testing.assert_allclose(xyz,points[i],atol=1e-6)
+                    np.testing.assert_allclose(actual,target[i],atol=1e-6)
+        from core.side_vertical_screen import screen
+        axis=r[:,2]
+        target=points*1000+110*axis
+        data=dict(points_mm=target,auto=dict(area=100.),multi=dict(owner=np.zeros(len(target),int),
+                  settings=[dict(reverse=False,y_mm=1000*p[1],area_mm2=100.,spray=axis.tolist())]))
+        motion=dict(workspace_x_min_m=0.,workspace_x_max_m=.05,workspace_x_resolution_mm=25.,
+                    workspace_conveyor_speed_mm_s=30.)
+        result=screen(data,self.frame,self.frame,motion,150.,350.,self.model,
+                      np.ones((2,6)),stop,lambda _:None)
+        self.assertTrue(result["mask"].all())

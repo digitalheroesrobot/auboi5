@@ -225,3 +225,20 @@ class RvizTests(unittest.TestCase):
 if __name__=="__main__":
     unittest.main()
 
+
+
+class NozzleReplayTests(unittest.TestCase):
+    def test_replay_resolves_both_nozzle_meshes_without_mutating_model(self):
+        from auboi5_painting_moveit.tcp import SPRAYER_MESH_URI
+        mesh=ROOT.parent/"src"/SPRAYER_MESH_URI.removeprefix("package://")
+        bare=dict(urdf='<robot name="test"><link name="wrist"/></robot>',
+                  srdf='<robot name="test"><group name="arm"><chain tip_link="wrist"/></group></robot>',
+                  group="arm",tip="wrist")
+        model=dict(urdf=attach_tcp(bare,DEFAULT_TCP)[0])
+        for station in STATIONS:
+            xml=ET.fromstring(station_urdf(model,station,mesh_path=lambda _:mesh))
+            self.assertEqual([m.get("filename") for m in xml.iter("mesh")],[mesh.as_uri()]*2)
+            self.assertEqual(xml.find("joint/child").get("link"),station+"_sprayer_tcp")
+        self.assertEqual(model["urdf"].count(SPRAYER_MESH_URI),2)
+        with self.assertRaises(FileNotFoundError):
+            station_urdf(model,STATIONS[0],mesh_path=lambda _:mesh.with_suffix(".missing"))

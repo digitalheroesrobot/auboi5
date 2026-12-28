@@ -71,7 +71,10 @@ def join(prev,current):
 
 def kinematics(path,base,model,stop,progress):
     from Aubo_Axial_Analytic import dimensions
-    geometry=dimensions(model)
+    from core.side_tool import solver_frame,wrist_pose
+    from Compute_Backend import batch_fk_cpu
+    wrist,tool=solver_frame(model)
+    geometry=dimensions(wrist)
     if geometry is None:raise ValueError("Unsupported axial model")
     positions=(path["world_mm"]/1000-base[:3,3])@base[:3,:3]
     rotations=base[:3,:3].T@Rotation.from_quat(path["world_quat_xyzw"]).as_matrix()
@@ -82,7 +85,12 @@ def kinematics(path,base,model,stop,progress):
     for i,(p,r) in enumerate(zip(positions,rotations)):
         stop()
         if i%250==0:progress(f"[F 6-3/4] IK {i}/{len(positions)}")
-        q=solutions(model,geometry,p,r,stop)
+        wp,wr=wrist_pose(p,r,tool)
+        q=solutions(wrist,geometry,wp,wr,stop)
+        if tool is not None and len(q):
+            xyz,actual,*_=batch_fk_cpu(model,q,stop)
+            q=q[(np.linalg.norm(xyz-p,axis=1)<=1e-6)
+                &(np.max(abs(actual-r),axis=(1,2))<=1e-6)]
         counts[i]=len(q)
         if len(q):
             independent.append(q[np.argmin(np.linalg.norm(q-model.center,axis=1))])

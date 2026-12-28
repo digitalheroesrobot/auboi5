@@ -19,13 +19,24 @@ def station_frame(station, link):
     return f"{station}_{link}"
 
 
-def station_urdf(model, station):
+def station_urdf(model, station, *, mesh_path=None):
     """Prefix link names in the actual URDF so RViz and TF cannot collide.
 
     Joint names remain the authentic six vendor names in private namespaces.
     The original model identity is checked before this presentation-only change.
     """
     robot = ET.fromstring(model["urdf"])
+    if mesh_path is not None:
+        # RViz's package resolver may not see a newly added source asset.
+        # Reuse exactly the STL selected by the collision model.
+        from pathlib import Path
+        from auboi5_painting_moveit.tcp import SPRAYER_MESH_URI
+        nozzle = Path(mesh_path(SPRAYER_MESH_URI)).resolve(strict=True)
+        if not nozzle.is_file() or not nozzle.stat().st_size:
+            raise ValueError("Missing or empty RViz sprayer mesh")
+        for mesh in robot.iter("mesh"):
+            if mesh.get("filename") == SPRAYER_MESH_URI:
+                mesh.set("filename", nozzle.as_uri())
     robot.set("name", station_frame(station, robot.get("name")))
     for link in robot.findall("link"):
         link.set("name", station_frame(station, link.get("name")))

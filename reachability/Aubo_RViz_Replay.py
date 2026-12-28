@@ -197,7 +197,7 @@ def run(directory):
             for s in STATIONS:
                 params = directory/f"{s}.yaml"
                 params.write_text(yaml.safe_dump({f"/{s}/robot_state_publisher":{"ros__parameters":{
-                    "robot_description":station_urdf(model,s),"publish_frequency":100.,
+                    "robot_description":station_urdf(model,s,mesh_path=mesh_path),"publish_frequency":100.,
                     "use_sim_time":False}}}))
                 launch("robot_state_publisher","robot_state_publisher",
                        ["--ros-args","-r",f"__ns:=/{s}","--params-file",str(params)])
