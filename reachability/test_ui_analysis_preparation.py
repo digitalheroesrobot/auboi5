@@ -42,17 +42,79 @@ class PreparationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"OFF"):
             prepare_fixed_x_records(records,"mm")
 
-    def test_imported_off_markers_become_implicit_group_transfers(self):
+    def test_hole_and_flange_each_use_one_distinct_all_on_group(self):
+        def row(method, group, z):
+            record = dict(
+                group_id=group, stroke_id=group-1, spray_on=True,
+                _painting_method=method,
+                nozzle_point_product=np.array([0.,0.,z]),
+                quaternion_product_xyzw=np.array([0.,0.,0.,1.]),
+                _repeat_count=1,
+            )
+            if method == "hole":
+                record.update(_hole_route=True, surface_point_source="HOLE_INSERTION_PLANE")
+            else:
+                record["surface_point_source"] = "FLANGE_FRONT_SURFACE"
+            return record
+        records = [
+            row("hole", 12, 0.), row("hole", 12, 5.),
+            row("flange", 13, 10.), row("flange", 13, 15.),
+        ]
+        prepared, review, repeat, digest = prepare_fixed_x_records(records,"mm")
+        self.assertEqual([r["group_id"] for r in prepared],[12,12,13,13])
+        self.assertTrue(all(r["spray_on"] is True for r in prepared))
+        self.assertEqual({r["_painting_method"] for r in prepared},{"hole","flange"})
+        self.assertEqual(review,{})
+        self.assertFalse(repeat)
+        self.assertEqual(digest,route_signature(records))
+
+    def test_one_hole_or_flange_method_rejects_multiple_group_ids(self):
+        records = [
+            dict(group_id=12,stroke_id=11,spray_on=True,_painting_method="hole",
+                 _hole_route=True,surface_point_source="HOLE_INSERTION_PLANE",
+                 nozzle_point_product=np.array([0.,0.,0.]),quaternion_product_xyzw=np.array([0.,0.,0.,1.])),
+            dict(group_id=13,stroke_id=12,spray_on=True,_painting_method="hole",
+                 _hole_route=True,surface_point_source="HOLE_INSERTION_PLANE",
+                 nozzle_point_product=np.array([0.,0.,5.]),quaternion_product_xyzw=np.array([0.,0.,0.,1.])),
+        ]
+        with self.assertRaisesRegex(ValueError,"one group_id"):
+            prepare_fixed_x_records(records,"mm")
+
+    def test_hole_and_flange_cannot_share_group_id(self):
+        records = [
+            dict(group_id=12,stroke_id=11,spray_on=True,_painting_method="hole",
+                 _hole_route=True,surface_point_source="HOLE_INSERTION_PLANE",
+                 nozzle_point_product=np.array([0.,0.,0.]),quaternion_product_xyzw=np.array([0.,0.,0.,1.])),
+            dict(group_id=12,stroke_id=11,spray_on=True,_painting_method="flange",
+                 surface_point_source="FLANGE_FRONT_SURFACE",
+                 nozzle_point_product=np.array([0.,0.,5.]),quaternion_product_xyzw=np.array([0.,0.,0.,1.])),
+        ]
+        with self.assertRaisesRegex(ValueError,"different unique group_id"):
+            prepare_fixed_x_records(records,"mm")
+
+    def test_explicit_off_is_rejected_inside_or_between_hole_and_flange(self):
         pose = lambda z: dict(nozzle_point_product=np.array([0.,0.,z]),
                               quaternion_product_xyzw=np.array([0.,0.,0.,1.]))
         records = [
-            dict(group_id=1,stroke_id=0,spray_on=True,_repeat_count=1,**pose(0.)),
-            dict(group_id=1,stroke_id=0,spray_on=True,_repeat_count=1,**pose(5.)),
-            # Imported CSV OFF marker: held at the last paint pose, assigned
-            # the following group ID and a negative internal stroke ID.
-            dict(group_id=2,stroke_id=-2,spray_on=False,_repeat_count=1,**pose(5.)),
-            dict(group_id=2,stroke_id=1,spray_on=True,_repeat_count=1,**pose(10.)),
-            dict(group_id=2,stroke_id=1,spray_on=True,_repeat_count=1,**pose(15.)),
+            dict(group_id=12,stroke_id=11,spray_on=True,_painting_method="hole",
+                 _hole_route=True,surface_point_source="HOLE_INSERTION_PLANE",**pose(0.)),
+            # This legacy held-pose marker is not a valid waypoint or method transition.
+            dict(group_id=12,stroke_id=-12,spray_on=False,_painting_method="hole",**pose(0.)),
+            dict(group_id=12,stroke_id=11,spray_on=True,_painting_method="hole",
+                 _hole_route=True,surface_point_source="HOLE_INSERTION_PLANE",**pose(5.)),
+        ]
+        with self.assertRaisesRegex(ValueError,"must remain SPRAY ON"):
+            prepare_fixed_x_records(records,"mm")
+
+    def test_imported_off_markers_remain_side_only_legacy_behavior(self):
+        pose = lambda z: dict(nozzle_point_product=np.array([0.,0.,z]),
+                              quaternion_product_xyzw=np.array([0.,0.,0.,1.]))
+        records = [
+            dict(group_id=1,stroke_id=0,spray_on=True,_painting_method="side",_repeat_count=1,**pose(0.)),
+            dict(group_id=1,stroke_id=0,spray_on=True,_painting_method="side",_repeat_count=1,**pose(5.)),
+            dict(group_id=2,stroke_id=-2,spray_on=False,_painting_method="side",_repeat_count=1,**pose(5.)),
+            dict(group_id=2,stroke_id=1,spray_on=True,_painting_method="side",_repeat_count=1,**pose(10.)),
+            dict(group_id=2,stroke_id=1,spray_on=True,_painting_method="side",_repeat_count=1,**pose(15.)),
         ]
         original = copy.deepcopy(records)
         prepared, review, repeat, digest = prepare_fixed_x_records(records,"mm")
