@@ -11,7 +11,7 @@ from core.standard_waypoints import preview_world_points
 class SideScope(QDialog):
     def __init__(self,ctx,data,parent):
         super().__init__(parent)
-        self.setWindowTitle("F AUTO SIDE · Automatic inspection · Through 6-4")
+        self.setWindowTitle("F AUTO SIDE · Automatic inspection · Through 6-7")
         self.resize(1120,780)
         layout=QVBoxLayout(self)
         self.ctx=ctx
@@ -65,6 +65,7 @@ class SideScope(QDialog):
         six=data.get("six")
         if path:
             verdict="90% sampled target met" if path["met"] else "Below 90% · partial candidate"
+            if path["bad_spray"].any():verdict="REJECTED · missing spray hit or outside 80–150 mm"
             if path["too_far"].any():verdict="REJECTED · CAD beyond 150 mm"
             if path["too_close"].any():
                 verdict=f"REJECTED · nearest CAD surface {path['nearest_cad_mm'].min():.2f} mm · magenta <20 mm"
@@ -79,11 +80,17 @@ class SideScope(QDialog):
                     if six.get("continuous") and peak is not None else
                     "connected · peak step unavailable" if six.get("continuous") else
                     f"break at #{cut+1} ({path['time_s'][cut]:.3f} s)" if cut is not None else "unavailable")
-                checks=[f"6-1 · CAD minimum {path['nearest_cad_mm'].min():.3f} mm · {path['too_close'].sum()} below 20 mm · {path['too_far'].sum()} above 150 mm",
-                        f"6-2 · Gun conflicts {six['gun_collision'].sum()} · MoveIt {six['scene']}",
-                        f"6-3 · Full pose IK {ik}",f"6-4 · {continuity}"]
-                banner=QLabel(("6-1 … 6-4 · Sample checks passed · " if six["passed"] else
-                               "6-1 … 6-4 · NOT CLEARED · ")+"   |   ".join(checks))
+                checks=[f"6-1 · {path['bad_spray'].sum()} invalid rays · CAD min {path['nearest_cad_mm'].min():.2f} mm",
+                        f"6-2 · MoveIt {six['scene']}", f"6-3 · IK {ik}",f"6-4 · {continuity}",
+                        "6-5 · Joint margin","6-6 · Velocity / acceleration","6-7 · Conveyor"]
+                if "margin_deg" in six:
+                    checks[4]+=f" {min(six['margin_deg']):.3f}° (required {six['reserve_deg']:.2f}°)"
+                    checks[5]+=f" {max(six['velocity_ratio']):.2%} / {max(six['acceleration_ratio']):.2%}"
+                if "conveyor_mm_s" in six:checks[6]+=f" {six['conveyor_mm_s']:.3f} mm/s"
+                states={True:"PASS",False:"FAIL",None:"UNCHECKED"}
+                checks=[row+" "+states[six["stages"][row[:3]]] for row in checks]
+                banner=QLabel(("6-1 … 6-7 · Sample checks passed · " if six["passed"] else
+                               "6-1 … 6-7 · NOT CLEARED · ")+"   |   ".join(checks))
                 banner.setWordWrap(True)
                 layout.addWidget(banner)
             layout.addWidget(QLabel(f"Yellow = nozzle path relative to product · spray ON throughout · "
@@ -183,20 +190,25 @@ class SideScope(QDialog):
                 report6=QPlainTextEdit()
                 report6.setReadOnly(True)
                 rows6=checks+["Sample checks only. No execution. Independent poses do not form a route.",
-                              six.get("error",""),"Point   Time s   CAD mm   IK count   Findings"]
+                              six.get("error",""),"Point   Time s   CAD mm   Spray mm   IK count   Findings"]
                 robot_hits=set(six.get("robot_collision",[]))
+                intervals={key:set(six.get(key,[])) for key in
+                           ("gun_intervals","bad_distance_intervals","robot_intervals")}
                 for i,t in enumerate(path["time_s"]):
                     flags=[]
+                    for key,indices in intervals.items():
+                        if i in indices:flags.append("next midpoint "+key)
+                    if path["bad_spray"][i]:flags.append("invalid spray distance")
                     if path["too_close"][i]:flags.append("clearance")
                     if path["too_far"][i]:flags.append("over 150 mm")
                     if six["gun_collision"][i]:flags.append("gun")
                     if i in robot_hits:flags.append("MoveIt invalid")
                     if count is not None and not count[i]:flags.append("no IK found")
                     if cut==i:flags.append("first break")
-                    rows6.append(f"{i+1}   {t:.5f}   {path['nearest_cad_mm'][i]:.3f}   "
+                    rows6.append(f"{i+1}   {t:.5f}   {path['nearest_cad_mm'][i]:.3f}   {path['spray_mm'][i]:.3f}   "
                                  f"{count[i] if count is not None else '-'}   "+", ".join(flags))
                 report6.setPlainText("\n".join(rows6))
-                tabs.insertTab(1,report6,"6-1 … 6-4 · Diagnostics")
+                tabs.insertTab(1,report6,"6-1 … 6-7 · Diagnostics")
                 if cut is not None:
                     self.plot.add_points(pts[[cut]],color="#00cfff",point_size=16)
 

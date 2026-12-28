@@ -1,4 +1,4 @@
-"""F6-1 through 6-4. Diagnostic only, no command generation."""
+"""F6-1 through 6-7. Diagnostic only, no command generation."""
 from pathlib import Path
 from itertools import product
 import numpy as np
@@ -12,14 +12,22 @@ JUMP=np.deg2rad(15.)
 def clearance(path,frame,surface,stop):
     local=(path["display_mm"]-1000*frame[:3,3])@frame[:3,:3]
     d=np.empty(len(local))
+    ray=np.full(len(local),np.nan)
+    axes=None
+    if "world_quat_xyzw" in path:
+        axes=Rotation.from_quat(path["world_quat_xyzw"]).as_matrix()[:,:,2]@frame[:3,:3]
     for i,p in enumerate(local):
         if i%64==0:stop()
         d[i]=surface.closest_point(p)[2]
+        if axes is not None:
+            hit=surface.first_hit(p,p+150.001*axes[i])
+            if hit is not None:ray[i]=np.linalg.norm(hit[0]-p)
+    path.update(spray_mm=ray,bad_spray=~np.isfinite(ray)|(ray<80.-1e-7)|(ray>150.+1e-7))
     if not len(d) or not np.isfinite(d).all():raise ValueError("Invalid CAD clearance")
     path.update(nearest_cad_mm=d,too_close=d<MIN_MM-1e-7,too_far=d>150.+1e-7,coverage_met=path["met"])
-    path["met"]=bool(path["coverage_met"] and not path["too_close"].any() and not path["too_far"].any())
+    path["met"]=bool(path["coverage_met"] and not path["bad_spray"].any() and not path["too_close"].any() and not path["too_far"].any())
     path["status"]=("PROXIMITY_REJECTED" if path["too_close"].any() else
-                    "OUT_OF_RANGE" if path["too_far"].any() else
+                    "OUT_OF_RANGE" if path["too_far"].any() or path["bad_spray"].any() else
                     "PENDING_VALIDATION" if path["met"] else "BELOW_TARGET")
 
 
@@ -120,34 +128,65 @@ def scene_check(scene,robot,frame,request,stop):
     return dict(executable=False,joint_names=scene.model["joints"],blocked=blocked,checked=len(q))
 
 
-def validate(path,frame,base,surface,profile,vertices,faces,name,event,stop,progress):
+def validate(path,frame,base,surface,profile,vertices,faces,name,event,stop,progress,*,motion):
     from core.aubo_preview import load_model
     from core.aubo_atx import run_scan,validate_profile
     from Axial_IK import AxialIK
-    out=dict(executable=False,passed=False,scene="BLOCKED_NO_CONTINUOUS_IK")
+    from core.side_motion import conveyor,bounds,midpoints
+    stages={f"6-{i}":None for i in range(1,8)}
+    stages["6-1"]=bool(not path["bad_spray"].any() and not path["too_close"].any() and not path["too_far"].any())
+    out=dict(executable=False,passed=False,stages=stages,scene="BLOCKED_NO_CONTINUOUS_IK")
     progress("[F 6-2] Checking gun against full moving CAD")
     out["gun_collision"]=gun_test(path,frame,surface,stop)
     workspace=Path(__file__).resolve().parents[2]
     try:
+        stages["6-7"]=False
+        out["conveyor_mm_s"]=conveyor(path,frame,motion)
+        stages["6-7"]=True
         spec,_=load_model(workspace)
         model=AxialIK(spec["urdf"],spec["base"],spec["tip"],spec["joints"])
         out.update(kinematics(path,base,model,stop,progress))
+        stages["6-3"]=bool(np.all(out["ik_counts"]>0))
+        stages["6-4"]=bool(out["continuous"] and out["peak_step_deg"]<=15.+1e-8)
         if not out["continuous"] and "diagnostic_poses" not in out:
             out["scene"]="INCOMPLETE_IK"
             return out
         poses=out["joints_rad"] if out["continuous"] else out["diagnostic_poses"]
+        origins=path["origin_x_mm"]
+        if out["continuous"]:
+            progress("[F 6-5/6/7] Bounding joint spline on the configured conveyor clock")
+            spline,report=bounds(path["time_s"],poses,model,spec)
+            out.update(report)
+            stages["6-5"]=report["position_ok"]
+            stages["6-6"]=report["dynamics_ok"]
+            mid=midpoints(path,spline,model,base,frame,stop)
+            clearance(mid,frame,surface,stop)
+            stages["6-1"]=stages["6-1"] and mid["met"]
+            out["bad_distance_intervals"]=np.flatnonzero(mid["bad_spray"]|mid["too_close"]|mid["too_far"])
+            out["gun_intervals"]=np.flatnonzero(gun_test(mid,frame,surface,stop))
+            samples=np.empty((2*len(poses)-1,7))
+            samples[::2]=np.c_[poses,origins]
+            samples[1::2]=np.c_[mid["joints_rad"],mid["origin_x_mm"]]
+            poses,origins=samples[:,:6],samples[:,6]
         validate_profile(profile)
         from auboi5_painting_moveit.tcp import model_identity
-        payload=dict(joints_rad=poses.tolist(),origin_x_mm=path["origin_x_mm"].tolist())
+        payload=dict(joints_rad=poses.tolist(),origin_x_mm=origins.tolist())
         req=dict(product=frame.tolist(),robot=base.tolist(),robot_name=name,side_six=payload)
         result=run_scan(req,vertices,faces,workspace/"reachability",event,progress)
-        if result["checked"]!=len(path["time_s"]) or result["robot_model_sha256"]!=model_identity(spec):
+        if result["checked"]!=len(poses) or result["robot_model_sha256"]!=model_identity(spec):
             raise RuntimeError("Incomplete or stale collision analysis")
-        out["robot_collision"]=result["blocked"]
+        stop()
+        hits=result["blocked"]
+        if not isinstance(hits,list) or any(type(i)!=int or not 0<=i<len(poses) for i in hits):
+            raise ValueError("Invalid collision report")
+        out["robot_collision"]=[i//2 for i in hits if i%2==0] if out["continuous"] else hits
+        out["robot_intervals"]=[i//2 for i in hits if i%2] if out["continuous"] else []
+        stages["6-2"]=bool(out["continuous"] and not hits and not out["gun_collision"].any()
+                           and not len(out["gun_intervals"]))
         out["scene"]="COLLISION" if result["blocked"] else "CLEAR_AT_SAMPLES"
         if not out["continuous"]:out["scene"]="INDEPENDENT_ONLY_"+out["scene"]
-        out["passed"]=bool(out["continuous"] and path["met"] and not out["gun_collision"].any() and not result["blocked"])
-    except (ImportError,ValueError,RuntimeError,OSError,KeyError) as exc:
+        out["passed"]=bool(path["met"] and all(stages.values()))
+    except (ImportError,ValueError,RuntimeError,OSError,KeyError,TypeError) as exc:
         stop()
         out.update(scene="UNAVAILABLE",error=str(exc))
     return out

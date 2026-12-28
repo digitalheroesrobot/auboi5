@@ -170,7 +170,7 @@ def cycle(data,vertices,faces,frame,surface,cone,stop,progress):
             from core.side_validation import clearance
             path=trajectory(v,candidate,conveyor,frame,stop)
             clearance(path,frame,surface,stop)
-            clear=not (path["too_close"].any() or path["too_far"].any())
+            clear=not (path["too_close"].any() or path["too_far"].any() or path["bad_spray"].any())
             progress(f"[F 5] Timed rays {percent:.2f}% · {path['status']}")
         score=(clear,rank(percent,duration,schedule))
         if best_score is None or score>best_score:

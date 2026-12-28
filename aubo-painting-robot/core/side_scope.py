@@ -1,8 +1,8 @@
-"""F stages 1–6-4. Simulation only."""
+"""F stages 1–6-7. Simulation only."""
 import numpy as np
 
 INSPECTION_ONLY=True
-LOCKED="F AUTO SIDE is limited to Stage 1 through Stage 6-4. Preview only. Execution disabled."
+LOCKED="F AUTO SIDE is limited to Stage 1 through Stage 6-7. Preview only. Execution disabled."
 
 
 def require_planning():
@@ -99,13 +99,13 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,view,event,pr
                 try:
                     candidate=trajectory(result["vertical"],result["cycle"],
                         result["passage"]["speed_mm_s"],frame,stop)
-                    progress("[F 6-1] Checking 20 mm nozzle clearance against all CAD triangles")
+                    progress("[F 6-1] Checking 80–150 mm spray rays and 20 mm clearance against all CAD triangles")
                     # Publish the trajectory to the result/UI only after its
                     # mandatory CAD clearance data has been completed.
                     clearance(candidate,frame,camera.surface,stop)
                     result["trajectory"]=candidate
                     result["six"]=validate(candidate,frame,np.asarray(robot_base),camera.surface,
-                        profile,v,f,robot_name,event,stop,progress)
+                        profile,v,f,robot_name,event,stop,progress,motion=vertical_config[0])
                 except ValueError as exc:
                     result["trajectory_error"]=str(exc)
             except (ValueError,RuntimeError,ImportError) as exc:
