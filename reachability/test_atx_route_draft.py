@@ -326,6 +326,15 @@ class PartialBoreDraftTests(unittest.TestCase):
         self.assertAlmostEqual(group_speed(hole_rows,50.,300.),max(50.,length/(.095/.03)))
         self.assertTrue(all(a["t_product_s"]<b["t_product_s"] for a,b in zip(dense,dense[1:])))
 
+    def test_hole_arcs_without_safe_connector_are_rejected_not_split(self):
+        from core.atx_route_draft import select_sampled_groups
+        from unittest.mock import patch
+        c=self.catalogue([*range(1,4),*range(8,16)])
+        route=select_sampled_groups(c)["groups"][0]
+        with patch("core.atx_group_connection.ConnectionSearch.connect",return_value=None):
+            with self.assertRaisesRegex(ValueError,"full-mesh-checked SPRAY-ON path"):
+                self.finish(route)
+
     def test_new_arc_blocked_entry_rejected(self):
         from core.atx_route_draft import select_sampled_groups
         from unittest.mock import patch
