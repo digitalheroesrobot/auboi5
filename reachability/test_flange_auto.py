@@ -13,8 +13,13 @@ from core.side_replay import paint_summary
 
 class CircularExport(unittest.TestCase):
     def test_moving_rings(self):
+        for distance in (50.,100.,200.):
+            with self.subTest(distance=distance):
+                self.check_rings(distance)
+
+    def check_rings(self,distance):
         v,f,labels=flange_mesh()
-        profile=dict(PROFILE,standoff_mm=100.)
+        profile=dict(PROFILE,standoff_mm=distance)
         routes=circular_routes(v,f,labels,labels==1,{1},{1:"flange"},profile,5.,Event(),lambda _:None)
         surface=VTKSurface(v,f,profile,1.,solid_gun=True)
         curve=guide_curve(routes)
@@ -28,6 +33,7 @@ class CircularExport(unittest.TestCase):
         path=next(schedules(curve,pose,base,(motion,80.,250.),fixture(),
                             (np.full(6,2.5),np.full(6,3.)),lambda:None,lambda _:None))
         self.assertEqual(conveyor(path,pose,motion),30.)
+        path["flange_standoff_mm"]=distance
         clearance(path,pose,surface,lambda:None)
         self.assertTrue(path["met"])
         self.assertTrue(path["spray_on"].all())
@@ -69,3 +75,33 @@ class CircularExport(unittest.TestCase):
             self.assertIn(value,msg)
         with self.assertRaises(ValueError):
             paint_summary([0,0],np.zeros((2,3)))
+
+    def test_failed_search_retains_inspection(self):
+        from core.flange_auto import analyse,save_inspection
+        from unittest.mock import patch
+        import tempfile,json
+        from pathlib import Path
+        v,f,labels=flange_mesh()
+        product=np.eye(4)
+        with patch("core.aubo_preview.load_model",side_effect=OSError("model unavailable")):
+            data=analyse(v,f,labels,labels==1,{1},{1:"flange"},PROFILE,5.,Event(),lambda _:None,
+                         product=product,robot_base=np.eye(4),vertical_config=({},80.,250.),robot_name="robot1")
+        self.assertEqual(data["reason"],"model unavailable")
+        self.assertNotIn("at4",data)
+        self.assertGreater(data["rings"],0)
+        with tempfile.TemporaryDirectory() as tmp:
+            file=Path(tmp)/"flange.npz"
+            save_inspection(file,dict(vertices=v,faces=f,product=product),data)
+            with np.load(file,allow_pickle=False) as saved:
+                self.assertEqual(json.loads(str(saved["flange_json"]))["standoff_mm"],50.)
+                self.assertEqual(len(saved["owner"]),len(saved["points_mm"]))
+
+    def test_distance_is_specific_to_flange(self):
+        mesh=VTKSurface(np.array([[-100.,-100,0],[100.,-100,0],[0.,100,0]]),
+                        np.array([[0,1,2]]),{},1.)
+        for distance,nominal,ok in [(50,None,False),(50,50,True),(200,None,False),
+                                    (200,200,True),(199,200,False),(201,200,False),(100,None,True)]:
+            path=dict(display_mm=np.array([[0.,0.,-distance]]),world_quat_xyzw=[[0,0,0,1]],met=True)
+            if nominal is not None:path["flange_standoff_mm"]=nominal
+            clearance(path,np.eye(4),mesh,lambda:None)
+            self.assertEqual(path["met"],ok)

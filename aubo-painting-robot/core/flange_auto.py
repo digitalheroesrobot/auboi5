@@ -16,13 +16,17 @@ OFFSETS=(0.,-100.,100.,-200.,200.,-300.,300.)
 ROLLS=(180,160,200,170,190,140,220,120,240,0)
 
 
-def circular_routes(vertices,faces,labels,allowed,selected,methods,profile,spacing,event,progress):
+def circular_routes(vertices,faces,labels,allowed,selected,methods,profile,spacing,event,progress,*,inspection=None):
     # Use the final preview, including any additional concentric coverage passes.
     preview=build_standard_target_preview(vertices,faces,labels,allowed,selected,profile,spacing,
         event,surface_groups={i:1 for i in selected},methods=methods,progress_callback=progress)
     routes=preview["special_paths"]
     if {i for route in routes for i in route["surface_ids"]} != set(selected):
         raise ValueError("Incomplete circular flange guides.")
+    if inspection is not None:
+        inspection.update({k:preview[k] for k in ("selected_area_mm2","represented_area_mm2",
+            "sampled_coverage_percent","coverage_surface_mm","coverage_owner_index",
+            "coverage_face_ids","coverage_weights_mm2","selected_surface_ids","standoff_mm")})
     return routes
 
 
@@ -104,20 +108,37 @@ def schedules(curve,product,base,config,model,limits,stop,progress,meter=None):
 
 def analyse(vertices,faces,labels,allowed,selected,methods,profile,spacing,event,progress,
             *,product,robot_base,vertical_config,robot_name):
-    from core.aubo_preview import load_model
-    from core.aubo_workplace import saved_bases
-    from core.side_replay import prepare
-    from Axial_IK import AxialIK
-    from D1_Vertical import limits
     def stop():
         if event.is_set():
             raise RuntimeError("Circular flange cancelled")
     stop()
     if not selected or any(methods.get(i)!="flange" for i in selected):
         raise ValueError("Select Circular Flange front faces only.")
-    if not 80<=float(profile["standoff_mm"])<=150:
-        raise ValueError("F6 requires a flange standoff of 80–150 mm.")
-    routes=circular_routes(vertices,faces,labels,allowed,selected,methods,profile,spacing,event,progress)
+    distance=float(profile["standoff_mm"])
+    if not np.isfinite(distance) or distance<50:
+        raise ValueError(f"Flange standoff {distance:g} mm · set at least 50 mm in Sprayer Settings")
+    result=dict(status="FLANGE_INSPECTION",executable=False,attempts=[],motion=vertical_config[0],
+                robot_base=robot_base,robot_name=robot_name)
+    routes=circular_routes(vertices,faces,labels,allowed,selected,methods,profile,spacing,event,progress,
+                           inspection=result)
+    result.update(rings=sum(g["face_passes"] for g in routes),
+                  guides=[g["nozzle_mm"] for g in routes])
+    try:
+        return _inspect(result,routes,vertices,faces,profile,product,robot_base,vertical_config,
+                        robot_name,event,stop,progress,distance)
+    except (ValueError,RuntimeError,OSError,ImportError) as exc:
+        stop()
+        result["reason"]=str(exc)
+        return result
+
+
+def _inspect(result,routes,vertices,faces,profile,product,robot_base,vertical_config,
+             robot_name,event,stop,progress,distance):
+    from core.aubo_preview import load_model
+    from core.aubo_workplace import saved_bases
+    from core.side_replay import prepare
+    from Axial_IK import AxialIK
+    from D1_Vertical import limits
     surface=VTKSurface(np.asarray(vertices),np.asarray(faces),profile,1.,solid_gun=True)
     curve=guide_curve(routes)
     workspace=Path(__file__).resolve().parents[2]
@@ -128,9 +149,12 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,spacing,event
     meter=SearchProgress(progress,len(OFFSETS)*len(ROLLS))
     for path in schedules(curve,product,robot_base,vertical_config,model,limits(spec),stop,progress,meter):
         if not meter.unique(path):continue
+        path["flange_standoff_mm"]=distance
+        result.update(trajectory=path,six=None)
         clearance(path,product,surface,stop)
         if not path["met"]:
             reason=path["status"]
+            result["attempts"].append(dict(scene=reason))
             continue
         def finish(report):
             return prepare(path,report,spec,robot_name,robot_base,saved_bases(workspace),
@@ -138,11 +162,30 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,spacing,event
         report=validate(path,product,robot_base,surface,profile,vertices,faces,robot_name,
                         event,stop,progress,motion=motion,finalize=finish)
         stop()
-        if report.get("passed") and "_at4" in report:
-            return dict(status="FLANGE_REPLAY",at4=report["_at4"],
-                        rings=sum(g["face_passes"] for g in routes))
+        result["six"]=report
+        result["attempts"].append(dict(scene=report["scene"],branches=report.get("branch_history",[]),
+            start_s=float(path["time_s"][0]),end_s=float(path["time_s"][-1])))
+        if report.get("passed") and report["stages"].get("6-9") and "_at4" in report:
+            result["at4"]=report.pop("_at4")
+            return result
         meter.cause=report.get("collision_cause")
         reason=report.get("error") or report.get("replay_error") or report["scene"]
         if report["scene"]=="UNAVAILABLE":
             break
-    raise ValueError("Circular flange export blocked · "+reason)
+    result["reason"]=reason
+    return result
+
+
+def save_inspection(path,ctx,data):
+    import json
+    def encode(value):
+        return json.dumps(value,default=lambda a:a.tolist())
+    summary={k:v for k,v in data.items() if k not in ("at4","six","trajectory","coverage_surface_mm",
+             "coverage_owner_index","coverage_face_ids","coverage_weights_mm2")}
+    summary["paint_summary"]=data.get("at4",{}).get("paint_summary")
+    with open(path,"xb") as out:
+        np.savez_compressed(out,vertices_mm=ctx["vertices"],faces=ctx["faces"],product=ctx["product"],
+            points_mm=data["coverage_surface_mm"],face_ids=data["coverage_face_ids"],
+            weights_mm2=data["coverage_weights_mm2"],owner=data["coverage_owner_index"],
+            six_json=encode(data.get("six")),trajectory_json=encode(data.get("trajectory")),
+            flange_json=encode(summary))

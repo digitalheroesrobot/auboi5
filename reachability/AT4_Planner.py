@@ -1149,6 +1149,12 @@ def f_side_item(group,job,source,transform,x,settings,model,timing,stop):
     t=np.asarray(section["time_s"],float)
     q=np.asarray(section["joints_rad"],float)
     distance=np.asarray(section["spray_mm"],float)
+    low,high=80.,150.
+    if "flange_standoff_mm" in job["plan"]:
+        nominal=float(job["plan"]["flange_standoff_mm"])
+        if not np.isfinite(nominal) or nominal<50 or nominal!=settings["nominal_mm"]:
+            raise PlanRejected("Inconsistent circular flange standoff")
+        low,high=nominal-.25,nominal+.25
     n=len(source)
     preflight=job["plan"].get("f_preflight") or {}
     if preflight.get("at2_passed") is not True or preflight.get("at3_samples")!=2*n-1:
@@ -1156,8 +1162,8 @@ def f_side_item(group,job,source,transform,x,settings,model,timing,stop):
     if (not 2<=n<=30000 or t.shape!=(n,) or q.shape!=(n,6) or distance.shape!=(n,)
             or not np.isfinite(np.c_[t,q,distance]).all() or t[0]!=0 or np.any(np.diff(t)<=0)
             or np.any(np.diff(t)>.010000001) or abs(t[-1]-timing["window"])>1e-9
-            or abs(t[-1]-timing["nominal"])>1e-9 or np.any(distance<80-1e-7)
-            or np.any(distance>150+1e-7) or any(row.get("spray_on") is not True for row in source)):
+            or abs(t[-1]-timing["nominal"])>1e-9 or np.any(distance<low-1e-7)
+            or np.any(distance>high+1e-7) or any(row.get("spray_on") is not True for row in source)):
         raise PlanRejected("Invalid F spray, clock or joint samples")
     local=np.array([row["nozzle_point_product"] for row in source],float)*.001
     xyz=local@transform[:3,:3].T+transform[:3,3]

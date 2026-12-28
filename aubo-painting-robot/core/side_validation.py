@@ -12,6 +12,12 @@ JUMP=np.deg2rad(15.)
 
 
 def clearance(path,frame,surface,stop):
+    low,high=80.,150.
+    if "flange_standoff_mm" in path:
+        nominal=float(path["flange_standoff_mm"])
+        if not np.isfinite(nominal) or nominal<50:
+            raise ValueError("Circular flange requires a finite standoff of at least 50 mm")
+        low,high=nominal-.25,nominal+.25
     local=(path["display_mm"]-1000*frame[:3,3])@frame[:3,:3]
     d=np.empty(len(local))
     ray=np.full(len(local),np.nan)
@@ -22,11 +28,11 @@ def clearance(path,frame,surface,stop):
         if i%64==0:stop()
         d[i]=surface.closest_point(p)[2]
         if axes is not None:
-            hit=surface.first_hit(p,p+150.001*axes[i])
+            hit=surface.first_hit(p,p+(high+.001)*axes[i])
             if hit is not None:ray[i]=np.linalg.norm(hit[0]-p)
-    path.update(spray_mm=ray,bad_spray=~np.isfinite(ray)|(ray<80.-1e-7)|(ray>150.+1e-7))
+    path.update(spray_mm=ray,bad_spray=~np.isfinite(ray)|(ray<low-1e-7)|(ray>high+1e-7))
     if not len(d) or not np.isfinite(d).all():raise ValueError("Invalid CAD clearance")
-    path.update(nearest_cad_mm=d,too_close=d<MIN_MM-1e-7,too_far=d>150.+1e-7,coverage_met=path["met"])
+    path.update(nearest_cad_mm=d,too_close=d<MIN_MM-1e-7,too_far=d>high+1e-7,coverage_met=path["met"])
     path["met"]=bool(path["coverage_met"] and not path["bad_spray"].any() and not path["too_close"].any() and not path["too_far"].any())
     path["status"]=("PROXIMITY_REJECTED" if path["too_close"].any() else
                     "OUT_OF_RANGE" if path["too_far"].any() or path["bad_spray"].any() else
@@ -171,6 +177,8 @@ def _validate(path,frame,base,surface,profile,vertices,faces,name,event,stop,pro
                 out["scene"]="BLOCKED_BY_SPLINE"
                 return out
             mid=midpoints(path,spline,model,base,frame,stop)
+            if "flange_standoff_mm" in path:
+                mid["flange_standoff_mm"]=path["flange_standoff_mm"]
             clearance(mid,frame,surface,stop)
             stages["6-1"]=stages["6-1"] and mid["met"]
             out["bad_distance_intervals"]=np.flatnonzero(mid["bad_spray"]|mid["too_close"]|mid["too_far"])

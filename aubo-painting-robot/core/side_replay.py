@@ -50,6 +50,9 @@ def job(path,report,spec,station,base,bases,product,motion,maximum):
                   x_min=motion["workspace_x_min_m"],x_max=motion["workspace_x_max_m"],
                   paint_speed=min(350.,maximum)/1000.,nominal_mm=float(np.median(path["spray_mm"])),
                   scale=.001,velocity_scale=1.,acceleration_scale=1.)
+    if "flange_standoff_mm" in path:
+        settings["nominal_mm"]=float(path["flange_standoff_mm"])
+        plan["flange_standoff_mm"]=settings["nominal_mm"]
     return group,transform,settings
 
 
@@ -74,6 +77,8 @@ def prepare(path,report,spec,station,base,bases,product,motion,maximum,vertices,
     world[:,0]+=product[0,3]-g.world_x
     turns=Rotation.from_matrix(base[:3,:3])*Rotation.from_quat(g.target_quat.copy())
     checked=dict(display_mm=1000*world,world_quat_xyzw=turns.as_quat(),met=True)
+    if "flange_standoff_mm" in path:
+        checked["flange_standoff_mm"]=path["flange_standoff_mm"]
     clearance(checked,product,surface,stop)
     if not checked["met"] or gun_test(checked,product,surface,stop).any():
         raise ValueError("AT4 dense samples failed F spray or gun clearance")

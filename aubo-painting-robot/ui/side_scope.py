@@ -299,9 +299,10 @@ class SideScope(QDialog):
 
     def save_replay(self):
         from core.trajectory_4 import save_at4_exports
-        file,_=QFileDialog.getSaveFileName(self,"AT4 export","F_side_AT4.csv","CSV (*.csv)")
+        file,_=QFileDialog.getSaveFileName(self,"AT4 export",getattr(self,"export_name","F_side_AT4.csv"),"CSV (*.csv)")
         if file:
             try:
+                if not file.lower().endswith(".csv"):file+=".csv"
                 csv_path,joints_path,analysis_path=save_at4_exports(file,self.data["at4"])
                 self.replay_export_paths=(csv_path,joints_path,analysis_path)
                 if hasattr(self,"replay_stage_label"):
@@ -342,4 +343,93 @@ class SideScope(QDialog):
     def done(self,code):
         self.plot.close()
         self.depth_plot.close()
+        super().done(code)
+
+
+class FlangeScope(QDialog):
+    """Review a circular guide even when no candidate passed the full simulation."""
+    export_name="F_flange_AT4.csv"
+    save_replay=SideScope.save_replay
+
+    def __init__(self,ctx,data,parent):
+        super().__init__(parent)
+        self.ctx,self.data=ctx,data
+        self.setWindowTitle("F6 · Circular flange · Simulation only")
+        self.resize(1050,760)
+        layout=QVBoxLayout(self)
+        def label(message):
+            widget=QLabel(message)
+            widget.setWordWrap(True)
+            layout.addWidget(widget)
+        label(f"{data['robot_name']} · {data['rings']} rings · Standoff {data['standoff_mm']:.2f} mm"
+              f" · Sampled guide coverage {data['sampled_coverage_percent']:.2f}%"
+              f" · {data['represented_area_mm2']:,.1f} / {data['selected_area_mm2']:,.1f} mm²")
+        path=data.get("trajectory")
+        report=data.get("six") or {}
+        stages=report.get("stages",{})
+        passed="at4" in data and report.get("passed") and stages.get("6-9")
+        def state(value):
+            return {True:"PASS",False:"FAIL",None:"NOT CHECKED"}[value]
+        at2=report.get("at2_passed") if stages.get("6-3") is not None else None
+        label(f"AT2 · {state(at2)}     AT3 · {state(stages.get('6-2'))}     "
+              f"AT4 + RViz · {state(stages.get('6-9'))}     Candidates · {len(data['attempts'])}")
+        if path:
+            t,x=path["time_s"],path["origin_x_mm"]
+            label(f"Conveyor {data['motion']['workspace_conveyor_speed_mm_s']:.2f} mm/s"
+                  f" · X {x[0]:.1f} → {x[-1]:.1f} mm · Window time {t[0]:.3f} → {t[-1]:.3f} s"
+                  f" · {len(t):,} poses · Spray ON throughout")
+        if passed:
+            label(data["at4"]["paint_summary"])
+        else:
+            label("Export blocked · "+str(data.get("reason",report.get("scene","No validated path"))))
+        label("Yellow · product-relative TCP guide     Green · sampled coverage     Red · missed surface")
+        tabs=QTabWidget()
+        layout.addWidget(tabs,1)
+        self.plot=QtInteractor(self)
+        tabs.addTab(self.plot.interactor,"Circular trajectory")
+        def world(points):
+            return preview_world_points(points,ctx["product"])
+        faces=np.asarray(ctx["faces"],int)
+        mesh=pv.PolyData(world(ctx["vertices"]),np.c_[np.full(len(faces),3),faces].ravel())
+        self.plot.add_mesh(mesh,color="lightgrey",opacity=.32)
+        covered=data["coverage_owner_index"]>=0
+        for mask,color in ((covered,"#37cc8e"),(~covered,"#fa5252")):
+            if mask.any():
+                self.plot.add_points(world(data["coverage_surface_mm"][mask]),color=color,point_size=3)
+        for line in ([path["display_mm"]] if path else map(world,data["guides"])):
+            self.plot.add_mesh(pv.lines_from_points(line),color="gold",line_width=3)
+        self.plot.reset_camera()
+        diagnostics=QPlainTextEdit()
+        diagnostics.setReadOnly(True)
+        lines=[f"{key} · {state(value)}" for key,value in stages.items()]
+        for key in ("first_break","peak_step_deg","margin_deg","velocity_ratio","acceleration_ratio",
+                    "collision_cause","checked_samples","total_samples","robot_collision","robot_intervals"):
+            if key in report:
+                lines.append(f"{key} · {report[key]}")
+        lines.extend(f"{i} · {entry}" for i,entry in enumerate(data["attempts"],1))
+        diagnostics.setPlainText("\n".join(lines))
+        tabs.addTab(diagnostics,"IK, collision and timing checks")
+        save=QPushButton("Save local inspection data · includes CAD (.npz)")
+        save.clicked.connect(self.save_inspection)
+        layout.addWidget(save)
+        export=QPushButton("Export AT4 Replay · CSV + joints JSON + analysis CSV")
+        export.setEnabled(bool(passed))
+        export.clicked.connect(self.save_replay)
+        layout.addWidget(export)
+        close=QPushButton("Close")
+        close.clicked.connect(self.accept)
+        layout.addWidget(close)
+
+    def save_inspection(self):
+        path,_=QFileDialog.getSaveFileName(self,"Flange inspection","F_flange_inspection.npz","NPZ (*.npz)")
+        if not path:return
+        if not path.lower().endswith(".npz"):path+=".npz"
+        try:
+            from core.flange_auto import save_inspection
+            save_inspection(path,self.ctx,self.data)
+        except (OSError,TypeError,ValueError) as exc:
+            QMessageBox.warning(self,"Inspection save failed",str(exc))
+
+    def done(self,code):
+        self.plot.close()
         super().done(code)

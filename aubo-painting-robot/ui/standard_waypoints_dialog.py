@@ -272,8 +272,8 @@ class StandardWaypointDialog(QDialog):
         if allow_special_patterns and allow_side_surface:
             self.auto_button=buttons.addButton("F · Analyse selected sides",QDialogButtonBox.ActionRole)
             self.auto_button.clicked.connect(self.analyse_selected_faces)
-            self.flange_button=buttons.addButton("F6 · Export circular flange",QDialogButtonBox.ActionRole)
-            self.flange_button.setToolTip("Select Circular Flange front faces only. Check AT2–AT4 and save RViz files.")
+            self.flange_button=buttons.addButton("F6 · Analyse circular flange",QDialogButtonBox.ActionRole)
+            self.flange_button.setToolTip("Select Circular Flange front faces only. Review geometry and AT2–AT4 before exporting RViz files.")
             self.flange_button.clicked.connect(self.export_circular_flange)
         for button in buttons.buttons():
             button.installEventFilter(self)
