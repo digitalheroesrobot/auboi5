@@ -823,9 +823,9 @@ def finish_sparse_groups(records,vertices,faces,labels,allowed,profile,spacing,t
                          factor,actor,conveyor,minimum,maximum,*,hole_sample_validator=None,preferred_speed=None):
     """Materialize saved ATX groups only at normal Finish Spray Path.
 
-    Preserve every saved control and its chosen X window. Separate checked
-    bore arcs remain ordered sections of the same Hole group and stroke,
-    with SPRAY ON throughout; never fabricate an unverified connector.
+    Preserve every saved control and its chosen X window. Separate bore arcs
+    are joined only by a full-mesh-checked connector into one Hole group and
+    stroke; the entire method remains SPRAY ON. Reject an unverified connector.
     Interpolate with existing CAD checks; no scheduler or reranking.
     For positive windows, use the minimum as the manual Hole starting
     cruise, or the normal configured cruise for other methods; increase
@@ -1066,8 +1066,8 @@ def finish_sparse_groups(records,vertices,faces,labels,allowed,profile,spacing,t
         terminal=single and len(strokes)==1 and all(
             other==rows[0]["group_id"] or (area is not None and area[1]<start-1e-9)
             for other,area in saved_areas.items())
-        # Each arc keeps the original sampled availability window. This is
-        # independent feasibility, not a combined conveyor timing guarantee.
+        # Connected Hole arcs are timed as one stroke, including the checked
+        # connector. Side partials retain their existing per-part timing.
         for index,stroke in enumerate(strokes):
             group_id=rows[0]["group_id"] if index==0 or one_method_group else next_group
             stroke_id=rows[0]["stroke_id"] if index==0 or one_method_group else next_stroke
