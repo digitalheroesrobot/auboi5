@@ -37,16 +37,17 @@ def transfer_arrow_markers(points):
 
 
 def transfer_endpoints(records, first, second):
-    """Only connect the end of a group to the next group's start, in route order."""
+    """Only connect the end of one method to the start of another method."""
     if first is None or not (0 <= first < second < len(records)):
-        raise ValueError("Invalid consecutive group endpoints.")
+        raise ValueError("Invalid consecutive method endpoints.")
+    from core.painting_modes import painting_method_key
     def on(r):
         return bool(r.get("spray_on", int(r.get("stroke_id", 0)) >= 0))
     def group(r):
         return int(r.get("group_id", int(r.get("stroke_id", 0))+1))
     a, b = records[first], records[second]
-    if not on(a) or not on(b) or group(a) == group(b):
-        raise ValueError("Endpoints must belong to different painting groups.")
+    if not on(a) or not on(b) or painting_method_key(a) == painting_method_key(b):
+        raise ValueError("Spray-off transfers are permitted only between different painting methods.")
     if any(on(r) for r in records[first+1:second]):
         raise ValueError("Transfer previews connect consecutive painting groups only.")
     if any(on(r) and group(r)==group(a) for r in records[first+1:]):
@@ -60,16 +61,17 @@ def transfer_endpoints(records, first, second):
 
 
 def ordered_group_connections(records):
-    """Boundary pairs in recorded order, skipping legacy spray-OFF markers."""
+    """Return only implicit OFF boundaries where the painting method changes."""
+    from core.painting_modes import painting_method_key
     previous = None
     pairs = []
-    for i, r in enumerate(records):
-        if not bool(r.get("spray_on", int(r.get("stroke_id", 0)) >= 0)):
+    for i, record in enumerate(records):
+        if not bool(record.get("spray_on", int(record.get("stroke_id", 0)) >= 0)):
             continue
-        group = int(r.get("group_id", int(r.get("stroke_id", 0))+1))
-        if previous is not None and previous[1] != group:
+        method = painting_method_key(record)
+        if previous is not None and previous[1] != method:
             pairs.append((previous[0], i))
-        previous = (i, group)
+        previous = (i, method)
     return pairs
 
 
