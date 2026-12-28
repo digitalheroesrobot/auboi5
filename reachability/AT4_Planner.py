@@ -1492,7 +1492,7 @@ def schedule_atx(prepared,model,limits,initial,settings,collision_at_x,
 
 
 def schedule_paint_only(prepared,model,limits,settings,collision_at_x,
-                        stop=lambda:None,log=lambda _:None,ik=full_pose_ik, *, progress=None, collision_budget=None, search_budget=None):
+                        stop=lambda:None,log=lambda _:None,ik=full_pose_ik, *, progress=None, collision_budget=None, search_budget=None, collision_batch=None):
     """Validate only actual conveyor-compensated spray strokes.
 
     Each group is an independent painting certificate, NOT a connected robot
@@ -1532,21 +1532,33 @@ def schedule_paint_only(prepared,model,limits,settings,collision_at_x,
                 before,after=collision_budget(len(samples))
                 if after>before+1.:log(f"[AT4 BUDGET] {len(samples)} collision samples: remaining {before:.1f}s → {after:.1f}s (bounded)")
             with progress.stage(f"{label}: painting collision validation",len(samples),"collision samples"):
-                for sample in samples:
-                    stop()
-                    position=x+conveyor*float(sample)
+                size=128 if collision_batch is not None else 1
+                for offset in range(0,len(samples),size):
+                    chunk=samples[offset:offset+size]
                     progress.collision_started()
                     try:
-                        q=paint["spline"](sample)
-                        if item.get("side_corridor") is not None:
-                            check_side_corridor(model.fk(q)[0],axis,item["side_corridor"])
-                        valid=collision_at_x(position,q)
+                        points=[]
+                        for sample in chunk:
+                            stop()
+                            position=x+conveyor*float(sample)
+                            q=paint["spline"](sample)
+                            if item.get("side_corridor") is not None:
+                                check_side_corridor(model.fk(q)[0],axis,item["side_corridor"])
+                            points.append((position,q))
+                        flags=(collision_batch(points) if collision_batch is not None
+                               else [collision_at_x(*points[0])])
+                        if len(flags)!=len(points):
+                            raise RuntimeError("Incomplete AT4 collision response")
                     except BaseException:
                         progress.collision_failed()
                         raise
-                    progress.collision_finished(valid)
-                    if not valid:
-                        raise PlanRejected(f"Moving scene rejected painting state at X={position:.6f}m, t={start+sample:.4f}s")
+                    for i,valid in enumerate(flags):
+                        if i:progress.collision_started()
+                        progress.collision_finished(bool(valid))
+                        if not valid:
+                            position=points[i][0]
+                            sample=chunk[i]
+                            raise PlanRejected(f"Moving scene rejected painting state at X={position:.6f}m, t={start+sample:.4f}s")
         try:
             if item["ref"].get("_at4_moving_side") and search_budget is not None:
                 before,after=search_budget(item["rows"])

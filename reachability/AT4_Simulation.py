@@ -227,8 +227,26 @@ def _run(directory,log,progress):
                 from Electrostatic_Pose import FootprintMesh
                 footprint_mesh=FootprintMesh(session.vertices,session.faces)
             prepared=prepare(groups,model,limits,settings,stop,log,footprint_mesh=footprint_mesh)
+        collision_batch=None
+        if context is not None:
+            from Aubo_Batch import connect, check_at4
+            batch_service=connect(session,"AT4")
+            if batch_service is not None:
+                log("[AT4] Parallel MoveIt enabled · up to 128 samples per batch")
+                def collision_batch(points):
+                    progress.detail(f"Parallel MoveIt · {len(points)} moving states")
+                    begin=time.monotonic()
+                    previous=collision_timing.copy()
+                    flags=check_at4(points,settings["axis"],batch_service,collision_at_x,stop)
+                    elapsed=time.monotonic()-begin
+                    collision_timing["validity"]+=elapsed-sum(
+                        collision_timing[k]-previous[k] for k in ("place","validity","verify"))
+                    collision_timing["samples"]=previous["samples"]+len(points)
+                    for (x,q),valid in zip(points,flags):
+                        if valid:validated_samples.add(witness_key(x,q))
+                    return flags
         started=time.monotonic()
-        phases,selected=schedule_paint_only(prepared,model,limits,settings,collision_at_x,stop,log,progress=progress,collision_budget=budget.reserve_collision_samples,search_budget=budget.reserve_moving_side_search)
+        phases,selected=schedule_paint_only(prepared,model,limits,settings,collision_at_x,stop,log,progress=progress,collision_budget=budget.reserve_collision_samples,search_budget=budget.reserve_moving_side_search,collision_batch=collision_batch)
         collision_seconds=sum(collision_timing[k] for k in ("place","validity","verify"))
         log(f"[AT4 PERFORMANCE] completed {collision_timing['samples']} collision samples; "
             f"scene placement + precheck={collision_timing['place']:.2f}s; "
