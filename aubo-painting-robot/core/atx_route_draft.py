@@ -468,6 +468,15 @@ def sparse_group_records(route,factor,actor,reference_speed,signature):
                 recommended_world_x_m=route["start_x_m"])
     confirm_strokes([stroke],{str(route["group"]):route["start_x_m"]})
     records=route_records([stroke],factor,actor,reference_speed)
+    from core.painting_modes import painting_method_key
+    methods={painting_method_key(p) for p in route["poses"]}
+    if len(methods)==1 and next(iter(methods)) in ("hole","flange"):
+        method_group=int(route["group"])
+        if method_group<=0:
+            raise ValueError("Hole/Flange ATX route has an invalid method group ID.")
+        for row in records:
+            row["group_id"]=method_group
+            row["stroke_id"]=method_group-1
     for row,p in zip(records,route["poses"]):
         row["_atx_sparse_control_id"]=p["pose_id"]
         if p.get("special_kind"):
