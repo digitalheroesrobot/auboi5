@@ -514,6 +514,15 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,spacing,event
         if surface_offset:
             raise ValueError("Choose one Big Hole strategy")
         added=[]
+        entrance_label=None
+        if len(selected)==1:
+            from core.cavity_selection import interior
+            detected=interior(vertices,faces,mask,allowed,view,stop)
+            if detected is not None:
+                entrance_label=int(next(iter(selected)))
+                mask=detected
+                selected=set(np.unique(np.asarray(labels)[mask]).tolist())
+                progress(f"[F6] Entrance {entrance_label} · detected {mask.sum()} interior triangles")
         g=inspect(vertices,faces,mask,view,profile)
         geometry=contour.entrance(g)
     elif surface_offset:
@@ -565,7 +574,7 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,spacing,event
     options=((0,1.),(1,1.)) if surface_offset else ((1.25,1.),(.85,1.),(1.45,.85))
     if cavity_contour:
         options=[(5.,1.)]
-        result.update(classification="Cavity Contour",selected_face_ids=np.flatnonzero(mask),
+        result.update(classification="Cavity Contour",entrance_label=entrance_label,selected_face_ids=np.flatnonzero(mask),
                       selected_face_labels=labels[mask],entry_view=view,profile=profile,
                       requested_speed_mm_s=requested)
     for attempt,(tilt,factor) in enumerate(options):

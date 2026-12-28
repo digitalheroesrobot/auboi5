@@ -1,6 +1,8 @@
 # F6 Big Hole Cavity Contour
 
-Select the complete walls and floor of one blind cavity and look into its opening. In Standard Waypoints or automatic ATX, choose **F6 · Big Hole · Cavity Contour**. The entrance must be convex and planar within 2 mm. For other selections use **Surface Offset** explicitly.
+Look into a blind cavity and select only the planar face surrounding the opening. If it borders several openings, click the face near the desired inner edge in the 3D view. A list selection alone cannot distinguish several openings. In Standard Waypoints or automatic ATX, choose **F6 · Big Hole · Cavity Contour**. The entrance must be convex and planar within 2 mm. For other selections use **Surface Offset** explicitly.
+
+F6 follows the chosen inner boundary to find connected walls and floor. Only these interior triangles become coating targets. Open boundaries, unapproved triangles and ambiguous rim selections block automatic detection. The interior must fit inside the projected entrance bounding box. For undercuts or split entrance faces, select the complete interior manually.
 
 F6 fits an oriented box to the mouth and centers one rounded rectangle on it. The nozzle exit stays 20 mm inside the fitted entrance plane even on a sloping floor. The nominal side inset is 30 mm. Corner radii range from 20 to 40 mm. Straight spans shrink together when needed to maintain the inset at rounded edges. An opening too small for this construction is rejected.
 

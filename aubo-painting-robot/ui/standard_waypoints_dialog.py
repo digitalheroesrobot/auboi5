@@ -281,7 +281,7 @@ class StandardWaypointDialog(QDialog):
             self.hole_button.setToolTip("Select inner bores from their entrance views. Keep the 25 mm insertion and 10° orbit.")
             self.hole_button.clicked.connect(self.analyse_holes)
             self.cavity_button=buttons.addButton("F6 · Big Hole · Cavity Contour",QDialogButtonBox.ActionRole)
-            self.cavity_button.setToolTip("Select all walls and bottom of one blind cavity. One rounded rectangle at 20 mm depth, 30 mm inset and 5° outward tilt.")
+            self.cavity_button.setToolTip("Select only the flat face surrounding the entrance. For multiple openings click near the desired rim. One rounded rectangle at 20 mm depth, 30 mm inset and 5° outward tilt.")
             self.cavity_button.clicked.connect(lambda: self.analyse_cavity())
             self.offset_button=buttons.addButton("Surface Offset",QDialogButtonBox.ActionRole)
             self.offset_button.setToolTip("Use the previous per-surface Big Hole strategy.")
@@ -424,6 +424,9 @@ class StandardWaypointDialog(QDialog):
 
     def analyse_cavity(self, *, surface_offset=False):
         self.cavity_view=dict(self.current_entry_view(),surface_offset=surface_offset)
+        pick=getattr(self,"_entrance_pick",None)
+        if not surface_offset and pick is not None and self.selected()=={pick[0]}:
+            self.cavity_view["entrance_pick_mm"]=pick[1]
         self.cavity_analysis=True
         self.accept()
 
@@ -629,6 +632,8 @@ class StandardWaypointDialog(QDialog):
             self._last_viewer_item=None
             return
         patch=int(self.labels[face]); item=self.items[patch]
+        point=np.asarray(self.picker.GetPickPosition(),float)
+        self._entrance_pick=(patch,self._entry_product[:3,:3].T@(point-1000*self._entry_product[:3,3]))
         if self.connected.isChecked() and self.geometry_group_mode:
             group={p for p,gid in self.group_assignments.items() if gid==self.group_assignments[patch]}
         else:
