@@ -94,9 +94,43 @@ class SideScope(QDialog):
                                "6-1 … 6-9 · NOT CLEARED · ")+"   |   ".join(checks))
                 banner.setWordWrap(True)
                 layout.addWidget(banner)
-                at2="PASS" if six.get("at2_passed") else "NOT CLEARED"
-                at3=f"PASS ({six['at3_samples']} samples)" if six.get("at3_samples") else "NOT CLEARED"
-                layout.addWidget(QLabel(f"AT2 moving spline · {at2}   |   AT3 moving scene · {at3}"))
+                at2_ok=bool(six.get("at2_passed"))
+                at3_ok=bool(six.get("at3_samples"))
+                at4_ok="_at4" in six or "at4" in data
+                failed=[key for key,value in six.get("stages",{}).items() if value is False]
+                reason_map={
+                    "6-1":"spray distance / CAD clearance outside the allowed range",
+                    "6-2":"MoveIt robot or spray-gun collision",
+                    "6-3":"one or more trajectory poses have no IK solution",
+                    "6-4":"continuous IK branch or joint-step limit failed",
+                    "6-5":"joint position limit / margin failed",
+                    "6-6":"joint velocity or acceleration limit failed",
+                    "6-7":"conveyor clock / synchronization check failed",
+                    "6-8":"continuous spray state contains a gap",
+                    "6-9":"AT4 export validation failed",
+                }
+                at2_reason="; ".join(reason_map[k] for k in failed if k in reason_map and k not in ("6-2","6-9"))
+                at3_reason=(six.get("error") or
+                    ("MoveIt collision at sample(s): "+", ".join(map(str,six.get("robot_collision",[])))
+                     if six.get("robot_collision") else six.get("scene","AT3 did not complete")))
+                at4_reason=six.get("replay_error","AT4 was not reached because AT2/AT3 did not pass")
+                rows=[
+                    "AT2 · "+("PASS" if at2_ok else "FAIL" if failed else "NOT REACHED")+
+                    ("" if at2_ok or not at2_reason else " — "+at2_reason),
+                    "AT3 · "+("PASS · "+str(six.get("at3_samples",0))+" moving samples" if at3_ok else "FAIL / BLOCKED — "+str(at3_reason)),
+                    "AT4 · "+("PASS · export payload validated" if at4_ok else "FAIL — "+str(at4_reason)),
+                    "RViz Replay files · "+("EXPORTED" if getattr(self,"replay_export_paths",None) else
+                        "READY TO EXPORT (CSV + joints JSON + analysis CSV)" if at4_ok else "BLOCKED until AT4 passes"),
+                ]
+                self.replay_stage_label=QLabel("\\n".join(rows))
+                self.replay_stage_label.setWordWrap(True)
+                self.replay_stage_label.setStyleSheet("QLabel { padding: 9px; border: 1px solid #526879; border-radius: 5px; }")
+                layout.addWidget(self.replay_stage_label)
+                if at4_ok:
+                    self.export_button=QPushButton("EXPORT AT4 REPLAY FILES · CSV + JOINTS JSON")
+                    self.export_button.setMinimumHeight(38)
+                    self.export_button.clicked.connect(self.save_replay)
+                    layout.addWidget(self.export_button)
             layout.addWidget(QLabel(f"Yellow = nozzle path relative to product · spray ON throughout · "
                                     f"{len(path['time_s'])} poses · remaining reference time "
                                     f"{cycle['side_budget_s']+cycle['reserve_s']-cycle['seconds']:.2f} s"))
@@ -241,10 +275,6 @@ class SideScope(QDialog):
         else:self.depth_plot.add_text("No direct line of sight")
         if data.get("replay_error"):
             layout.addWidget(QLabel(data["replay_error"]))
-        if "at4" in data:
-            export=QPushButton("Save AT4 CSV + joints JSON for RViz Replay")
-            export.clicked.connect(self.save_replay)
-            layout.addWidget(export)
         save=QPushButton("Save local inspection data · includes CAD (.npz)")
         save.clicked.connect(self.save_inspection)
         layout.addWidget(save)
@@ -257,8 +287,17 @@ class SideScope(QDialog):
         file,_=QFileDialog.getSaveFileName(self,"AT4 export","F_side_AT4.csv","CSV (*.csv)")
         if file:
             try:
-                save_at4_exports(file,self.data["at4"])
-                QMessageBox.information(self,"RViz Replay","Load the CSV for "+self.ctx["robot"]+" and keep its .joints.json beside it.")
+                csv_path,joints_path,analysis_path=save_at4_exports(file,self.data["at4"])
+                self.replay_export_paths=(csv_path,joints_path,analysis_path)
+                if hasattr(self,"replay_stage_label"):
+                    self.replay_stage_label.setText(
+                        "AT2 · PASS\\nAT3 · PASS\\nAT4 · PASS · export payload validated\\n"
+                        "RViz Replay files · EXPORTED\\n"
+                        f"CSV: {csv_path}\\nJoints: {joints_path}\\nAT4 analysis: {analysis_path}")
+                QMessageBox.information(self,"AT4 export complete",
+                    "Three matched files were written without overwriting existing files:\\n\\n"
+                    f"{csv_path}\\n{joints_path}\\n{analysis_path}\\n\\n"
+                    "Load the CSV in RViz Replay. Keep the .joints.json beside the CSV.")
             except (OSError,ValueError,RuntimeError) as exc:
                 QMessageBox.warning(self,"RViz Replay",str(exc))
 
