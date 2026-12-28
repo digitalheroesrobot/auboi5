@@ -16,3 +16,4 @@ aubo-painting-robot/integration_test_output/
 
 # Local backups of generated colcon files
 .aubo-build-backup.*/
+aubo-painting-robot/config/*.json
