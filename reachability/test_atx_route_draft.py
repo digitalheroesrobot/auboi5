@@ -262,7 +262,8 @@ class PartialBoreDraftTests(unittest.TestCase):
         from core.atx_route_draft import sparse_group_records,finish_sparse_groups
         sparse=sparse_group_records(route,1.,np.eye(4),150.,
                                     context_signature(*self.mesh,self.profile,5.,45.))
-        for r in sparse:r["group_id"]=route["group"]
+        self.assertEqual({int(r["group_id"]) for r in sparse},{int(route["group"])})
+        self.assertEqual({int(r["stroke_id"]) for r in sparse},{int(route["group"])-1})
         return finish_sparse_groups(sparse,*self.mesh,self.profile,5.,45.,1.,np.eye(4),.03,50.,300.)
 
     def test_partial_bore_is_paintable_on_checked_guide(self):
