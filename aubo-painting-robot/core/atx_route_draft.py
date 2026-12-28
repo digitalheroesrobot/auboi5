@@ -595,7 +595,8 @@ def standard_strokes_for_route(route,vertices,faces,labels,allowed,profile,spaci
                     or abs(np.dot(q["quat"],p["quat_xyzw"]))<1-1e-9):
                 raise ValueError(f"Group {gid}: standard guide does not match the saved pose.")
             matches[j]=p["pose_id"]
-        internal=raw.get("pattern","").startswith("internal_")
+        internal=(raw.get("pattern","").startswith("internal_") or
+                  any(p.get("_internal_bore_route") is True for p in poses))
         # Split only at unavailable sparse controls; never use a rejected
         # anchor as a connecting waypoint. Full checked strokes keep closure.
         for accepted,run in groupby(poses,key=lambda p:p["pose_id"] in chosen):
