@@ -364,7 +364,16 @@ poses. All checks are planning-only and sampled, not a real-cell safety system.
 
 Select the central **AUBO i5 – RViz Replay** tab or click
 **3-ROBOT RVIZ SIMULATION**. The original **CAD / 3D Viewer** tab remains
-available. The replay tab embeds a dedicated native ROS 2 Humble RViz RenderPanel (the same Qt5 host / direct X11 child-window approach used by OpenArmX Control Station)
+available. The embedded RViz replay builds its arm description from the pinned
+`aubo_description/urdf/aubo_i5.urdf` and matching `aubo_i5.srdf`
+files in the AuboRobot vendor submodule. It does not use the ARCS description
+or the optional uploaded Xacro as its base robot. The replay appends the
+new `sprayer_tcp` link using the supplied STL from the
+`auboi5_painting_moveit` ROS package and publishes the prefixed robot
+descriptions on the three station topics. Startup logs print the exact
+manufacturer URDF and sprayer mesh paths.
+
+The replay tab embeds a dedicated native ROS 2 Humble RViz RenderPanel (the same Qt5 host / direct X11 child-window approach used by OpenArmX Control Station)
 on localhost-only domain **86**,
 separate from the app-owned MoveIt planning domain 85. It starts three
 independently namespaced robot_state_publisher nodes, each with the actual
@@ -474,13 +483,23 @@ both programs use the same simulated starting values:
 
 | Setting | Starting value |
 |---|---|
-| Flange to nozzle XYZ | 0, 0, +220 mm |
-| Flange to nozzle RPY | 0, 0, 0 degrees |
-| Body length | 220 mm |
-| Body diameter | 45 mm |
-| Additional collision clearance | 2 mm |
+| Flange to nozzle outlet XYZ | +200, 0, +150 mm |
+| Flange to nozzle outlet RPY | 0, 90, 0 degrees |
+| Supplied STL envelope | 54 × 48 × 310 mm |
+| Mounting collar diameter | 48 mm |
+| Conservative cell-guard padding | 2 mm |
 
-These are **provisional**, not a calibrated physical tool. Sprayer standoff
+The default transform follows the uploaded Xacro mounting geometry: the
+mounting collar plane is 150 mm from the wrist flange, the nozzle axis is
+rotated 90° about flange-local Y, and the outlet is 200 mm along that axis.
+The mesh is attached to the fixed `sprayer_tcp` link with its outlet at the
+TCP origin. The STL is used for both visual and collision geometry at a
+0.001 scale (the source coordinates are millimetres). The supplied DAE has
+inconsistent unit metadata and is not used.
+
+A saved file containing only the previous untouched generic defaults
+(0,0,220 mm; 0,0,0°; 220 × 45 mm) is migrated to this new starting transform.
+Other saved, operator-calibrated TCP settings are preserved. Sprayer standoff
 remains the independent nozzle-to-surface setting in the existing painting
 profile. Do not substitute standoff for flange-to-nozzle offset.
 

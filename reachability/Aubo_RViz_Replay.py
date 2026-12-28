@@ -102,7 +102,10 @@ def run(directory):
     directory = Path(directory)
     settings = json.loads((directory/"settings.json").read_text())
     model,mesh_path = load_model(WORKSPACE)
-    from auboi5_painting_moveit.tcp import model_identity
+    from auboi5_painting_moveit.tcp import model_identity, SPRAYER_MESH_URI
+    print(f"[AUBO RVIZ MODEL] base={mesh_path('package://aubo_description/urdf/aubo_i5.urdf')} | "
+          f"sprayer={mesh_path(SPRAYER_MESH_URI)} | model={model['name']} | TCP={model['tip']}",
+          file=sys.stderr, flush=True)
     if settings["model_sha256"] != model_identity(model):
         raise ValueError("Robot/TCP changed before ROS replay started.")
     bases = {s:base_matrix(settings["robots"][s]) for s in STATIONS}

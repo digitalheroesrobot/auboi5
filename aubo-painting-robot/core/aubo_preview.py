@@ -17,23 +17,36 @@ def origin_matrix(element):
 
 def load_model(workspace, settings=None):
     workspace = Path(workspace)
-    roots = [
+    description_roots = [
         workspace/"install/aubo_description/share/aubo_description",
         workspace/"install/share/aubo_description",
         workspace/"src/aubo_ros2_driver/aubo_description",
     ]
-    share = next((p for p in roots if (p/"urdf/aubo_i5.urdf").is_file()), None)
-    if share is None:
+    description_share = next((p for p in description_roots if (p/"urdf/aubo_i5.urdf").is_file()), None)
+    if description_share is None:
         raise FileNotFoundError("AUBO model missing. Initialize the recursive submodules and build the simulation.")
+    package_roots = {
+        "aubo_description": [description_share],
+        "auboi5_painting_moveit": [
+            workspace/"install/auboi5_painting_moveit/share/auboi5_painting_moveit",
+            workspace/"install/share/auboi5_painting_moveit",
+            workspace/"src/auboi5_painting_moveit",
+        ],
+    }
     def mesh_path(uri):
-        prefix = "package://aubo_description/"
+        prefix = "package://"
         if not uri.startswith(prefix):
             raise ValueError("Unsupported mesh package: "+uri)
-        p = share/uri[len(prefix):]
-        if not p.is_file():
-            raise FileNotFoundError(str(p))
-        return p
-    bare = prepare_model((share/"urdf/aubo_i5.urdf").read_text(), (share/"urdf/aubo_i5.srdf").read_text(),
+        package, separator, relative = uri[len(prefix):].partition("/")
+        if not separator or package not in package_roots:
+            raise ValueError("Unsupported mesh package: "+uri)
+        for root in package_roots[package]:
+            candidate = root/relative
+            if candidate.is_file():
+                return candidate
+        raise FileNotFoundError(f"{package} resource not installed or present in source: {relative}")
+    bare = prepare_model((description_share/"urdf/aubo_i5.urdf").read_text(),
+        (description_share/"urdf/aubo_i5.srdf").read_text(),
         mesh_exists=lambda uri: mesh_path(uri).stat().st_size>0)
     model = prepare_model(*attach_tcp(bare, load_tcp() if settings is None else settings))
     return model, mesh_path

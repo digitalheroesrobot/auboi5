@@ -17,8 +17,9 @@ class AuboRobotDialog(QDialog):
         self.setWindowTitle(f"AUBO i5 — {station.upper()} / Sprayer TCP")
         self.resize(1130, 730)
         layout = QVBoxLayout(self)
-        note = QLabel("Standard i5 proxy · simulation only · provisional tool dimensions. No robot motion is sent. "
-                      "TCP +Z is the spray direction; XYZ/RPY are measured from the wrist flange.")
+        note = QLabel("Standard i5 proxy · simulation only · imported electrostatic spray-gun mesh. "
+                      "No robot motion is sent. TCP +Z is the spray direction; XYZ/RPY are measured from the wrist flange. "
+                      "Only the flange-to-nozzle transform is editable; mesh dimensions come from the supplied STL.")
         note.setWordWrap(True)
         layout.addWidget(note)
         row = QHBoxLayout()
@@ -34,15 +35,17 @@ class AuboRobotDialog(QDialog):
         for key, labels, lo, hi, suffix in (
             ("xyz_mm", ("TCP X","TCP Y","TCP Z"), -2000, 2000, " mm"),
             ("rpy_deg", ("TCP roll","TCP pitch","TCP yaw"), -360, 360, "°"),
-            ("body_length_mm", ("Body length",), 1, 1000, " mm"),
-            ("body_diameter_mm", ("Body diameter",), 1, 1000, " mm"),
-            ("clearance_mm", ("Envelope clearance",), 0, 100, " mm"),
+            ("body_length_mm", ("Mesh body length",), 1, 1000, " mm"),
+            ("body_diameter_mm", ("Mounting collar diameter",), 1, 1000, " mm"),
+            ("clearance_mm", ("Cell guard padding",), 0, 100, " mm"),
         ):
             values = settings[key] if isinstance(settings[key], list) else [settings[key]]
             editors = []
             for label, value in zip(labels, values):
                 e = QDoubleSpinBox()
                 e.setRange(lo,hi); e.setDecimals(3); e.setSuffix(suffix); e.setValue(value)
+                if key not in ("xyz_mm", "rpy_deg"):
+                    e.setReadOnly(True)
                 editors.append(e); form.addRow(label,e)
             self.editors[key] = editors
         form.addRow(QLabel("Preview joint angles (not commands)"))
