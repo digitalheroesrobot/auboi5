@@ -24,18 +24,53 @@ from PySide6.QtWidgets import (
     QInputDialog,
 )
 
+from auboi5_painting_moveit.tcp import DEFAULT_TCP, load_tcp
+
+
+def _aubo_tcp_profile_dimensions(settings=None):
+    """Map the active AUBO TCP collision references into the sprayer profile."""
+    tcp = load_tcp() if settings is None else settings
+    return {
+        "gun_body_length_mm": float(tcp["body_length_mm"]),
+        "gun_body_diameter_mm": float(tcp["body_diameter_mm"]),
+        "gun_collision_clearance_mm": float(tcp["clearance_mm"]),
+    }
+
+
+def _aubo_profile_notes(dimensions):
+    return (
+        "AUBO i5-mounted electrostatic powder sprayer reference. "
+        f"TCP/mesh references: {dimensions['gun_body_length_mm']:.1f} mm mesh length, "
+        f"{dimensions['gun_body_diameter_mm']:.1f} mm mounting-collar reference diameter, "
+        f"and {dimensions['gun_collision_clearance_mm']:.1f} mm collision guard padding. "
+        "These three values are synchronized with AUBO Robot / Sprayer TCP. "
+        "The detailed non-cylindrical collision envelope comes from the supplied STL mesh; "
+        "the scalar diameter is a mounting-collar reference, not a substitute for that mesh. "
+        "Verify the supplied mesh against the purchased physical gun before real-robot use. "
+        "The AUBO TCP is the nozzle exit, so TCP-to-nozzle-tip offset must remain 0 mm. "
+        "Nozzle orifice/length, working distance, spray angle, overlap and pressures are "
+        "process parameters and must be calibrated separately."
+    )
+
+
+def _same_mm(value, expected):
+    try:
+        return math.isclose(float(value), float(expected), rel_tol=0.0, abs_tol=1e-6)
+    except (TypeError, ValueError):
+        return False
+
 
 DEFAULT_SPRAYER_PROFILE = {
     "name": "default sprayer",
     "manufacturer": "Unspecified",
-    "model": "Generic HVLP starting profile",
-    "technology": "HVLP air spray",
+    "model": "AUBO electrostatic powder sprayer (supplied mesh reference)",
+    "technology": "Electrostatic",
     "pattern_type": "round_cone",
     "nozzle_orifice_mm": 1.4,
     "nozzle_length_mm": 25.0,
-    "gun_body_length_mm": 220.0,
-    "gun_body_diameter_mm": 45.0,
-    "gun_collision_clearance_mm": 2.0,
+    "gun_body_length_mm": float(DEFAULT_TCP["body_length_mm"]),
+    "gun_body_diameter_mm": float(DEFAULT_TCP["body_diameter_mm"]),
+    "gun_collision_clearance_mm": float(DEFAULT_TCP["clearance_mm"]),
     "deposition_model": "beta_gaussian_overspray",
     "deposition_beta": 2.0,
     "core_deposition_fraction": 0.88,
@@ -52,14 +87,7 @@ DEFAULT_SPRAYER_PROFILE = {
     "fluid_flow_ml_min": 0.0,
     "nozzle_length_is_estimate": True,
     "gun_body_dimensions_are_estimate": True,
-    "profile_notes": (
-        "Generic starting values, not a certified sprayer specification or a "
-        "verified specification for a particular Chinese product. Gun body "
-        "length 220 mm and maximum diameter 45 mm are provisional collision "
-        "envelope estimates; measure the actual purchased sprayer and replace "
-        "both values before relying on collision results. Confirm all settings "
-        "against the actual sprayer and coating process."
-    ),
+    "profile_notes": _aubo_profile_notes(_aubo_tcp_profile_dimensions(DEFAULT_TCP)),
 }
 
 
@@ -68,8 +96,13 @@ def load_sprayer_profiles(config_path: str | Path) -> list[dict]:
     path = Path(config_path)
     path.parent.mkdir(parents=True, exist_ok=True)
 
+    tcp_dimensions = _aubo_tcp_profile_dimensions()
+    default_profile = deepcopy(DEFAULT_SPRAYER_PROFILE)
+    default_profile.update(tcp_dimensions)
+    default_profile["profile_notes"] = _aubo_profile_notes(tcp_dimensions)
+
     if not path.exists():
-        profiles = [deepcopy(DEFAULT_SPRAYER_PROFILE)]
+        profiles = [deepcopy(default_profile)]
         save_sprayer_profiles(path, profiles)
         return profiles
 
@@ -85,7 +118,7 @@ def load_sprayer_profiles(config_path: str | Path) -> list[dict]:
                 continue
             if not str(item.get("name", "")).strip():
                 continue
-            merged = deepcopy(DEFAULT_SPRAYER_PROFILE)
+            merged = deepcopy(default_profile)
             merged.update(deepcopy(item))
             # This application supports circular-cone spray only.
             # Preserve the operator-entered angle when migrating older profiles.
@@ -112,6 +145,26 @@ def load_sprayer_profiles(config_path: str | Path) -> list[dict]:
                 merged.pop(key, None)
             merged["pattern_type"] = "round_cone"
 
+            # Migrate only the old untouched generic starter profile. Its
+            # 220 x 45 mm dimensions were placeholders, not measured gun data.
+            # Profiles with explicitly measured dimensions remain untouched.
+            legacy_generic_profile = (
+                str(item.get("model", "")).strip() == "Generic HVLP starting profile"
+                and item.get("gun_body_dimensions_are_estimate", True) is not False
+                and _same_mm(item.get("gun_body_length_mm"), 220.0)
+                and _same_mm(item.get("gun_body_diameter_mm"), 45.0)
+            )
+            if legacy_generic_profile:
+                merged["gun_body_length_mm"] = tcp_dimensions["gun_body_length_mm"]
+                merged["gun_body_diameter_mm"] = tcp_dimensions["gun_body_diameter_mm"]
+                if _same_mm(item.get("gun_collision_clearance_mm"), 2.0):
+                    merged["gun_collision_clearance_mm"] = tcp_dimensions["gun_collision_clearance_mm"]
+                if str(item.get("technology", "")).strip() == "HVLP air spray":
+                    merged["technology"] = "Electrostatic"
+                merged["model"] = default_profile["model"]
+                merged["profile_notes"] = default_profile["profile_notes"]
+                migrated = True
+
             # Older local profiles stored these dimensions as 0.0 ("not
             # specified"). Upgrade only missing/zero values; preserve every
             # positive user-entered measurement.
@@ -126,9 +179,7 @@ def load_sprayer_profiles(config_path: str | Path) -> list[dict]:
                 except (TypeError, ValueError):
                     dimension_value = 0.0
                 if dimension_value <= 0.0:
-                    merged[dimension_key] = float(
-                        DEFAULT_SPRAYER_PROFILE[dimension_key]
-                    )
+                    merged[dimension_key] = tcp_dimensions[dimension_key]
                     migrated = True
                     profile_migrated = True
 
@@ -146,7 +197,7 @@ def load_sprayer_profiles(config_path: str | Path) -> list[dict]:
             str(item.get("name", "")).strip().lower() == "default sprayer"
             for item in valid
         ):
-            valid.insert(0, deepcopy(DEFAULT_SPRAYER_PROFILE))
+            valid.insert(0, deepcopy(default_profile))
             migrated = True
 
         # Persist migration so the UI, saved profile and future runs all
@@ -160,7 +211,7 @@ def load_sprayer_profiles(config_path: str | Path) -> list[dict]:
             )
             save_sprayer_profiles(path, valid, active_profile_name=active_name)
 
-        return valid or [deepcopy(DEFAULT_SPRAYER_PROFILE)]
+        return valid or [deepcopy(default_profile)]
     except (OSError, json.JSONDecodeError, ValueError) as exc:
         raise RuntimeError(
             f"Could not read sprayer profile configuration: {path}\n{exc}"
@@ -499,9 +550,9 @@ class SprayerSettingsDialog(QDialog):
             ("overlap_percent", "Track overlap (%)", 0.0, 90.0, 1),
             ("nozzle_orifice_mm", "Nozzle orifice (mm)", 0.1, 10.0, 2),
             ("nozzle_length_mm", "Nozzle length (mm)", 0.0, 300.0, 1),
-            ("gun_body_length_mm", "Gun body length (mm)", 0.0, 600.0, 1),
-            ("gun_body_diameter_mm", "Gun body diameter (mm)", 0.0, 200.0, 1),
-            ("gun_collision_clearance_mm", "Gun collision clearance (mm)", 0.0, 20.0, 1),
+            ("gun_body_length_mm", "AUBO sprayer mesh length (mm)", 0.0, 600.0, 1),
+            ("gun_body_diameter_mm", "Mounting collar reference diameter (mm)", 0.0, 200.0, 1),
+            ("gun_collision_clearance_mm", "AUBO collision guard padding (mm)", 0.0, 20.0, 1),
             ("deposition_beta", "Core Beta shape", 0.5, 20.0, 2),
             ("core_deposition_fraction", "Core deposition fraction (%)", 0.0, 100.0, 1),
             ("overspray_tail_fraction", "Overspray tail fraction (%)", 0.0, 100.0, 1),
@@ -539,30 +590,29 @@ class SprayerSettingsDialog(QDialog):
                 )
             elif key == "gun_body_length_mm":
                 spin.setToolTip(
-                    "Approximate mechanical length of the gun body, excluding "
-                    "the separately configured nozzle length. Initial generic "
-                    "estimate: 220 mm. Replace with the actual sprayer dimension "
-                    "before relying on collision results."
+                    "Reference length of the supplied AUBO electrostatic sprayer STL. "
+                    "This value follows AUBO Robot / Sprayer TCP; detailed collision "
+                    "checking uses the full STL mesh."
                 )
             elif key == "gun_body_diameter_mm":
                 spin.setToolTip(
-                    "Approximate maximum outer diameter of the gun body. "
-                    "Initial generic estimate: 45 mm. Replace with the actual "
-                    "sprayer dimension before relying on collision results."
+                    "Mounting-collar reference diameter from AUBO Robot / Sprayer TCP. "
+                    "The supplied gun is not cylindrical; its full collision envelope "
+                    "is checked from the STL mesh, not this scalar diameter."
                 )
-            elif key in (
-                "tcp_to_nozzle_tip_mm",
-                "fluid_pressure_bar",
-                "fluid_flow_ml_min",
-            ):
+            elif key == "tcp_to_nozzle_tip_mm":
                 spin.setToolTip(
-                    "A value of 0 means not specified. Enter the value from "
-                    "the sprayer data sheet or validated paint process."
+                    "Must remain 0 mm: the AUBO sprayer TCP is already defined at "
+                    "the nozzle exit. Do not add a second nozzle-tip offset."
+                )
+            elif key in ("fluid_pressure_bar", "fluid_flow_ml_min"):
+                spin.setToolTip(
+                    "Enter the value from the sprayer data sheet or validated paint process."
                 )
             elif key == "gun_collision_clearance_mm":
                 spin.setToolTip(
-                    "Conservative clearance added to the sprayer collision envelope. "
-                    "Use a measured value from the actual gun/tool geometry."
+                    "Must match the AUBO Robot / Sprayer TCP collision guard padding. "
+                    "The default reference is 2 mm."
                 )
             elif key == "deposition_beta":
                 spin.setToolTip(
@@ -782,6 +832,17 @@ class SprayerSettingsDialog(QDialog):
                 previous_nozzle_length,
                 rel_tol=0.0,
                 abs_tol=1e-9,
+            )
+        )
+        profile["gun_body_dimensions_are_estimate"] = bool(
+            self.current_profile.get("gun_body_dimensions_are_estimate", False)
+            and _same_mm(
+                profile["gun_body_length_mm"],
+                self.current_profile.get("gun_body_length_mm"),
+            )
+            and _same_mm(
+                profile["gun_body_diameter_mm"],
+                self.current_profile.get("gun_body_diameter_mm"),
             )
         )
         return profile
