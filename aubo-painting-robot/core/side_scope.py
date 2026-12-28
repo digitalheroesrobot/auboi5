@@ -97,12 +97,14 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,view,event,pr
                 from core.side_validation import clearance,validate
                 progress("[F 5] Sampling continuous world and conveyor-relative paths")
                 try:
-                    result["trajectory"]=trajectory(result["vertical"],result["cycle"],
+                    candidate=trajectory(result["vertical"],result["cycle"],
                         result["passage"]["speed_mm_s"],frame,stop)
-                    path=result["trajectory"]
                     progress("[F 6-1] Checking 20 mm nozzle clearance against all CAD triangles")
-                    clearance(path,frame,camera.surface,stop)
-                    result["six"]=validate(path,frame,np.asarray(robot_base),camera.surface,
+                    # Publish the trajectory to the result/UI only after its
+                    # mandatory CAD clearance data has been completed.
+                    clearance(candidate,frame,camera.surface,stop)
+                    result["trajectory"]=candidate
+                    result["six"]=validate(candidate,frame,np.asarray(robot_base),camera.surface,
                         profile,v,f,robot_name,event,stop,progress)
                 except ValueError as exc:
                     result["trajectory_error"]=str(exc)
