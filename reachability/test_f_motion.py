@@ -22,7 +22,8 @@ class FTests(unittest.TestCase):
         display = world.copy()
         display[:,0] -= origin
         self.path = dict(time_s=t, origin_x_mm=origin, world_mm=world, display_mm=display,
-                         world_quat_xyzw=np.tile(Rotation.from_matrix(r).as_quat(),(3,1)),met=True)
+                         world_quat_xyzw=np.tile(Rotation.from_matrix(r).as_quat(),(3,1)),
+                         spray_on=np.ones(3,dtype=bool),met=True)
 
     def test_clock(self):
         for key,value in (("workspace_conveyor_speed_mm_s",31.),("workspace_x_min_m",0.),
@@ -58,7 +59,7 @@ class FTests(unittest.TestCase):
             clearance(path,self.frame,surface,lambda:None)
             self.assertEqual(path["met"],ok)
 
-    def pipeline(self,blocked=(),checked=5,mid_distance=100.,mid_gun=False):
+    def pipeline(self,blocked=(),checked=5,mid_distance=100.,mid_gun=False,finalize=None):
         class Surface:
             def closest_point(self,p):return None,None,95.
             def first_hit(self,p,end):
@@ -80,17 +81,50 @@ class FTests(unittest.TestCase):
              patch("core.aubo_atx.validate_profile"),patch("core.aubo_atx.run_scan",scan), \
              patch("auboi5_painting_moveit.tcp.model_identity",return_value="verified"):
             return validate(self.path,self.frame,self.frame,surface,{},[],[],"robot1",
-                            Event(),stop,progress,motion=self.motion)
+                            Event(),stop,progress,motion=self.motion,finalize=finalize)
 
     def test_complete_sample_gate(self):
         result=self.pipeline()
         self.assertTrue(result["passed"],result)
-        self.assertEqual(list(result["stages"].values()),[True]*7)
+        self.assertEqual(list(result["stages"].values()),[True]*8+[None])
+        self.assertTrue(result["at2_passed"])
+        self.assertEqual(result["at3_samples"],5)
         self.assertFalse(result["executable"])
         for kwargs in (dict(blocked=[1]),dict(checked=3),dict(mid_distance=75.),dict(mid_gun=True)):
             self.assertFalse(self.pipeline(**kwargs)["passed"])
         self.motion["workspace_conveyor_speed_mm_s"]=20.
         self.assertFalse(self.pipeline()["passed"])
+
+    def test_final_validation_retries_the_next_at3_clear_branch(self):
+        from unittest.mock import Mock
+        first=np.tile([.3,.4,.7,-.5,.6,1.2],(3,1))
+        second=first.copy()
+        second[:,0]+=.1
+        solution=dict(continuous=True,peak_step_deg=0.,joints_rad=first,ik_counts=np.ones(3),
+                      alternatives=[second])
+        output={"export":"verified"}
+        finish=Mock(side_effect=[ValueError("AT4 rejected the first branch"),output])
+        with patch("core.side_validation.kinematics",return_value=solution) as ik:
+            result=self.pipeline(finalize=finish)
+        ik.assert_called_once()
+        self.assertEqual(finish.call_count,2)
+        np.testing.assert_array_equal(finish.call_args_list[0].args[0]["joints_rad"],first)
+        np.testing.assert_array_equal(result["joints_rad"],second)
+        self.assertEqual(result["branches_checked"],2)
+        self.assertTrue(result["stages"]["6-9"])
+        self.assertIs(result["_at4"],output)
+
+    def test_final_validation_stays_locked_after_failed_at3_or_spray_gap(self):
+        from unittest.mock import Mock
+        finish=Mock()
+        failed=self.pipeline(blocked=[1],finalize=finish)
+        self.assertTrue(failed["at2_passed"])
+        self.assertEqual(failed["at3_samples"],0)
+        self.path["spray_on"][1]=False
+        failed=self.pipeline(finalize=finish)
+        self.assertFalse(failed["stages"]["6-8"])
+        self.assertFalse(failed["passed"])
+        finish.assert_not_called()
 
     def test_dynamic_and_margin_veto(self):
         for values,stage in (([0.,.001,0.],"6-6"),([3.135]*3,"6-5")):

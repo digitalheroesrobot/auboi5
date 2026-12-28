@@ -31,7 +31,8 @@ class ReplayTest(unittest.TestCase):
             world_mm=1000*self.p,world_quat_xyzw=Rotation.from_matrix(self.r).as_quat())
         self.path.update(display_mm=self.path["world_mm"]-self.path["origin_x_mm"][:,None]*[1,0,0],spray_mm=np.full(5,110.))
         self.report=dict(passed=True,scene="CLEAR_AT_SAMPLES",conveyor_mm_s=30.,joints_rad=self.q,
-            stages={f"6-{i}":True for i in range(1,9)},robot_model_sha256=model_identity(self.spec),
+            stages={f"6-{i}":True for i in range(1,9)},at2_passed=True,at3_samples=9,
+            robot_model_sha256=model_identity(self.spec),
             workplace_sha256=signature("robot1",self.base,self.bases))
 
     def export(self):
@@ -41,10 +42,17 @@ class ReplayTest(unittest.TestCase):
     def test_roundtrip(self):
         import json
         from AT4_Planner import prepare,schedule_paint_only,export_csv,PlanRejected
-        from core.trajectory_4 import save_at4_exports,AT4_WAYPOINT_COLUMNS
+        from core.trajectory_4 import at4_source_records,save_at4_exports,AT4_WAYPOINT_COLUMNS
         group,transform,settings=self.export()
         limits=[np.ones(6),2*np.ones(6),np.full(6,np.inf)]
+        handoff=group["validated_job"]
+        handoff["source_records"]=at4_source_records(handoff["source_records"])
         with patch("AT4_Planner.aubo_context",return_value={"station":"robot1"}):
+            plan=handoff["plan"]
+            stages=plan.pop("f_preflight")
+            with self.assertRaisesRegex(PlanRejected,"complete AT2 spline and AT3"):
+                prepare([group],self.model,limits,settings,lambda:None)
+            plan["f_preflight"]=stages
             prepared=prepare([group],self.model,limits,settings,lambda:None)
         def schedule(valid):
             return schedule_paint_only(prepared,self.model,limits,settings,lambda x,q:valid)
@@ -92,6 +100,12 @@ class ReplayTest(unittest.TestCase):
             with self.assertRaises(ValueError):load()
         self.path["spray_on"][2]=False
         with self.assertRaises(ValueError):self.export()
+
+    def test_at4_requires_both_f_preflights(self):
+        for key,value in (("at2_passed",False),("at3_samples",8)):
+            with self.subTest(key=key), patch.dict(self.report,{key:value}):
+                with self.assertRaisesRegex(ValueError,"requires AT2 and AT3"):
+                    self.export()
 
     def test_atx_retries_after_collision(self):
         class Collision:

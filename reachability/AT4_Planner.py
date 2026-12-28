@@ -1150,6 +1150,9 @@ def f_side_item(group,job,source,transform,x,settings,model,timing,stop):
     q=np.asarray(section["joints_rad"],float)
     distance=np.asarray(section["spray_mm"],float)
     n=len(source)
+    preflight=job["plan"].get("f_preflight") or {}
+    if preflight.get("at2_passed") is not True or preflight.get("at3_samples")!=2*n-1:
+        raise PlanRejected("F requires a complete AT2 spline and AT3 moving-scene preflight")
     if (not 2<=n<=30000 or t.shape!=(n,) or q.shape!=(n,6) or distance.shape!=(n,)
             or not np.isfinite(np.c_[t,q,distance]).all() or t[0]!=0 or np.any(np.diff(t)<=0)
             or np.any(np.diff(t)>.010000001) or abs(t[-1]-timing["window"])>1e-9

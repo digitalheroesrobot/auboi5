@@ -35,6 +35,7 @@ def validate_profile(profile):
 
 def run_scan(request,vertices,faces,directory,cancel_event,progress_callback):
     from core.compute_backend import configured_mode
+    stage="F AT3" if "side_six" in request else "AUBO ATX"
     directory=Path(directory)
     workspace=directory.parent
     joints,digest=identity(workspace)
@@ -43,9 +44,9 @@ def run_scan(request,vertices,faces,directory,cancel_event,progress_callback):
     from core.aubo_workplace import saved_bases,signature
     bases=saved_bases(workspace)
     if not np.allclose(request["robot"],bases[request["robot_name"]],atol=1e-9,rtol=0):
-        raise ValueError("ATX station differs from saved installation; reopen Robot Settings")
+        raise ValueError(f"{stage} station differs from saved installation; reopen Robot Settings")
     request["cell_bases"]={s:b.tolist() for s,b in bases.items()}
-    if cancel_event.is_set():raise RuntimeError("ATX cancelled")
+    if cancel_event.is_set():raise RuntimeError(f"{stage} cancelled")
     with tempfile.TemporaryDirectory(prefix="aubo_atx_") as tmp:
         root=Path(tmp)
         req=root/"request.json";mesh=root/"mesh.npz";output=root/"result.json";stop=root/"stop"
@@ -60,7 +61,10 @@ def run_scan(request,vertices,faces,directory,cancel_event,progress_callback):
         from core.aubo_motion import select_analysis_python,command as worker_command
         python,env=select_analysis_python(directory,env)
         command=worker_command(directory,python,directory/"Aubo_ATX.py",req,mesh,output,stop)
-        progress_callback("[AUBO ATX] Checking isolated MoveIt and six-axis TCP; optional CUDA proposals with CPU IK/collision verification.")
+        if stage=="F AT3":
+            progress_callback("[F AT3] Checking the live MoveIt model and moving CAD in the isolated simulation")
+        else:
+            progress_callback("[AUBO ATX] Checking isolated MoveIt and six-axis TCP; optional CUDA proposals with CPU IK/collision verification.")
         with open(root/"log","w",encoding="utf-8") as log,open(root/"log","r",encoding="utf-8",errors="replace") as reader:
             proc=subprocess.Popen(command,stdout=log,stderr=subprocess.STDOUT,env=env)
             tail=[]
@@ -75,12 +79,12 @@ def run_scan(request,vertices,faces,directory,cancel_event,progress_callback):
                     stop.touch();proc.wait() # allow collision scene cleanup
             for line in reader.readlines():
                 tail=(tail+[line])[-30:];progress_callback(line.rstrip())
-        if cancel_event.is_set():raise RuntimeError("ATX cancelled")
+        if cancel_event.is_set():raise RuntimeError(f"{stage} cancelled")
         if proc.returncode or not output.is_file():
-            raise RuntimeError("AUBO ATX failed; no feasibility result:\n"+"".join(tail))
+            raise RuntimeError(f"{stage} failed; no feasibility result:\n"+"".join(tail))
         result=json.loads(output.read_text())
     if (result.get("workplace_sha256")!=signature(request["robot_name"],request["robot"],bases) or result.get("joint_names")!=joints or result.get("robot_model_sha256")!=digest
             or result.get("robot_family")!=FAMILY or result.get("robot_name")!=request["robot_name"]
             or result.get("executable") is not False):
-        raise RuntimeError("AUBO ATX returned an incompatible robot/model result")
+        raise RuntimeError(f"{stage} returned an incompatible robot/model result")
     return result

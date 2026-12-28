@@ -94,6 +94,9 @@ class SideScope(QDialog):
                                "6-1 … 6-9 · NOT CLEARED · ")+"   |   ".join(checks))
                 banner.setWordWrap(True)
                 layout.addWidget(banner)
+                at2="PASS" if six.get("at2_passed") else "NOT CLEARED"
+                at3=f"PASS ({six['at3_samples']} samples)" if six.get("at3_samples") else "NOT CLEARED"
+                layout.addWidget(QLabel(f"AT2 moving spline · {at2}   |   AT3 moving scene · {at3}"))
             layout.addWidget(QLabel(f"Yellow = nozzle path relative to product · spray ON throughout · "
                                     f"{len(path['time_s'])} poses · remaining reference time "
                                     f"{cycle['side_budget_s']+cycle['reserve_s']-cycle['seconds']:.2f} s"))

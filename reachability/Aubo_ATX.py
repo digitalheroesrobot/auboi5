@@ -422,10 +422,11 @@ def main():
     if os.environ.get("ROS_DOMAIN_ID")!="85" or os.environ.get("ROS_LOCALHOST_ONLY")!="1":
         raise RuntimeError("Use the dedicated localhost-only AUBO simulation domain 85")
     request=json.loads(args.request.read_text())
+    f_at3="side_six" in request
     if request.get("robot_name") not in ("robot1","robot2","robot3"):raise ValueError("Unknown AUBO station")
     product,robot=rigid(request["product"]),rigid(request["robot"])
     def stop():
-        if args.stop.exists():raise RuntimeError("ATX cancelled")
+        if args.stop.exists():raise RuntimeError("F AT3 cancelled" if f_at3 else "ATX cancelled")
     # Coordinate independent GUI instances sharing the single simulation.
     lockpath=Path(tempfile.gettempdir())/f"auboi5-atx-{os.getuid()}-85.lock"
     with lockpath.open("a") as lock:
@@ -453,7 +454,7 @@ def main():
             scene.valid_many=lambda qs:collision_requests(node,scene,scene.valid_client,scene.request,qs,stop)
             # The existing solver, exact FK checks, pose ordering and grid are
             # unchanged. Qualify the actual live model/device before CUDA.
-            if "side_six" in request:
+            if f_at3:
                 from core.side_validation import scene_check
                 result=scene_check(scene,robot,product,request["side_six"],stop)
             else:
@@ -471,7 +472,10 @@ def main():
         stop()
         result.update(robot_name=request["robot_name"],robot_family="aubo_i5_proxy",robot_model_sha256=request["model_sha256"],workplace_sha256=signature(request["robot_name"],robot,request["cell_bases"]))
         args.output.write_text(json.dumps(result,allow_nan=False))
-        print("[AUBO ATX] Scan complete; independent poses only.",flush=True)
+        if f_at3:
+            print(f"[F AT3] Moving-scene samples checked: {result['checked']}, blocked: {len(result['blocked'])}",flush=True)
+        else:
+            print("[AUBO ATX] Scan complete; independent poses only.",flush=True)
 
 
 if __name__=="__main__":

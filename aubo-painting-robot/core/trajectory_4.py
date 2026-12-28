@@ -42,9 +42,9 @@ def at4_source_records(records):
     fields=("nozzle_point_product","quaternion_product_xyzw","surface_point_product",
         "surface_point_source","_hole_route","_repeat_count","spray_on","face_index","_electrostatic_footprint",
         "_atx_target_speed_mm_s","_atx_end_x_m","_atx_window_s","_atx_painting_time_s",
-        "_atx_single_station")
+        "_atx_single_station","_atx_calculated_speed")
     side_fields=("group_id","stroke_id","_atx_side_source_group","_atx_side_baseline_world_x_m",
-                 "_atx_side_corridor_mm","_atx_calculated_speed",
+                 "_atx_side_corridor_mm",
                  "_atx_side_baseline_first","_atx_side_area_start_x_m","_atx_side_area_end_x_m",
                  "_atx_side_baseline_status","_atx_side_fixed_baseline",
                  "_atx_side_original_anchor_ids","_atx_side_original_nozzle_mm",
@@ -53,11 +53,11 @@ def at4_source_records(records):
     if any("_atx_side_source_group" in r for r in records):
         fields+=side_fields
     if any(r.get("_atx_special_kind")=="hole" for r in records):
-        fields+=("_atx_special_kind","_atx_special_phase","_atx_calculated_speed")
+        fields+=("_atx_special_kind","_atx_special_phase")
     if any(r.get("_atx_special_kind")=="flange" for r in records):
-        fields+=("_atx_special_kind","_atx_calculated_speed")
+        fields+=("_atx_special_kind",)
     if any(r.get("_atx_curvature_surface") is True for r in records):
-        fields+=("_atx_curvature_surface","_atx_calculated_speed")
+        fields+=("_atx_curvature_surface",)
     return [{k:r[k] for k in fields if k in r} for r in records]
 
 

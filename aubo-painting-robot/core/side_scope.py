@@ -111,28 +111,23 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,view,event,pr
                         clearance(candidate,frame,camera.surface,stop)
                         result.update(trajectory=candidate,cycle=plan)
                         progress(f"[F 6] Schedule {index+1}, {plan['seconds']:.3f} s")
-                        six=validate(candidate,frame,base,camera.surface,profile,v,f,robot_name,
-                                     event,stop,progress,motion=vertical_config[0])
-                        result["six"]=six
-                        six["stages"]["6-8"]=bool(candidate["spray_on"].all())
-                        six["stages"]["6-9"]=None
-                        if six["scene"]=="UNAVAILABLE":break
-                        if not six["passed"]:continue
-                        progress("[F 6-8/9] Running AT4 and verifying the standard RViz CSV / joints JSON")
-                        try:
+                        def finish(report):
+                            progress("[F AT4] Certifying the moving path and checking the RViz CSV / joints JSON")
                             spec,_=load_model(workspace)
-                            result["at4"]=prepare(candidate,six,spec,robot_name,base,saved_bases(workspace),frame,
+                            return prepare(candidate,report,spec,robot_name,base,saved_bases(workspace),frame,
                                 vertical_config[0],vertical_config[2],v,f,camera.surface,event,stop,progress)
-                            result.pop("replay_error",None)
-                            six["stages"]["6-9"]=True
-                        except (ValueError,KeyError,RuntimeError,OSError,ImportError) as exc:
-                            stop()
-                            six["passed"]=False
-                            six["stages"]["6-9"]=False
-                            result["replay_error"]=str(exc)
-                            progress("[F AT4] "+str(exc))
-                            continue
-                        break
+
+                        six=validate(candidate,frame,base,camera.surface,profile,v,f,robot_name,
+                                     event,stop,progress,motion=vertical_config[0],finalize=finish)
+                        result["six"]=six
+                        result.pop("replay_error",None)
+                        if "replay_error" in six:
+                            result["replay_error"]=six["replay_error"]
+                        if "_at4" in six:
+                            result["at4"]=six.pop("_at4")
+                            break
+                        if six["scene"]=="UNAVAILABLE":
+                            break
                 except ValueError as exc:
                     result["trajectory_error"]=str(exc)
             except (ValueError,RuntimeError,ImportError) as exc:

@@ -1,4 +1,4 @@
-"""Hand a checked F spline to AT4. Only AT4 can produce a replay export."""
+"""Hand the moving F trajectory from AT2 and AT3 to AT4 and RViz."""
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -20,11 +20,12 @@ def job(path,report,spec,station,base,bases,product,motion,maximum):
     x=path["origin_x_mm"]/1000.
     spray=np.asarray(path["spray_on"])
     if (not report["passed"] or report["scene"]!="CLEAR_AT_SAMPLES"
+            or report.get("at2_passed") is not True or report.get("at3_samples")!=2*len(t)-1
             or not all(report["stages"].get(f"6-{i}") is True for i in range(1,9))
             or report["robot_model_sha256"]!=model_identity(spec)
             or speed!=report["conveyor_mm_s"] or not path["met"]
             or spray.shape!=t.shape or spray.dtype!=bool or not spray.all()):
-        raise ValueError("F requires a cleared, continuous spray-on trajectory")
+        raise ValueError("F requires AT2 and AT3 clearance for one continuous spray-on trajectory")
     local=(path["display_mm"]-1000*product[:3,3])@product[:3,:3]
     quat=(Rotation.from_matrix(product[:3,:3]).inv()*
           Rotation.from_quat(path["world_quat_xyzw"])).as_quat()
@@ -41,6 +42,7 @@ def job(path,report,spec,station,base,bases,product,motion,maximum):
     plan=dict(status="F6_CHECKED_SPLINE",robot=station,world_x_m=x[0],frame=spec["base"],
               joint_names=list(spec["joints"]),model_signature=_chain(spec)[1],
               robot_model_sha256=report["robot_model_sha256"],workplace_sha256=report["workplace_sha256"],
+              f_preflight=dict(at2_passed=True,at3_samples=report["at3_samples"]),
               sections=[dict(time_s=t,joints_rad=report["joints_rad"],spray_mm=path["spray_mm"])])
     group=dict(group_id=1,selected_x_m=x[0],validated_job=dict(source_records=rows,
                plan=plan,approved_tilt_deg=0.,robot_product_transform=start))

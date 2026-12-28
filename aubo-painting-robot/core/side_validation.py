@@ -1,4 +1,4 @@
-"""F6-1 through 6-7. Diagnostic only, no command generation."""
+"""Moving-side AT2 spline preflight and AT3 simulation scene checks for F."""
 from pathlib import Path
 import numpy as np
 from scipy.spatial.transform import Rotation
@@ -65,7 +65,7 @@ def scene_check(scene,robot,frame,request,stop):
         pose[0,3]=origin/1000.
         scene.place(inv@pose)
         if not scene.waypoint_wall_clear(angles) or not scene.valid(angles):blocked.append(i)
-        if i%100==0:print(f"[F 6-2] MoveIt {i}/{len(x)}",flush=True)
+        if i%100==0:print(f"[F AT3 · 6-2] MoveIt {i}/{len(x)}",flush=True)
     scene.verify()
     return dict(executable=False,joint_names=scene.model["joints"],blocked=blocked,checked=len(q))
 
@@ -75,9 +75,12 @@ def _validate(path,frame,base,surface,profile,vertices,faces,name,event,stop,pro
     from core.aubo_atx import run_scan,validate_profile
     from Axial_IK import AxialIK
     from core.side_motion import conveyor,bounds,midpoints
-    stages={f"6-{i}":None for i in range(1,8)}
+    stages={f"6-{i}":None for i in range(1,10)}
+    spray=np.asarray(path["spray_on"])
+    stages["6-8"]=bool(spray.dtype==bool and spray.shape==np.shape(path["time_s"]) and spray.all())
     stages["6-1"]=bool(not path["bad_spray"].any() and not path["too_close"].any() and not path["too_far"].any())
-    out=dict(executable=False,passed=False,stages=stages,scene="BLOCKED_NO_CONTINUOUS_IK")
+    out=dict(executable=False,passed=False,stages=stages,scene="BLOCKED_NO_CONTINUOUS_IK",
+             at2_passed=False,at3_samples=0)
     progress("[F 6-2] Checking gun against full moving CAD")
     out["gun_collision"]=gun_test(path,frame,surface,stop)
     workspace=Path(__file__).resolve().parents[2]
@@ -85,6 +88,9 @@ def _validate(path,frame,base,surface,profile,vertices,faces,name,event,stop,pro
         stages["6-7"]=False
         out["conveyor_mm_s"]=conveyor(path,frame,motion)
         stages["6-7"]=True
+        if not stages["6-8"]:
+            out["scene"]="BLOCKED_BY_SPRAY_GAP"
+            return out
         if not path["met"] or out["gun_collision"].any():
             out["scene"]="BLOCKED_BY_CAD"
             stages["6-2"]=False if out["gun_collision"].any() else None
@@ -100,7 +106,7 @@ def _validate(path,frame,base,surface,profile,vertices,faces,name,event,stop,pro
         poses=out["joints_rad"] if out["continuous"] else out["diagnostic_poses"]
         origins=path["origin_x_mm"]
         if out["continuous"]:
-            progress("[F 6-5/6/7] Bounding joint spline on the configured conveyor clock")
+            progress("[F AT2 · 6-5/6/7] Bounding joint spline on the configured conveyor clock")
             choices=[poses,*out.pop("alternatives",[])]
             pending=[]
             unique=set()
@@ -134,7 +140,11 @@ def _validate(path,frame,base,surface,profile,vertices,faces,name,event,stop,pro
             samples[::2]=np.c_[poses,origins]
             samples[1::2]=np.c_[mid["joints_rad"],mid["origin_x_mm"]]
             poses,origins=samples[:,:6],samples[:,6]
+        out["at2_passed"]=all(stages[k] is True for k in ("6-1","6-3","6-4","6-5","6-6","6-7"))
         validate_profile(profile)
+        if out["at2_passed"]:
+            progress(f"[F AT2] PASS · {len(path['time_s'])} continuous joints on the selected conveyor clock")
+        progress(f"[F AT3] Checking {len(poses)} moving-scene samples")
         from auboi5_painting_moveit.tcp import model_identity
         payload=dict(joints_rad=poses.tolist(),origin_x_mm=origins.tolist())
         req=dict(product=frame.tolist(),robot=base.tolist(),robot_name=name,side_six=payload)
@@ -153,25 +163,48 @@ def _validate(path,frame,base,surface,profile,vertices,faces,name,event,stop,pro
                            and not len(out["gun_intervals"]))
         out["scene"]="COLLISION" if result["blocked"] else "CLEAR_AT_SAMPLES"
         if not out["continuous"]:out["scene"]="INDEPENDENT_ONLY_"+out["scene"]
-        out["passed"]=bool(path["met"] and all(stages.values()))
+        if out["at2_passed"] and stages["6-2"]:
+            out["at3_samples"]=len(poses)
+            progress(f"[F AT3] PASS · {len(poses)} knots and midpoints clear")
+        out["passed"]=bool(out["at3_samples"])
     except (ImportError,ValueError,RuntimeError,OSError,KeyError,TypeError) as exc:
         stop()
         out.update(scene="UNAVAILABLE",error=str(exc))
     return out
 
 
-def validate(path,frame,base,surface,profile,vertices,faces,name,event,stop,progress,*,motion):
+def validate(path,frame,base,surface,profile,vertices,faces,name,event,stop,progress,*,motion,finalize=None):
+    """Try each eligible IK branch through the requested final validation."""
     solution=None
+    final_rejection=None
     for attempt in range(8):
         stop()
         out=_validate(path,frame,base,surface,profile,vertices,faces,name,event,stop,progress,
                       motion=motion,solution=solution)
         pending=out.pop("_pending",[])
         out["branches_checked"]=attempt+1
-        if (out["passed"] or not pending or out["scene"]=="UNAVAILABLE"
+        if out["passed"]:
+            if finalize is None:
+                return out
+            try:
+                out["_at4"]=finalize(out)
+            except (ValueError, KeyError, RuntimeError, OSError, ImportError) as exc:
+                stop()
+                out.update(passed=False,replay_error=str(exc))
+                out["stages"]["6-9"]=False
+                final_rejection=out
+                progress("[F AT4] "+str(exc))
+            else:
+                stop()
+                out["stages"]["6-9"]=True
+                return out
+        if (not pending or out["scene"]=="UNAVAILABLE"
                 or out["gun_collision"].any() or not path["met"]):
             break
-        progress(f"[F 6] Retrying collision checks on branch {attempt+2}")
+        if attempt<7:
+            progress(f"[F] Trying IK branch {attempt+2} on the same conveyor clock")
         solution=dict(continuous=True,first_break=None,ik_counts=out["ik_counts"],
                       joints_rad=pending[0],alternatives=pending[1:],peak_step_deg=out["peak_step_deg"])
+    if final_rejection is not None:
+        return dict(final_rejection,branches_checked=out["branches_checked"])
     return out
