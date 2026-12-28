@@ -56,9 +56,11 @@ def fixed_x_route_signature(records):
 
 
 def unsupported_moving_route(records):
-    """Never silently drop legacy OFF markers or unplanned repeat passes."""
+    """Reject in-method OFF waypoints and unplanned repeat passes."""
     if any(not bool(r.get("spray_on",True)) for r in records):
-        return "Legacy explicit spray-OFF rows are not supported by the moving planner. Use separate spray groups with implicit transfer boundaries."
+        return ("In-method SPRAY-OFF waypoints are invalid. Every hole, flange or side "
+                "method route must remain SPRAY ON; represent method changes as separate "
+                "implicit boundaries, not OFF rows.")
     if any(int(r.get("_repeat_count",1)) != 1 for r in records):
         return "Moving analysis currently requires one pass per recorded group. Record each required pass as its own group before analysing."
     return None
