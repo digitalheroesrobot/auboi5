@@ -470,6 +470,8 @@ def sparse_group_records(route,factor,actor,reference_speed,signature):
     records=route_records([stroke],factor,actor,reference_speed)
     from core.painting_modes import painting_method_key
     methods={painting_method_key(p) for p in route["poses"]}
+    methods.update(painting_method_key({"_painting_method":m})
+                   for m in route.get("surface_methods",{}).values())
     if len(methods)==1 and next(iter(methods)) in ("hole","flange"):
         method_group=int(route["group"])
         if method_group<=0:
