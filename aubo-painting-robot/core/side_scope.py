@@ -1,8 +1,8 @@
-"""F stages 1 and 2. Sample selected side CAD only, without generating nozzle poses."""
+"""F stages 1–3. Sample selected side CAD only, without generating nozzle poses."""
 import numpy as np
 
 INSPECTION_ONLY=True
-LOCKED="F AUTO SIDE is limited to Stage 1 and Stage 2. Trajectory generation and validation are disabled."
+LOCKED="F AUTO SIDE is limited to Stage 1 through Stage 3. Trajectory generation and validation are disabled."
 
 
 def require_planning():
@@ -11,7 +11,7 @@ def require_planning():
 
 
 def analyse(vertices,faces,labels,allowed,selected,methods,profile,view,event,progress,
-            budget=250000, *, product=None,robot_base=None):
+            budget=250000, *, product=None,robot_base=None,vertical_config=None):
     from core.fast_paint_coverage import _triangle_samples,VTKSurface
     from core.visible_side import CameraView
     v=np.asarray(vertices,float)
@@ -69,6 +69,17 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,view,event,pr
     result["multi"]=multi_plane(p,normals,y,w,sign,frame,camera.surface,stop,progress,rear,robot_base is None)
     result["auto"]=automatic_report(result["multi"],w)
     progress(f"[F 2] Automatic same-side coverage {result['auto']['percent']:.3f}%")
+    if vertical_config is not None:
+        if not result["auto"]["passed"]:
+            result["vertical_error"]="Stage 2 below 97% of target. Vertical screening paused."
+        else:
+            from core.side_vertical_screen import installed
+            try:
+                result["vertical"]=installed(result,frame,np.asarray(robot_base),*vertical_config,stop,progress)
+            except (ValueError,ImportError,OSError,RuntimeError) as exc:
+                stop()
+                result["vertical_error"]=str(exc)
+                progress("[F 3] Unavailable · "+str(exc))
     return result
 
 

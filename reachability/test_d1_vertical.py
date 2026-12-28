@@ -403,3 +403,47 @@ class Tests(unittest.TestCase):
             self.assertFalse(np.any(auto["covered"] & auto["excluded"]))
             self.assertTrue(all(not item["reverse"] for item in auto["settings"]))
             self.assertFalse(r["executable"])
+
+    def test_stage_three_fixed_branch_and_nozzle_projection(self):
+        from core.side_vertical_screen import screen,bands
+        axis=self.r[0,:,2]
+        self.assertGreater(abs(axis[1]),1e-4)
+        nozzle=self.xyz*1000
+        target=nozzle+110*axis
+        data=dict(points_mm=target,auto=dict(area=100.),multi=dict(owner=np.zeros(len(target),int),
+                  settings=[dict(reverse=False,y_mm=nozzle[0,1],area_mm2=100.,spray=axis.tolist())]))
+        row=bands(data,np.eye(4))[0]
+        self.assertAlmostEqual(row["low"],nozzle[:,2].min())
+        self.assertAlmostEqual(row["high"],nozzle[:,2].max())
+        motion=dict(workspace_x_min_m=0.,workspace_x_max_m=.05,workspace_x_resolution_mm=25.,
+                    workspace_conveyor_speed_mm_s=30.)
+        result=screen(data,np.eye(4),np.eye(4),motion,150.,350.,self.model,
+                      limits(Scene.model),lambda:None,lambda _:None)
+        self.assertAlmostEqual(result["percent"],100.)
+        self.assertTrue(result["mask"].all())
+        self.assertLessEqual(result["rows"][0]["demand"],.800001)
+        self.assertGreater(result["rows"][0]["margin"],0.)
+        target[0,0]+=100
+        with self.assertRaisesRegex(ValueError,"window"):
+            screen(data,np.eye(4),np.eye(4),motion,150.,350.,self.model,
+                   limits(Scene.model),lambda:None,lambda _:None)
+
+    def test_stage_three_gate_keeps_stage_two(self):
+        import threading
+        from core.side_scope import analyse
+        from test_visible_side import panel,VIEW
+        from test_standard_special_patterns import PROFILE
+        v,f=panel()
+        robot=np.eye(4)
+        robot[1,3]=-.6
+        with patch("core.side_vertical_screen.installed",side_effect=FileNotFoundError("model missing")) as run:
+            r=analyse(v,f,[1,1],[True]*2,[1],{1:"visible_side"},PROFILE,None,
+                      threading.Event(),lambda _:None,robot_base=robot,vertical_config=({},150,350))
+            self.assertEqual(run.call_count,1)
+            self.assertIn("model missing",r["vertical_error"])
+            self.assertTrue(r["auto"]["passed"])
+            self.assertFalse(r["executable"])
+            r=analyse(np.r_[v,v+[0,30,0]],np.r_[f,f+4],[1]*4,[True]*4,[1],{1:"visible_side"},
+                      PROFILE,VIEW,threading.Event(),lambda _:None,robot_base=robot,vertical_config=({},150,350))
+            self.assertEqual(run.call_count,1)
+            self.assertIn("below 97%",r["vertical_error"])

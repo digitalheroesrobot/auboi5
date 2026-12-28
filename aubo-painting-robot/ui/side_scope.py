@@ -11,7 +11,7 @@ from core.standard_waypoints import preview_world_points
 class SideScope(QDialog):
     def __init__(self,ctx,data,parent):
         super().__init__(parent)
-        self.setWindowTitle("F AUTO SIDE · Automatic inspection · Stages 1–2")
+        self.setWindowTitle("F AUTO SIDE · Automatic inspection · Stages 1–3")
         self.resize(1120,780)
         layout=QVBoxLayout(self)
         self.ctx=ctx
@@ -23,7 +23,7 @@ class SideScope(QDialog):
         area=auto["area"]
         status="97% met" if auto["passed"] else "Below 97%"
         title=(f"{auto['percent']:.3f}% of target · {status}" if area else "No applicable side area")
-        headline=QLabel(title+f"    |    {100*reached/selected:.3f}% of original selection")
+        headline=QLabel("Stage 2 · "+title+f"    |    {100*reached/selected:.3f}% of original selection")
         headline.setStyleSheet("font-size: 19px; font-weight: bold")
         layout.addWidget(headline)
         layout.addWidget(QLabel(f"Selected {selected:,.1f} mm²    −    Rear excluded {selected-area:,.1f} mm²"
@@ -34,15 +34,42 @@ class SideScope(QDialog):
             dx,dy,dz=primary["spray"]
             layout.addWidget(QLabel(f"Primary nozzle Y {primary['y_mm']:.3f} mm · World spray ({dx:.3f}, {dy:.3f}, {dz:.3f})"
                                     f" · Primary area {primary['area_mm2']:,.1f} mm² · {len(auto['settings'])} combined settings"))
-        layout.addWidget(QLabel("Green = same-side distance and angle met   ·   Red = unresolved target   ·   Grey = excluded rear"))
+        vertical=data.get("vertical")
+        green=auto["covered"]
+        if vertical:
+            green=vertical["mask"]
+            where=f"TCP World X {vertical['x']:.1f} mm" if vertical["rows"] else "No passing station"
+            label=QLabel(f"Stage 3 · {vertical['percent']:.3f}% of target · {where} · "
+                         f"{len(vertical['rows'])}/{vertical['total']} independent settings · "
+                         f"{vertical['scanned']} X positions screened")
+            label.setStyleSheet("font-size: 17px; font-weight: bold")
+            layout.addWidget(label)
+        elif data.get("vertical_error"):
+            message=QLabel("Stage 3 · "+data["vertical_error"])
+            message.setWordWrap(True)
+            layout.addWidget(message)
+        layout.addWidget(QLabel(("Green = vertical IK passed · Orange = no passing vertical test at this X" if vertical
+                               else "Green = distance and angle met")+
+                               " · Red = unresolved geometry · Grey = excluded rear"))
         note=QLabel("80–150 mm, incidence ≤60°. Only rear-facing samples beyond the CAD midpoint with no clear same-side "
-                    "direction found at 80 mm are excluded. Sample estimates only. No gun clearance, IK or coating validation.")
+                    "direction found at 80 mm are excluded. Independent sampled strokes only. No combined timing, transfers, collision checks or coating validation.")
         note.setWordWrap(True)
         layout.addWidget(note)
         tabs=QTabWidget()
         layout.addWidget(tabs,1)
         self.plot=QtInteractor(self)
         tabs.addTab(self.plot.interactor,"Automatic result")
+        if vertical:
+            detail=QPlainTextEdit()
+            detail.setReadOnly(True)
+            text=[f"Conveyor window {vertical['window_s']:.2f} s. Each row tests a separate stroke. No combined schedule.",
+                  "World TCP (mm)     Z range (mm)     Mean mm/s    One way (s)    Peak joint demand    Margin (°)   Area (mm²)"]
+            for r in vertical["rows"]:
+                text.append(f"X {vertical['x']:.1f} Y {r['y']:.1f}   {r['low']:.1f} … {r['high']:.1f}    "
+                            f"{r['mean']:.1f}    {r['seconds']:.3f}    {r['demand']:.1%}    "
+                            f"{np.degrees(r['margin']):.1f}    {r['area']:.1f}")
+            detail.setPlainText("\n".join(text))
+            tabs.addTab(detail,"Stage 3 · Vertical IK")
         report=QPlainTextEdit()
         report.setReadOnly(True)
         lines=["World Y (mm)     Spray unit vector (X, Y, Z)      Additional area (mm²)"]
@@ -54,7 +81,8 @@ class SideScope(QDialog):
         self.depth_plot=QtInteractor(self)
         tabs.addTab(self.depth_plot.interactor,"Stage 1 · X–Z depth")
         self.plot.set_background("#162330")
-        for mask,color in ((auto["excluded"],"#8996a6"),(auto["covered"],"#31da87"),
+        for mask,color in ((auto["excluded"],"#8996a6"),(green,"#31da87"),
+                           (auto["covered"] & ~green,"#ffa332"),
                            (~(auto["excluded"]|auto["covered"]),"#ff5555")):
             if mask.any():self.plot.add_points(self.xyz[mask],color=color,point_size=4)
         self.plot.view_xz(negative=bool(data["side_sign"]>0))
@@ -84,6 +112,7 @@ class SideScope(QDialog):
             with open(path,"xb") as out:
                 np.savez_compressed(out,vertices_mm=self.ctx["vertices"],faces=self.ctx["faces"],
                     product=self.ctx["product"],owner=np.where(auto["covered"],self.data["multi"]["owner"],-1),
+                    vertical_json=json.dumps(self.data.get("vertical"),default=lambda a:a.tolist()),
                     excluded=auto["excluded"],settings_json=json.dumps(auto["settings"]),side_sign=self.data["side_sign"],
                     **{k:self.data[k] for k in ("points_mm","face_ids","visible","classes","weights_mm2","eligible")})
         except OSError as exc:
