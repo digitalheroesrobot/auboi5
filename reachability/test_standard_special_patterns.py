@@ -234,7 +234,7 @@ class SpecialPatterns(unittest.TestCase):
             blocks.append(np.array([[-8.,-8.,z],[8.,-8.,z],[8.,8.,z],[-8.,8.,z]]))
             f=np.r_[f,[[n,n+1,n+2],[n,n+2,n+3]]]
             l=np.r_[l,[2,2]]
-        v=np.r_[v,*blocks]
+        v=np.concatenate([v,*blocks],axis=0)
         surf=VTKSurface(v,f,PROFILE,1.,solid_gun=True)
         with self.assertRaisesRegex(ValueError,"no complete collision-checked|no unobstructed"):
             hole_guide(v,f,l,l==1,1,*_mesh_geometry(v,f),PROFILE,5.,surf,threading.Event())
