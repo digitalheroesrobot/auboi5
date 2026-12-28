@@ -216,12 +216,16 @@ class Scene:
         self._runtime_inputs=(key,expected_limits)
         return model
 
+    @staticmethod
+    def components():
+        from moveit_msgs.msg import PlanningSceneComponents as C
+        return (C.ROBOT_STATE|C.ROBOT_STATE_ATTACHED_OBJECTS|C.WORLD_OBJECT_GEOMETRY|
+            C.ALLOWED_COLLISION_MATRIX|C.TRANSFORMS|C.OCTOMAP|C.LINK_PADDING_AND_SCALING)
+
     def read(self):
         from moveit_msgs.srv import GetPlanningScene
-        from moveit_msgs.msg import PlanningSceneComponents as C
         req=GetPlanningScene.Request()
-        req.components.components=(C.ROBOT_STATE|C.ROBOT_STATE_ATTACHED_OBJECTS|C.WORLD_OBJECT_GEOMETRY|
-            C.ALLOWED_COLLISION_MATRIX|C.TRANSFORMS|C.OCTOMAP|C.LINK_PADDING_AND_SCALING)
+        req.components.components=self.components()
         return self.call(self.get_client,req).scene
 
     def fingerprint(self,scene):
@@ -292,7 +296,9 @@ class Scene:
 
     def verify(self):
         self.verify_runtime()
-        scene=self.read()
+        return self.verify_snapshot(self.read())
+
+    def verify_snapshot(self,scene):
         if self.fingerprint(scene)!=self.background or not np.allclose(self.arm_state(scene),self.arm,atol=1e-9,rtol=0):
             raise RuntimeError("AUBO planning background or joint state changed during ATX")
         objects={o.id:o for o in scene.world.collision_objects}
@@ -491,6 +497,8 @@ def main():
             # unchanged. Qualify the actual live model/device before CUDA.
             if f_at3:
                 from core.side_validation import scene_check
+                from Aubo_Batch import connect
+                scene.f_batch=connect(scene)
                 result=scene_check(scene,robot,product,request["side_six"],stop)
             else:
                 backend=get_backend()

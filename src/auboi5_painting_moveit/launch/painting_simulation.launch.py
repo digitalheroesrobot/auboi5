@@ -1,7 +1,7 @@
 """Offline planning services only: no physical driver, SDK, ros2_control or motion actions."""
 from pathlib import Path
 import hashlib
-from ament_index_python.packages import get_package_share_directory
+from ament_index_python.packages import get_package_share_directory, PackageNotFoundError
 from launch import LaunchDescription
 from launch.actions import (DeclareLaunchArgument, EmitEvent, LogInfo, OpaqueFunction,
                             RegisterEventHandler, SetEnvironmentVariable)
@@ -36,6 +36,14 @@ def setup(context):
         tool_urdf, tool_srdf = attach_tcp(model, load_tcp(tcp_path))
         model = prepare_model(tool_urdf, tool_srdf, mesh_exists=mesh_exists)
     params = planning_parameters(model)
+    # Optional native capability. Existing Python-only installations stay serial.
+    if domain == 85:
+        try:
+            get_package_share_directory("auboi5_collision_batch")
+        except PackageNotFoundError:
+            pass
+        else:
+            params["capabilities"] = "auboi5/CollisionBatch"
     common = {"robot_description": model["urdf"], "use_sim_time": False}
     jsp = Node(package="joint_state_publisher", executable="joint_state_publisher",
         name="auboi5_sim_joint_state_publisher", output="screen",

@@ -1,0 +1,6 @@
+<library path="auboi5_batch_capability">
+  <class name="auboi5/CollisionBatch" type="auboi5_collision_batch::CollisionBatch"
+         base_class_type="move_group::MoveGroupCapability">
+    <description>Read-only whole-robot checks against isolated workpiece positions.</description>
+  </class>
+</library>

@@ -1,0 +1,11 @@
+string product_id
+string[] joints
+float64[] positions
+# Absolute translation from the locked snapshot for each sample, planning frame.
+float64[] offsets
+uint32 components
+---
+string error
+moveit_msgs/PlanningScene snapshot
+uint8[] valid
+uint32 workers

@@ -64,6 +64,9 @@ def scene_check(scene,robot,frame,request,stop):
     if (not len(q) or q.shape!=(len(x),6) or x.ndim!=1 or
             not np.isfinite(q).all() or not np.isfinite(x).all() or np.any(np.diff(x)<=0)):
         raise ValueError("Invalid F6 collision samples")
+    if getattr(scene,"f_batch",None) is not None:
+        from Aubo_Batch import check_path
+        return check_path(scene,robot,frame,q,x,stop)
     inv=np.linalg.inv(robot)
     blocked=[]
     for i,(angles,origin) in enumerate(zip(q,x)):
