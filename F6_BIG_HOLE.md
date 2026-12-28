@@ -1,6 +1,17 @@
-# F6 Big Hole Cavity Contour
+# F6 Surface Type
 
-Look into the opening and select only the planar face surrounding the opening. If it borders several openings, click the face near the desired inner edge in the 3D view. A list selection alone cannot distinguish several openings. In Standard Waypoints or automatic ATX, choose **F6 · Big Hole · Cavity Contour**. The entrance must be convex and planar within 2 mm. For other selections use **Surface Offset** explicitly.
+Choose one type for all checked faces in Standard Waypoints or Analyse Trajectory X.
+
+| Surface Type | Selection | Existing calculation |
+| --- | --- | --- |
+| Large Opening | One flat face surrounding an opening | Entrance contour |
+| Circular Bore | Bore walls viewed from the intended entrance | Hole orbit |
+| Curved Surface | Side faces | F AUTO SIDE using the installed robot position |
+| Flange | Circular flange front faces | Circular flange |
+
+## Large Opening
+
+Look into the opening and select only the planar face surrounding the opening. If it borders several openings, click the face near the desired inner edge in the 3D view. A list selection alone cannot distinguish several openings. In Standard Waypoints or automatic ATX, choose **Large Opening**. The entrance must be convex and planar within 2 mm.
 
 For a selected entrance face, F6 uses the rim alone for blind and through openings. It skips interior segmentation, bottom depth, incidence and coating coverage. Manual interior selections retain their separate checks.
 
@@ -15,14 +26,6 @@ Standard Waypoints previews the entrance orbit. ATX checks paired CAD edges and 
 For this motion-only orbit the existing F6 Hole replay path checks nearest CAD distance (20 mm minimum), the expanded gun, continuous IK, conveyor timing, dynamics, moving-scene collision and AT4 re-import. The controller is not commanded. Spray distance and coating coverage are unverified. Standard Waypoints retains the entrance preview.
 
 After an ATX pass the save dialog offers F_big_hole_AT4.csv, its .csv.joints.json companion and the _analysis.csv report for RViz simulation. Cancelling leaves manual export available.
-
-## Optional Surface Offset
-
-Select the faces to coat. Separate selections are accepted for preview. The generator never adds throat or exterior faces.
-
-Each connected, similarly oriented part of a selected surface gets a local contour approximately 30 mm inside its edges. This is a sampled 3D chord distance. Smoothing and projection introduce small differences around corners. Wide interiors get parallel fill passes spaced from the configured footprint and overlap. Narrow areas use section centerlines where possible. Cyan shows targets, gold shows nozzle guides and violet identifies centerline guides. The configured spray distance is measured from target to nozzle independently of the boundary inset.
-
-All selected triangles remain coverage targets, including any without direct guides. A preview can show multiple local guides even when continuous spray cannot cross a gap. A failed connection, incomplete coverage or missing F6 validation blocks approval. Saved inspections include selected triangle labels and profile information.
 
 ## Historical connected-cavity implementation
 

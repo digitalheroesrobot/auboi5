@@ -11,7 +11,7 @@ from core.standard_waypoints import preview_world_points
 class SideScope(QDialog):
     def __init__(self,ctx,data,parent):
         super().__init__(parent)
-        self.setWindowTitle("F AUTO SIDE · Automatic inspection · Through 6-9")
+        self.setWindowTitle("F6 · Curved Surface · Automatic inspection · Through 6-9")
         self.resize(1120,780)
         layout=QVBoxLayout(self)
         self.ctx=ctx
@@ -357,10 +357,10 @@ class FlangeScope(QDialog):
         self.cavity=data.get("status")=="CAVITY_INSPECTION"
         self.hole=data.get("status")=="HOLE_INSPECTION"
         if self.hole:self.export_name="F_hole_AT4.csv"
-        self.setWindowTitle("F6 · Hole · Simulation only" if self.hole else "F6 · Circular flange · Simulation only")
+        self.setWindowTitle("F6 · Circular Bore · Simulation only" if self.hole else "F6 · Flange · Simulation only")
         if self.cavity:
             self.export_name="F_big_hole_RViz_only.csv" if data.get("mesh_warning") else "F_big_hole_AT4.csv"
-            self.setWindowTitle("F6 · Big Hole · Surface Offset · Simulation only" if "inset_mm" in data else "F6 · Big Hole · Simulation only")
+            self.setWindowTitle("F6 · Large Opening · Simulation only")
         self.resize(1050,760)
         layout=QVBoxLayout(self)
         def label(message):
@@ -368,14 +368,14 @@ class FlangeScope(QDialog):
             widget.setWordWrap(True)
             layout.addWidget(widget)
         if data.get("parts"):
-            label("Big Hole · Select connected surfaces to inspect · no motion generated")
+            label("Large Opening · Select connected surfaces to inspect · no motion generated")
         elif self.cavity:
             coverage=(f"Sampled coverage {data['sampled_coverage_percent']:.3f}%"
                       if "visit_count" in data else "Coverage unchecked")
             if data.get("mesh_warning"):
                 label(data["mesh_warning"])
             if data.get("open_orbit"):
-                label(f"ATX · Big Hole · motion simulation only · minimum sampled TCP clearance {data['minimum_cad_mm']:.2f} mm")
+                label(f"ATX · Large Opening · motion simulation only · minimum sampled TCP clearance {data['minimum_cad_mm']:.2f} mm")
                 label("Entrance-guided spray · coating coverage and spray standoff unverified · no hardware approval")
             elif data.get("preview_only"):
                 label("Entrance preview only · depth unknown · no collision or coverage approval")

@@ -10,10 +10,11 @@ from vtkmodules.vtkCommonDataModel import vtkDataObject
 from PySide6.QtCore import Qt,QTimer,QEvent
 from PySide6.QtGui import QColor,QBrush
 from PySide6.QtWidgets import (QDialog,QVBoxLayout,QHBoxLayout,QLabel,QPushButton,
-    QListWidgetItem,QDialogButtonBox,QProgressBar,QPlainTextEdit,QComboBox)
+    QListWidgetItem,QDialogButtonBox,QProgressBar,QPlainTextEdit)
 from core.standard_waypoints import (patch_neighbors,connected_patches,preview_world_points,
     visible_patch_ids,surface_list_state,PROGRESS_PREFIX,product_local_entry_view)
 from core.standard_spray_patterns import METHOD_LABELS, PREVIEW_METHOD_LABELS
+from core.f6_surfaces import SURFACES, HINTS, scope_options
 from ui.standard_selection_layout import build_surface_selection_layout,focus_surface_row,apply_surface_click
 from ui.standard_surface_picker import SurfaceClickObserver,framebuffer_position
 
@@ -173,7 +174,7 @@ class _SurfaceItem(QListWidgetItem):
 
 
 class StandardWaypointDialog(QDialog):
-    def __init__(self, vertices, faces, labels, allowed, parent=None, *, world_product, camera, robot_bases, robot, allow_side_surface=False, recommended_methods=None, group_assignments=None, unresolved_patches=None, allow_special_patterns=False):
+    def __init__(self, vertices, faces, labels, allowed, parent=None, *, world_product, camera, robot_bases, robot, allow_side_surface=False, recommended_methods=None, group_assignments=None, unresolved_patches=None, allow_special_patterns=False, atx=False):
         super().__init__(parent)
         self.setWindowTitle("Generate standard waypoints — select surfaces")
         self.labels=np.asarray(labels); self.allowed=np.asarray(allowed,bool)
@@ -188,7 +189,13 @@ class StandardWaypointDialog(QDialog):
         self._group_edit_patch=None
         self.neighbors=patch_neighbors(faces,labels,allowed)
         self.items={}
+        self.f6=allow_special_patterns and allow_side_surface
+        self.atx=atx
         self.method_labels=PREVIEW_METHOD_LABELS if allow_special_patterns else METHOD_LABELS
+        if self.f6:
+            self.method_labels=SURFACES
+            recommended_methods=None
+            self.unresolved_patches.clear()
         self.method_overrides={int(p):method for p,method in (recommended_methods or {}).items()
                                if method in self.method_labels and (allow_side_surface or method!="side_surface")}
         self._initial_geometry_methods=dict(self.method_overrides)
@@ -202,26 +209,14 @@ class StandardWaypointDialog(QDialog):
         self._hole_entry_views={}
         self._allow_special_patterns=allow_special_patterns
         self.plot=QtInteractor(self)
-        layout=build_surface_selection_layout(self,self.plot,{k:v for k,v in self.method_labels.items() if allow_side_surface or k!="side_surface"})
+        layout=build_surface_selection_layout(self,self.plot,{k:v for k,v in self.method_labels.items() if allow_side_surface or k!="side_surface"},f6=self.f6)
         self.group_id=layout.group_id
         self.group_hint=layout.group_hint
-        self.hole_entry_button=QPushButton("Set Hole entry from view")
-        self.hole_entry_button.setToolTip("Look into the desired entrance, then lock that side for the highlighted selected Hole surface. Orbiting later will not change it.")
+        self.hole_entry_button=QPushButton("Set Circular Bore entry from view")
+        self.hole_entry_button.setToolTip("Look into the desired entrance, then lock that side for the selected bore wall. Orbiting later will not change it.")
         self.hole_entry_button.clicked.connect(self.set_hole_entry_from_view)
         self.hole_entry_button.setVisible(False)
         layout.view_row.addWidget(self.hole_entry_button)
-        self.side_pattern=QComboBox()
-        self.side_pattern.setAccessibleName("Side surface pattern")
-        self.side_pattern.addItem("C — Adaptive conveyor-synchronized", "conveyor_sync")
-        self.side_pattern.addItem("D1 — Fixed-pose vertical conveyor sweep", "robot_sync")
-        self.side_pattern.addItem("F — AUTO SIDE · Through 6-9 · 80–150 mm", "auto_side")
-        self.side_pattern.addItem("E — Circular powder · single arm", "powder_sync")
-        self.side_pattern.addItem("Vertical repeating zigzag", "vertical")
-        self.side_pattern.addItem("Horizontal repeating zigzag", "horizontal")
-        self.side_pattern.addItem("Regional sweep only", None)
-        self.side_pattern.setToolTip("C uses the conveyor for longitudinal motion and adaptive depth/vertical sweeps. All options retain the original targets; preview only.")
-        self.side_pattern.setVisible(False)
-        layout.view_row.addWidget(self.side_pattern)
         self.group_id.valueChanged.connect(self.change_group_id)
         vertices=preview_world_points(vertices,world_product)
         self.mesh=pv.PolyData(vertices,np.column_stack((np.full(len(faces),3),faces)).ravel())
@@ -247,14 +242,18 @@ class StandardWaypointDialog(QDialog):
         self.list.currentItemChanged.connect(self.on_list_highlight)
         self.show_all.toggled.connect(self.refresh)
         self.default_method=layout.default_method
-        self.default_method.setToolTip("Contour: existing parallel section passes; Circular: rings or cylindrical cross-sections; Internal circular/helical: verified inward cylindrical surfaces with sampled gun insertion checks; Automatic: chooses internal circular for recognized bores, circular for round exterior faces, otherwise contour. Geometry Analysis suggestions appear as editable per-surface overrides; the default applies to surfaces without an override.")
-        if allow_special_patterns:
-            self.default_method.setToolTip(self.default_method.toolTip()+" Circular Flange: select the front face only. Flange Side Surface: select the outer cylindrical rim separately. Hole: select the inner surface from the intended entrance to lock that side; 25 mm insertion, 10 mm entry and 50 mm withdrawal. The exact same guides are used by ATX; robot motion is not certified.")
+        if self.f6:
+            self.default_method.setAccessibleName("F6 Surface Type")
+            for index,kind in enumerate(SURFACES):
+                self.default_method.setItemData(index,HINTS[kind],Qt.ToolTipRole)
+        else:
+            self.default_method.setToolTip("Choose the default spray method for surfaces without an override.")
         self.patch_method=layout.patch_method
         self.highlighted_label=layout.highlighted_label
-        self.patch_method.setToolTip("Override the spray method for the highlighted surface only.")
+        if not self.f6:
+            self.patch_method.currentIndexChanged.connect(self.change_patch_method)
+            self.patch_method.setToolTip("Override the spray method for the highlighted surface only.")
         self.default_method.currentIndexChanged.connect(self.refresh)
-        self.patch_method.currentIndexChanged.connect(self.change_patch_method)
         self.connected=layout.connected
         if self.geometry_group_mode:
             self.connected.setText("Include all surfaces in highlighted group")
@@ -266,26 +265,8 @@ class StandardWaypointDialog(QDialog):
         self.summary=layout.summary
         buttons=layout.buttons
         self.ok=buttons.button(QDialogButtonBox.Ok)
-        self.auto_faces=False
-        self.auto_button=None
-        self.flange_export=False
-        self.hole_analysis=False
-        self.cavity_analysis=False
-        if allow_special_patterns and allow_side_surface:
-            self.auto_button=buttons.addButton("F · Analyse selected sides",QDialogButtonBox.ActionRole)
-            self.auto_button.clicked.connect(self.analyse_selected_faces)
-            self.flange_button=buttons.addButton("F6 · Analyse circular flange",QDialogButtonBox.ActionRole)
-            self.flange_button.setToolTip("Select Circular Flange front faces only. Review geometry and AT2–AT4 before exporting RViz files.")
-            self.flange_button.clicked.connect(self.export_circular_flange)
-            self.hole_button=buttons.addButton("F6 · Analyse holes",QDialogButtonBox.ActionRole)
-            self.hole_button.setToolTip("Select inner bores from their entrance views. Keep the 25 mm insertion and 10° orbit.")
-            self.hole_button.clicked.connect(self.analyse_holes)
-            self.cavity_button=buttons.addButton("F6 · Big Hole · Cavity Contour",QDialogButtonBox.ActionRole)
-            self.cavity_button.setToolTip("Select only the flat face surrounding the entrance. For multiple openings click near the desired rim. One rounded rectangle at 20 mm depth, 30 mm inset and 5° outward tilt.")
-            self.cavity_button.clicked.connect(lambda: self.analyse_cavity())
-            self.offset_button=buttons.addButton("Surface Offset",QDialogButtonBox.ActionRole)
-            self.offset_button.setToolTip("Use the previous per-surface Big Hole strategy.")
-            self.offset_button.clicked.connect(lambda: self.analyse_cavity(surface_offset=True))
+        if self.f6:
+            self.ok.setText("Analyse F6")
         for button in buttons.buttons():
             button.installEventFilter(self)
         buttons.accepted.connect(self.accept); buttons.rejected.connect(self.reject)
@@ -387,7 +368,7 @@ class StandardWaypointDialog(QDialog):
                 suffix={"visible":" · In view","hidden":" · Out of view","unknown":""}[state]
                 method=self.method_overrides.get(patch,self.default_method.currentData())
                 group_suffix=f" · Group {self.group_assignments[patch]}" if patch in selected else ""
-                method_text=self.method_labels[method]
+                method_text=self.method_labels[method] if not self.f6 or patch in selected else "Unselected"
                 if self.geometry_group_mode:
                     group_suffix=f"Group {self.group_assignments[patch]} · "
                     if patch in self.unresolved_patches and patch not in self.method_overrides:
@@ -422,31 +403,17 @@ class StandardWaypointDialog(QDialog):
     def selected(self):
         return {patch for patch,item in self.items.items() if item.checkState()==Qt.Checked}
 
-    def analyse_cavity(self, *, surface_offset=False):
-        self.cavity_view=dict(self.current_entry_view(),surface_offset=surface_offset)
-        pick=getattr(self,"_entrance_pick",None)
-        if not surface_offset and pick is not None and self.selected()=={pick[0]}:
-            self.cavity_view["entrance_pick_mm"]=pick[1]
-        self.cavity_analysis=True
-        self.accept()
-
-    def analyse_holes(self):
-        self.hole_analysis=True
-        self.accept()
-
-    def export_circular_flange(self):
-        self.flange_export=True
-        self.accept()
-
-    def analyse_selected_faces(self):
-        self.auto_faces=True
-        self.side_pattern.setCurrentIndex(self.side_pattern.findData("auto_side"))
-        self.accept()
+    def accept(self):
+        if self.f6:
+            if not self.ok.isEnabled():
+                return
+            self.f6_options=scope_options(self.default_method.currentData(),self.selected(),
+                entry_view=self.current_entry_view,bore_views=self._hole_entry_views,
+                pick=getattr(self,"_entrance_pick",None),atx=self.atx)
+        super().accept()
 
     def selected_methods(self):
         methods={patch:self.method_overrides.get(patch,self.default_method.currentData()) for patch in self.selected()}
-        if self.auto_faces:
-            return {p:m if m in ("flange","flange_side","hole") else "visible_side" for p,m in methods.items()}
         if self._allow_special_patterns:
             methods={p:"visible_side" if m=="side_surface" else m for p,m in methods.items()}
         return methods
@@ -555,15 +522,17 @@ class StandardWaypointDialog(QDialog):
         self.update_surface_list(selected)
         colors=np.where(self.allowed,np.where(np.isin(self.labels,list(selected)),1,2),0).astype(np.uint8)
         current=self.list.currentItem()
-        blocked=self.patch_method.blockSignals(True)
         highlighted=current is not None and not current.isHidden()
-        self.highlighted_label.setText(f"Surface {current.patch} — spray method" if highlighted else "Highlighted surface method")
-        self.patch_method.setEnabled(highlighted)
-        method=self.method_overrides.get(current.patch) if current is not None else None
-        hole_selected=highlighted and current.patch in selected and (method or self.default_method.currentData())=="hole"
+        if not self.f6:
+            blocked=self.patch_method.blockSignals(True)
+            self.highlighted_label.setText(f"Surface {current.patch} — spray method" if highlighted else "Highlighted surface method")
+            self.patch_method.setEnabled(highlighted)
+            method=self.method_overrides.get(current.patch) if current is not None else None
+            self.patch_method.setCurrentIndex(max(0,self.patch_method.findData(method)))
+            self.patch_method.blockSignals(blocked)
+        kind=self.default_method.currentData()
+        hole_selected=highlighted and current.patch in selected and self.method_overrides.get(current.patch,kind)=="hole"
         self.hole_entry_button.setVisible(self._allow_special_patterns and hole_selected)
-        self.patch_method.setCurrentIndex(max(0,self.patch_method.findData(method)))
-        self.patch_method.blockSignals(blocked)
         if current is not None and not current.isHidden():
             colors[self.allowed&(self.labels==current.patch)]=4 if current.patch in selected else 3
         self.mesh.cell_data["selection"]=colors
@@ -587,15 +556,15 @@ class StandardWaypointDialog(QDialog):
         assigned={self.group_assignments[p] for p in selected}
         message=f"{len(selected)} surfaces selected · {len(assigned)} groups"
         valid=bool(selected)
-        if self._allow_special_patterns and any(m=="hole" for m in self.selected_methods().values()):
-            message+=" · Hole entry locked to selection view"
-        has_side="visible_side" in self.selected_methods().values()
-        self.side_pattern.setVisible(self._allow_special_patterns and has_side)
-        if has_side:
-            message+=" · F uses installed robot side. Other side modes use the current view."
         if self.geometry_group_mode:
-            from core.painting_geometry import mixed_painting_groups
             self.select_group_button.setEnabled(highlighted)
+        if self.f6:
+            message+=" · "+HINTS[kind]
+            if kind=="large_opening":
+                valid=len(selected)==1
+            self.ok.setText("Preview F6" if kind=="large_opening" and not self.atx else "Analyse F6")
+        elif self.geometry_group_mode:
+            from core.painting_geometry import mixed_painting_groups
             unresolved=selected & self.unresolved_patches - set(self.method_overrides)
             mixed=mixed_painting_groups(self.selected_painting_groups(),self.selected_methods())
             if unresolved:
@@ -606,13 +575,6 @@ class StandardWaypointDialog(QDialog):
         self.summary.setWordWrap(True)
         self.summary.setText(message)
         self.ok.setEnabled(valid)
-        if self.auto_button is not None:
-            self.cavity_button.setEnabled(bool(selected))
-            self.offset_button.setEnabled(bool(selected))
-            self.hole_button.setEnabled(valid and set(self.selected_methods().values())=={"hole"})
-            self.flange_button.setEnabled(valid and set(self.selected_methods().values())=={"flange"})
-            self.auto_button.setEnabled(any(m not in ("flange","flange_side","hole")
-                                            for m in self.selected_methods().values()))
 
     def on_list_highlight(self,*_):
         self._last_viewer_item=None

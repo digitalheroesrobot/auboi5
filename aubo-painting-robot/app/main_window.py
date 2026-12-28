@@ -7094,43 +7094,18 @@ class MainWindow(QMainWindow):
             if manual_records is None:
                 from core.painting_geometry import independent_painting_targets
                 catalogue=self._effective_geometry_groups(product[:3,:3].T@np.array([0.,0.,1.]))
-                recommendations={r["patch_id"]:r["recommended_method"] for r in catalogue["patches"]
-                                 if r.get("recommended_method") is not None and r.get("attached_to") is None}
-                from core.atx_special_guides import recommendations as special_recommendations
-                recommendations=special_recommendations(vertices,faces,labels,recommendations)
                 group_assignments={r["patch_id"]:r["group_id"] for r in catalogue["patches"] if r.get("attached_to") is None}
                 target_allowed=independent_painting_targets(labels,allowed,catalogue)
                 if not np.any(target_allowed):
                     raise ValueError("No independent paintable surfaces assigned to "+self.selected_robot.upper()+".")
                 dialog=StandardWaypointDialog(vertices,faces,labels,target_allowed,self,
                     world_product=product,camera=camera,robot_bases={self.selected_robot:robot},robot=self.selected_robot,allow_side_surface=True,
-                    recommended_methods=recommendations,group_assignments=group_assignments or None,allow_special_patterns=True,
-                    unresolved_patches=set(group_assignments)-set(recommendations))
-                dialog.setWindowTitle("Analyse Trajectory X — select surfaces and groups")
-                # ATX uses the final shared cyclic generator, never the regional-only preview.
-                regional_only=dialog.side_pattern.findText("Regional sweep only")
-                if regional_only>=0:dialog.side_pattern.removeItem(regional_only)
+                    group_assignments=group_assignments or None,allow_special_patterns=True,atx=True)
+                dialog.setWindowTitle("Analyse Trajectory X · F6 Surface Type")
                 if dialog.exec()!=QDialog.Accepted:
                     return
-                selected=dialog.selected()
-                if not selected:
-                    return
-                surface_groups=dialog.selected_painting_groups()
-                methods=dialog.selected_methods()
-                if getattr(dialog,"cavity_analysis",False):
-                    return self._start_side_scope(vertices,faces,labels,target_allowed,selected,methods,product,robot,cavity_view=dict(dialog.cavity_view,atx_open_orbit=True))
-                if getattr(dialog,"flange_export",False):
-                    return self._start_side_scope(vertices,faces,labels,target_allowed,selected,methods,product,robot,flange=True)
-                if getattr(dialog,"hole_analysis",False):
-                    return self._start_side_scope(vertices,faces,labels,target_allowed,selected,methods,product,robot,hole_views=dialog.selected_hole_entry_views())
-                from core.side_scope import INSPECTION_ONLY
-                if INSPECTION_ONLY and dialog.side_pattern.currentData()=="auto_side" and "visible_side" in methods.values():
-                    return self._start_side_scope(vertices,faces,labels,target_allowed,selected,methods,product,robot)
-                hole_entry_views=dialog.selected_hole_entry_views()
-                side_view=dialog.selected_side_view()
-                side_pattern=dialog.side_pattern.currentData()
-                if side_view is not None:camera=dialog.selected_camera()
-                self._persist_geometry_group_edits(dialog.geometry_group_edits())
+                return self._start_side_scope(vertices,faces,labels,target_allowed,dialog.selected(),
+                    dialog.selected_methods(),product,robot,**dialog.f6_options)
             else:
                 selected=[];surface_groups={};methods={};hole_entry_views={};side_view=None;side_pattern="vertical"
             profile=dict(self._get_current_spray_parameters()["sprayer_profile"])
@@ -7753,10 +7728,9 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Standard waypoints", "Finish any pending manual groups first.")
             return
         try:
-            from ui.standard_waypoints_dialog import StandardWaypointDialog, StandardProgressDialog
+            from ui.standard_waypoints_dialog import StandardWaypointDialog
             from core.standard_waypoints import preview_world_camera
-            from core.standard_target_preview import build_standard_target_preview
-            from ui.world_robot_settings import _pose_matrix, workspace_motion_settings
+            from ui.world_robot_settings import _pose_matrix
             labels=np.asarray(self.current_stage1_result["patch_labels"],int)
             allowed=self._robot_paintable_mask(labels,(np.asarray(self.current_stage2_result["face_status_labels"])==FACE_PAINTABLE_CANDIDATE)&(labels>=0))
             vertices=np.asarray(self.current_mesh.vertices,float).copy()
@@ -7778,92 +7752,32 @@ class MainWindow(QMainWindow):
                 world_product=product,camera=camera,robot_bases=robots,robot=self.selected_robot,allow_side_surface=True,allow_special_patterns=True)
             if dialog.exec()!=QDialog.Accepted:
                 return
-            selected=dialog.selected()
-            methods=dialog.selected_methods()
-            surface_groups=dialog.selected_painting_groups()
-            if getattr(dialog,"cavity_analysis",False):
-                return self._start_side_scope(vertices*factor,faces,labels,allowed,selected,methods,product,robots[self.selected_robot],cavity_view=dialog.cavity_view)
-            if getattr(dialog,"flange_export",False):
-                return self._start_side_scope(vertices*factor,faces,labels,allowed,selected,methods,product,robots[self.selected_robot],flange=True)
-            if getattr(dialog,"hole_analysis",False):
-                return self._start_side_scope(vertices*factor,faces,labels,allowed,selected,methods,product,robots[self.selected_robot],hole_views=dialog.selected_hole_entry_views())
-            from core.side_scope import INSPECTION_ONLY
-            if INSPECTION_ONLY and dialog.side_pattern.currentData()=="auto_side" and "visible_side" in methods.values():
-                return self._start_side_scope(vertices*factor,faces,labels,allowed,selected,methods,product,robots[self.selected_robot])
-            hole_entry_views=dialog.selected_hole_entry_views()
-            side_view=dialog.selected_side_view()
-            if side_view is not None:camera=dialog.selected_camera()
-            profile=dict(self._get_current_spray_parameters()["sprayer_profile"])
-            footprint=_calculate_spray_footprint(profile,float(profile["standoff_mm"]))
-            profile["spray_cone_angle_deg"]=float(footprint["included_angle_deg"])
-            self._standard_snapshot=(self.current_mesh,self.selected_robot,factor,
-                actor,product,float(self.robot_settings["painting_speed_mm_s"]),camera,robots)
-            # The first Generate Standard Waypoints action is a complete
-            # independent nominal target design. Do not launch MoveIt, screen,
-            # prune, or append it to motion records before the user sees it.
-            context=dict(vertices=vertices*factor,faces=faces,labels=labels,allowed=allowed,
-                selected=selected,profile=profile,spacing=float(self.robot_settings["waypoint_spacing_mm"]),
-                methods=methods,surface_groups=surface_groups,product=product,robots=robots,camera=camera,
-                motion=workspace_motion_settings(self.world_robot_settings),robot=self.selected_robot,
-                mesh=self.current_mesh)
-            self._standard_target_context=context
-            self._standard_cancel_event=threading.Event()
-            self._start_operation_ui("STANDARD TARGET PREVIEW")
-            self.viewer.setEnabled(False)
-            self.stop_standard_waypoints_button.setEnabled(True)
-            self.stop_standard_waypoints_button.show()
-            self._standard_progress_log=""
-            self._standard_progress_dialog=StandardProgressDialog(self._cancel_standard_waypoints,self)
-            self._standard_progress_dialog.setWindowTitle("Generating all nominal targets — "+self.selected_robot.upper())
-            self._standard_progress_dialog.show()
-            side_conveyor=None
-            if "visible_side" in methods.values():
-                from core.visible_side_conveyor import config
-                side_conveyor=config(product,context["motion"],
-                    (float(self.robot_settings["at2_min_paint_speed_mm_s"]),
-                     float(self.robot_settings["painting_speed_mm_s"]),
-                     float(self.robot_settings["at2_max_paint_speed_mm_s"])))
-                if dialog.side_pattern.currentData() in ("powder_sync","auto_side"):
-                    motion=context["motion"]
-                    side_conveyor.update(robot_base=np.asarray(robots[self.selected_robot]).tolist(),
-                        product_frame=np.asarray(product).tolist(), d1_skip=0,
-                        grid_step_m=float(motion["workspace_x_resolution_mm"])/1000.,
-                        workspace=[float(motion["workspace_x_min_m"]),float(motion["workspace_x_max_m"])])
-            worker=OperationWorker(build_standard_target_preview,context["vertices"],faces,labels,allowed,
-                selected,profile,context["spacing"],self._standard_cancel_event,
-                surface_groups=surface_groups,methods=methods,hole_entry_views=hole_entry_views,side_view=side_view,side_conveyor=side_conveyor,
-                connect_side_paths=True,standard_side_pattern=dialog.side_pattern.currentData(),progress_callback=lambda line:self._worker.progress.emit(line))
-            worker.progress.connect(self._standard_progress_dialog.update_progress)
-            worker.succeeded.connect(self._standard_target_preview_completed)
-            worker.failed.connect(self._standard_waypoints_failed)
-            worker.finished.connect(self._on_worker_thread_finished)
-            self._worker=worker
-            worker.start()
+            return self._start_side_scope(vertices*factor,faces,labels,allowed,dialog.selected(),
+                dialog.selected_methods(),product,robots[self.selected_robot],**dialog.f6_options)
         except Exception as exc:
             self._standard_waypoints_failed(str(exc))
 
     def _start_side_scope(self,vertices,faces,labels,allowed,selected,methods,product,robot_base,*,flange=False,hole_views=None,cavity_view=None):
         from core.side_scope import analyse
         spacing=None
-        title="F · Side trajectory and IK checks"
+        title="F6 · Curved Surface · Trajectory and IK checks"
         if cavity_view is not None:
             from functools import partial
             from core.big_hole import analyse as analyse_cavity
             offset=bool(cavity_view.get("surface_offset",False))
             analyse=partial(analyse_cavity,view=cavity_view,cavity_contour=not offset,surface_offset=offset)
             spacing=float(self.robot_settings["waypoint_spacing_mm"])
-            strategy="Surface Offset" if offset else "Cavity Contour"
-            title=f"F6 · Big Hole · {strategy} · AT2–AT4"
+            title="F6 · Large Opening · AT2–AT4" if cavity_view.get("atx_open_orbit") else "F6 · Large Opening · Preview"
         elif hole_views is not None:
             from functools import partial
             from core.hole_auto import analyse as analyse_holes
             analyse=partial(analyse_holes,entry_views=hole_views)
             spacing=float(self.robot_settings["waypoint_spacing_mm"])
-            title="F6 · Hole · AT2–AT4"
+            title="F6 · Circular Bore · AT2–AT4"
         elif flange:
             from core.flange_auto import analyse
             spacing=float(self.robot_settings["waypoint_spacing_mm"])
-            title="F6 · Circular flange · AT2–AT4"
+            title="F6 · Flange · AT2–AT4"
         from ui.world_robot_settings import workspace_motion_settings
         vertical_config=(workspace_motion_settings(self.world_robot_settings),
                          float(self.robot_settings["painting_speed_mm_s"]),
