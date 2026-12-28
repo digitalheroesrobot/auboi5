@@ -416,6 +416,9 @@ class FlangeScope(QDialog):
         lines=[f"Hole {g['surface_id']} · orbit Ø {g['diameter_mm']:.2f} mm · "
                f"entry {np.round(g['entrance_mm'],2)} mm · inward {np.round(g['axis'],4)}"
                for g in data.get("holes",[])]
+        lines.extend(f"Hole {item['surface_id']} · radius {item['previous_mm']:.3f} → "
+                     f"{item['radius_mm']:.3f} mm · gun contact at {item['knots']} knots, "
+                     f"{item['intervals']} intervals" for item in data.get("radius_history",[]))
         lines.extend(f"{key} · {state(value)}" for key,value in stages.items())
         for key in ("first_break","peak_step_deg","margin_deg","velocity_ratio","acceleration_ratio",
                     "collision_cause","checked_samples","total_samples","robot_collision","robot_intervals"):

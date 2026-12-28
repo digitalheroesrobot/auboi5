@@ -552,7 +552,7 @@ def _hole_orbit(patch, entry, inward, basis, r, spacing, event, available_depth)
 
 
 
-def hole_preview_guide(v,f,labels,allowed,patch,cross,norms,profile,spacing,event,entry_view=None):
+def hole_preview_guide(v,f,labels,allowed,patch,cross,norms,profile,spacing,event,entry_view=None,*,radius_cap=None):
     """Maximize the fixed-depth circular route using the whole CAD and gun.
 
     Radius is the largest verified candidate on a descending 0.5 mm grid,
@@ -594,6 +594,10 @@ def hole_preview_guide(v,f,labels,allowed,patch,cross,norms,profile,spacing,even
     else:
         vertices=v[np.unique(f[ids])]-center
         upper=max(R,float(np.linalg.norm(vertices@bore["basis"],axis=1).max()))
+    if radius_cap is not None:
+        # F6 can discover contact between preview samples. Reuse the same
+        # entrance, basis, expanded gun and radius search below that contact.
+        upper=min(upper,float(radius_cap))
     if not math.isfinite(upper) or upper<=0:
         raise ValueError(f"Hole {patch}: invalid radius bound.")
     # The centerline phases are invariant. Check those first so an obstructed

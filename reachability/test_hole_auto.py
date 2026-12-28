@@ -127,3 +127,29 @@ class HoleTest(unittest.TestCase):
                 done=finish(path,report,*args,self.v,self.f,surface,Event(),lambda:None,lambda _:None)
             self.assertIn("Duration",done["paint_summary"])
             self.assertFalse(json.loads(output["_export_payload"][1])[0]["executable"])
+
+    def test_contact_retries_verified_smaller_radius(self):
+        view=self.results[0]["entry_views"]
+        radii=[]
+        def inspect(data,routes,*args):
+            g=routes[0]
+            radii.append(g["radius_mm"])
+            np.testing.assert_allclose(g["entrance_mm"],self.results[0]["holes"][0]["entrance_mm"])
+            self.assertEqual((g["depth_mm"],g["tilt_from_bore_axis_deg"]),(25.,10.))
+            data["trajectory"]=dict(orbit_owner=np.array([1]))
+            data["six"]=dict(scene="BLOCKED_BY_CAD",gun_collision=[len(radii)==1])
+            return data
+        with patch("core.flange_auto._inspect",inspect):
+            result=analyse(self.v,self.f,self.labels,self.labels==1,{1},{1:"hole"},PROFILE,5.,
+                Event(),lambda _:None,product=self.pose,robot_base=self.base,
+                vertical_config=self.config,robot_name="robot1",entry_views=view)
+        self.assertEqual(len(radii),2)
+        self.assertAlmostEqual(radii[0]-radii[1],.05)
+        self.assertEqual(result["radius_history"][0]["surface_id"],1)
+
+    def test_fixed_and_moving_contacts(self):
+        from core.hole_auto import blocked_orbits
+        path=dict(orbit_owner=[-1,20,20,-1,41,41,-1])
+        self.assertEqual(blocked_orbits(path,dict(gun_intervals=[4])),{41})
+        self.assertEqual(blocked_orbits(path,dict(gun_collision=[0,1,0,0,0,0,0])),{20})
+        self.assertFalse(blocked_orbits(path,dict(gun_intervals=[0,1])))

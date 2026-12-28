@@ -82,7 +82,8 @@ def schedules(curve,product,base,config,model,limits,stop,progress,meter=None,*,
                 stop()
                 if dt*speed>hi-lo or dt>299.99:
                     break
-                elapsed,display,frames=sampler(curve,product,dt)
+                owners=[]
+                elapsed,display,frames=sampler(curve,product,dt,**({"owners":owners} if hole else {}))
                 start=np.clip(centre+offset-speed*dt/2,lo,hi-speed*dt)
                 x=start+speed*elapsed
                 world=display.copy()
@@ -102,9 +103,11 @@ def schedules(curve,product,base,config,model,limits,stop,progress,meter=None,*,
                             continue
                         offered=True
                         progress(f"[{name}] X {start:.1f} mm · roll {roll}° · {dt:.3f} s")
-                        yield dict(time_s=(x-lo)/speed,origin_x_mm=x,display_mm=display,
+                        candidate=dict(time_s=(x-lo)/speed,origin_x_mm=x,display_mm=display,
                             world_mm=world,world_quat_xyzw=Rotation.from_matrix(base[:3,:3]@target).as_quat(),
                             spray_on=np.ones(len(x),bool),met=True,rescheduled=True,executable=False)
+                        if hole:candidate["orbit_owner"]=np.asarray(owners,int)
+                        yield candidate
                         continue
                     stretch=min(stretch,max(float(max(load)),float(max(report["velocity_ratio"])),
                                             np.sqrt(max(report["acceleration_ratio"]))))
@@ -191,6 +194,10 @@ def _inspect(result,routes,vertices,faces,profile,openings,product,robot_base,ve
             return result
         meter.cause=report.get("collision_cause")
         reason=report.get("error") or report.get("replay_error") or report["scene"]
+        if hole and (np.any(report.get("gun_collision",[])) or len(report.get("gun_intervals",[]))):
+            # Moving the conveyor or rolling about the nozzle cannot repair a
+            # product-relative gun contact. Return to the bore radius search.
+            break
         if report["scene"]=="UNAVAILABLE":
             break
     result["reason"]=reason
