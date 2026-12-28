@@ -179,9 +179,7 @@ def group_speed_bounds(rows,minimum,maximum,*,start_x,conveyor_mm_s,source_mm_fa
     methods={painting_method_key(r) for r in rows}
     if len(methods)>1:
         raise ValueError("ATX group must contain one painting method; method changes are separate implicit-OFF boundaries.")
-    hole=bool(rows) and all(r.get("_hole_route") or r.get("_internal_bore_route")
-        or r.get("surface_point_source") in ("HOLE_INSERTION_PLANE","INTERNAL_BORE_SURFACE")
-        for r in rows)
+    hole=bool(rows) and methods=={"hole"}
     if not any(any(k in r for k in TIMING_FIELDS) for r in rows):
         return (float(minimum),float(minimum)) if hole else (preferred,preferred)
     try:
