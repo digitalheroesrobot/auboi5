@@ -138,6 +138,12 @@ def materialize(route,rows,vertices,faces,labels,allowed,profile,factor,actor,co
     guide=route["_special_guide"]
     if guide.get("cyclic_preview"):
         raise ValueError("Repeating cyclic ATX guide is preview-only; explicit spray-phase execution is not supported.")
+    spray_states=np.asarray(guide.get("spray_on"),dtype=bool)
+    if spray_states.shape!=(len(guide.get("nozzle_mm",[])),) or not spray_states.all():
+        raise ValueError(
+            f"{guide.get('kind','Special')} method contains an in-method SPRAY-OFF phase. "
+            "Every waypoint in one painting method must remain SPRAY ON; regenerate the ATX guide."
+        )
     if route.get("preview_only") or len(route["covered_pose_ids"])!=len(route["source_poses"]):
         raise ValueError("Complete special-guide sparse pose scan required before Apply.")
     # Compare every retained control to the exact dense path before expanding.
