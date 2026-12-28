@@ -82,7 +82,7 @@ DEFAULT_SPRAYER_PROFILE = {
     "exterior_repair_max_standoff_mm": 100.0,
     "spray_cone_angle_deg": 45.0,
     "overlap_percent": 50.0,
-    "atomizing_air_pressure_bar": 1.7,
+    "atomizing_air_pressure_bar": 0.0,
     "fluid_pressure_bar": 0.0,
     "fluid_flow_ml_min": 0.0,
     "nozzle_length_is_estimate": True,
@@ -161,6 +161,10 @@ def load_sprayer_profiles(config_path: str | Path) -> list[dict]:
                     merged["gun_collision_clearance_mm"] = tcp_dimensions["gun_collision_clearance_mm"]
                 if str(item.get("technology", "")).strip() == "HVLP air spray":
                     merged["technology"] = "Electrostatic"
+                if _same_mm(item.get("atomizing_air_pressure_bar"), 1.7):
+                    # 1.7 bar was an illustrative HVLP default, not a verified
+                    # powder-gun process setting.
+                    merged["atomizing_air_pressure_bar"] = 0.0
                 merged["model"] = default_profile["model"]
                 merged["profile_notes"] = default_profile["profile_notes"]
                 migrated = True
@@ -605,9 +609,15 @@ class SprayerSettingsDialog(QDialog):
                     "Must remain 0 mm: the AUBO sprayer TCP is already defined at "
                     "the nozzle exit. Do not add a second nozzle-tip offset."
                 )
-            elif key in ("fluid_pressure_bar", "fluid_flow_ml_min"):
+            elif key in (
+                "atomizing_air_pressure_bar",
+                "fluid_pressure_bar",
+                "fluid_flow_ml_min",
+            ):
                 spin.setToolTip(
-                    "Enter the value from the sprayer data sheet or validated paint process."
+                    "0 means not specified. Do not reuse the old HVLP default; enter "
+                    "only a value confirmed by the electrostatic powder-gun data sheet "
+                    "or a validated coating process."
                 )
             elif key == "gun_collision_clearance_mm":
                 spin.setToolTip(
