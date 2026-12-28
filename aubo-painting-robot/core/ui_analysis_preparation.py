@@ -1,12 +1,140 @@
 """Pure worker-side preparation; no Qt, VTK, ROS or motion execution."""
+import numpy as np
+
+
+def _implicit_spray_records(records):
+    """Remove only validated legacy CSV OFF markers; group changes imply transfers.
+
+    The CSV importer represents an OFF interval as a held-pose marker with
+    stroke_id == -group_id. Its group_id names the following ON group (or the
+    final group for a trailing stop). These rows are not paint waypoints and
+    must not enter fixed-X IK or hole-surface review.
+    """
+    rows = [dict(record) for record in records]
+    on = []
+    for index, record in enumerate(rows):
+        stroke = int(record.get("stroke_id", 0))
+        group = int(record.get("group_id", stroke + 1))
+        state = record.get("spray_on", stroke >= 0)
+        if isinstance(state, str):
+            token = state.strip().lower()
+            if token in ("0", "false", "off", "no"):
+                state = False
+            elif token in ("1", "true", "on", "yes"):
+                state = True
+            else:
+                raise ValueError(f"Waypoint {index + 1}: invalid spray state.")
+        else:
+            state = bool(state)
+
+        if state:
+            if stroke < 0:
+                raise ValueError(f"Waypoint {index + 1}: spray-ON row has a negative stroke ID.")
+            on.append(record)
+            continue
+
+        # Do not silently discard arbitrary disabled targets. Only the
+        # exact legacy marker emitted by the CSV importer is a transfer.
+        if group <= 0 or stroke != -group:
+            raise ValueError(
+                f"Waypoint {index + 1}: explicit OFF row is not a recognized "
+                "held-pose transfer marker. Use separate spray groups."
+            )
+
+        previous = on[-1] if on else None
+        following = next(
+            (candidate for candidate in rows[index + 1:]
+             if _spray_is_on(candidate)),
+            None,
+        )
+        if previous is None and following is None:
+            raise ValueError("Route contains OFF markers but no spray-ON waypoints.")
+
+        previous_group = (
+            int(previous.get("group_id", int(previous.get("stroke_id", 0)) + 1))
+            if previous is not None else None
+        )
+        following_group = (
+            int(following.get("group_id", int(following.get("stroke_id", 0)) + 1))
+            if following is not None else None
+        )
+        if following is not None:
+            if group != following_group:
+                raise ValueError(
+                    f"Waypoint {index + 1}: OFF marker must identify the following spray group."
+                )
+            if previous_group is not None and previous_group == following_group:
+                raise ValueError(
+                    f"Waypoint {index + 1}: OFF marker does not separate two spray groups."
+                )
+        elif group != previous_group:
+            raise ValueError(
+                f"Waypoint {index + 1}: trailing OFF marker must identify the preceding spray group."
+            )
+
+        # The importer holds the last paint pose during an OFF interval
+        # (or the first paint pose for leading OFF markers). Verify that the
+        # marker has not smuggled a different physical target into the route.
+        reference = previous if previous is not None else following
+        for key, shape in (("nozzle_point_product", (3,)),
+                           ("quaternion_product_xyzw", (4,))):
+            try:
+                marker_value = np.asarray(record[key], dtype=float)
+                reference_value = np.asarray(reference[key], dtype=float)
+            except (KeyError, TypeError, ValueError) as exc:
+                raise ValueError(
+                    f"Waypoint {index + 1}: OFF transfer marker lacks its held TCP pose."
+                ) from exc
+            if (marker_value.shape != shape or reference_value.shape != shape
+                    or not np.isfinite(marker_value).all()
+                    or not np.isfinite(reference_value).all()):
+                raise ValueError(
+                    f"Waypoint {index + 1}: invalid held TCP pose on OFF transfer marker."
+                )
+            if key == "quaternion_product_xyzw":
+                marker_norm = np.linalg.norm(marker_value)
+                reference_norm = np.linalg.norm(reference_value)
+                if min(marker_norm, reference_norm) <= 1e-12:
+                    raise ValueError(
+                        f"Waypoint {index + 1}: invalid held orientation on OFF transfer marker."
+                    )
+                same = abs(float((marker_value / marker_norm) @
+                                 (reference_value / reference_norm))) >= 1.0 - 1e-7
+            else:
+                same = np.allclose(marker_value, reference_value, atol=1e-7, rtol=0.0)
+            if not same:
+                raise ValueError(
+                    f"Waypoint {index + 1}: OFF row is not a held-pose transfer marker."
+                )
+
+    if len(on) < 2:
+        raise ValueError("At least two spray-ON waypoints are required after removing transfer markers.")
+    return on
+
+
+def _spray_is_on(record):
+    stroke = int(record.get("stroke_id", 0))
+    state = record.get("spray_on", stroke >= 0)
+    if isinstance(state, str):
+        token = state.strip().lower()
+        if token in ("0", "false", "off", "no"):
+            return False
+        if token in ("1", "true", "on", "yes"):
+            return True
+        raise ValueError("Invalid spray state in route.")
+    return bool(state)
+
 
 def prepare_fixed_x_records(records, unit):
     from core.conveyor_group_report import fixed_x_repeat_groups, route_signature
     from core.trajectory_reachability import fixed_x_hole_review
-    groups = fixed_x_repeat_groups(records)
-    if any(not bool(r.get("spray_on", int(r.get("stroke_id", 0)) >= 0)) for r in records):
-        raise ValueError("Use implicit spray-off transfers, not explicit OFF rows.")
-    return records, fixed_x_hole_review(records, unit), any(count > 1 for count, _ in groups), route_signature(records)
+    # Keep the original signature for stale-result detection. The analysis
+    # receives only paint poses; OFF intervals are implicit between groups.
+    source_signature = route_signature(records)
+    paint_records = _implicit_spray_records(records)
+    groups = fixed_x_repeat_groups(paint_records)
+    return (paint_records, fixed_x_hole_review(paint_records, unit),
+            any(count > 1 for count, _ in groups), source_signature)
 
 
 def prepare_atx_report(operation, context, *args, **kwargs):
