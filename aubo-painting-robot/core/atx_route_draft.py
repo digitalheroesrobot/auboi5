@@ -171,6 +171,10 @@ def group_speed_bounds(rows,minimum,maximum,*,start_x,conveyor_mm_s,source_mm_fa
         raise ValueError("Side waypoints edited; Finish Spray Path to recheck CAD and recalculate the conveyor clock.")
     preferred=group_speed(rows,minimum,maximum)
     if preferred is None:return None
+    from core.painting_modes import painting_method_key
+    methods={painting_method_key(r) for r in rows}
+    if len(methods)>1:
+        raise ValueError("ATX group must contain one painting method; method changes are separate implicit-OFF boundaries.")
     hole=bool(rows) and all(r.get("_hole_route") or
         r.get("surface_point_source")=="HOLE_INSERTION_PLANE" for r in rows)
     if not any(any(k in r for k in TIMING_FIELDS) for r in rows):
@@ -198,9 +202,9 @@ def group_speed_bounds(rows,minimum,maximum,*,start_x,conveyor_mm_s,source_mm_fa
         if source_mm_factor is not None:
             key="surface_point_product" if all(r.get("surface_point_source")=="INTERNAL_BORE_SURFACE" for r in rows) else "nozzle_point_product"
             points=np.asarray([r[key] for r in rows],float)
-            strokes=[(r.get("group_id"),r.get("stroke_id")) for r in rows]
-            same=np.asarray([a==b for a,b in zip(strokes,strokes[1:])],bool)
-            length=float(np.linalg.norm(np.diff(points,axis=0),axis=1)[same].sum())*source_mm_factor
+            # Every adjacent waypoint in this one-method ATX route is
+            # sprayed, including connectors between stroke/group IDs.
+            length=float(np.linalg.norm(np.diff(points,axis=0),axis=1).sum())*source_mm_factor
             if not math.isclose(length/window,preferred,rel_tol=1e-6,abs_tol=1e-5):
                 raise ValueError("Calculated ATX trajectory length/speed changed; reapply the area.")
         if any(SELECTED_START_FIELD in r for r in rows) and not all(
@@ -222,9 +226,7 @@ def group_speed_bounds(rows,minimum,maximum,*,start_x,conveyor_mm_s,source_mm_fa
             if source_mm_factor is not None:
                 key="surface_point_product" if all(r.get("surface_point_source")=="INTERNAL_BORE_SURFACE" for r in rows) else "nozzle_point_product"
                 points=np.asarray([r[key] for r in rows],float)
-                strokes=[(r.get("group_id"),r.get("stroke_id")) for r in rows]
-                same=np.asarray([a==b for a,b in zip(strokes,strokes[1:])],bool)
-                arc_mm=float(np.linalg.norm(np.diff(points,axis=0),axis=1)[same].sum())*source_mm_factor
+                arc_mm=float(np.linalg.norm(np.diff(points,axis=0),axis=1).sum())*source_mm_factor
                 if not math.isclose(arc_mm,preferred*nominal,rel_tol=1e-6,abs_tol=1e-5):
                     raise ValueError("ATX selected-area trajectory length changed; reapply the selected area.")
             return exact,exact
