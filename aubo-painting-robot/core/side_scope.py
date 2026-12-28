@@ -122,6 +122,11 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,view,event,pr
                             plans=[previous[0]]+[p for p in plans if p.get("schedule")]
                     meter=SearchProgress(progress,trial_count(result["vertical"],plans,speed))
                     options=schedules(result["vertical"],plans,speed,frame,base,workspace,stop,progress,meter,previous=previous)
+                    from itertools import chain
+                    from core.side_recovery import CollisionRetries
+                    retries=CollisionRetries()
+                    options=chain(options,retries.candidates(result["vertical"],speed,frame,base,
+                                                             workspace,stop,progress,camera.surface))
                     history=[]
                     best=None
                     for index,(plan,candidate) in enumerate(options):
@@ -138,10 +143,13 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,view,event,pr
                         six=validate(candidate,frame,base,camera.surface,profile,v,f,robot_name,
                                      event,stop,progress,motion=vertical_config[0],finalize=finish)
                         meter.cause=six.get("collision_cause")
+                        retries.record(plan,candidate,six)
                         history.append(dict(schedule=index+1,seconds=float(plan["seconds"]),
                             strokes=len(plan["schedule"]),roll=plan.get("roll_offset_deg"),
                             order=plan.get("order_change","original"),
                             branch_retimed=plan.get("branch_retimed",False),
+                            local_roll_deg=plan.get("local_roll_deg",0),
+                            start_x_mm=float(candidate["origin_x_mm"][0]),
                             branches=six.get("branch_history",[]),passed=six["passed"]))
                         six["schedule_history"]=history
                         score=(bool("_at4" in six),six["scene"]=="UNAVAILABLE",

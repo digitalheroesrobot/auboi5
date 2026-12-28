@@ -131,6 +131,9 @@ def _search(vertical, speed, frame, base, model, limits, stop, progress,
                 xyz = (path["world_mm"]/1000-base[:3,3]) @ base[:3,:3]
                 frames = base[:3,:3].T @ Rotation.from_quat(path["world_quat_xyzw"]).as_matrix()
                 target = aimed_frames(model,xyz,frames,angle)
+                if plan.get("local_roll_deg"):
+                    from core.side_recovery import local_roll
+                    target=local_roll(target,t,plan)
                 times = np.array([(s["start_s"],s["end_s"]) for s in plan["schedule"]]).ravel()
                 edges = np.searchsorted(t,times-1e-8)
                 if np.any(np.diff(edges)<=0):
