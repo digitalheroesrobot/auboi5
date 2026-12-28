@@ -516,7 +516,6 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,spacing,event
         added=[]
         g=inspect(vertices,faces,mask,view,profile)
         geometry=contour.entrance(g)
-        insets=[contour.INSET]
     elif surface_offset:
         from core.surface_offset import strokes,assemble
         added=[]
@@ -565,7 +564,7 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,spacing,event
     surface.cavity_coverage=coverage
     options=((0,1.),(1,1.)) if surface_offset else ((1.25,1.),(.85,1.),(1.45,.85))
     if cavity_contour:
-        options=[(5.,1.)]*contour.MAX_PASSES
+        options=[(5.,1.)]
         result.update(classification="Cavity Contour",selected_face_ids=np.flatnonzero(mask),
                       selected_face_labels=labels[mask],entry_view=view,profile=profile,
                       requested_speed_mm_s=requested)
@@ -573,9 +572,11 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,spacing,event
         stop()
         try:
             if cavity_contour:
-                progress(f"[F6 Cavity Contour] Inward offsets (mm) {insets}")
-                route=contour.build(g,geometry,surface,d,spacing,insets,selected,stop)
-                result.update(guides=[route["nozzle_mm"]],contour_insets_mm=list(insets))
+                progress("[F6 Cavity Contour] One rounded rectangle at 20 mm insertion")
+                route=contour.build(g,geometry,spacing,selected,stop)
+                result.update(guides=[route["nozzle_mm"]],contour_insets_mm=[contour.INSET],
+                              insertion_mm=contour.INSERTION,entrance_center_mm=geometry[0],
+                              corner_radius_mm=geometry[3],orbit_length_mm=route["planar_orbit"][0])
             elif surface_offset:
                 route=assemble(records,surface,d,stop,reverse=bool(attempt))
             else:
@@ -591,22 +592,21 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,spacing,event
                            flange_standoff_mm=d)
             from core.side_validation import clearance
             clearance(candidate,np.eye(4),surface,stop)
-            if not candidate["met"]:raise ValueError("Cavity connector failed CAD distance or incidence")
-            if gun_test(candidate,np.eye(4),surface,stop).any():raise ValueError("Cavity guide intersects gun")
             if cavity_contour:
                 result["guides"]=[xyz]
-            try:
-                coverage(xyz,frames[:,:,2])
-            except ValueError as failure:
-                if not cavity_contour or "visit_count" not in result or attempt+1>=len(options):
-                    raise
-                extra=contour.next_inset(g,geometry,result,insets[-1],pitch)
-                if extra is None:
-                    raise
-                result["attempts"].append(dict(reason=str(failure),passes=len(insets)))
-                progress(f"[F6] {failure} · adding bottom contour at {extra:.1f} mm")
-                insets.append(extra)
-                continue
+                if candidate["too_close"].any() or gun_test(candidate,np.eye(4),surface,stop).any():
+                    raise ValueError("20 mm orbit violates gun or CAD clearance")
+                if not candidate["met"]:
+                    result["distance_or_incidence_failed"]=True
+                    try:
+                        coverage(xyz,frames[:,:,2])
+                    except ValueError as exc:
+                        raise ValueError(f"Fixed 20 mm orbit failed standoff or incidence checks · {exc}") from exc
+                    raise ValueError("Fixed 20 mm orbit failed standoff or incidence checks")
+            else:
+                if not candidate["met"]:raise ValueError("Cavity connector failed CAD distance or incidence")
+                if gun_test(candidate,np.eye(4),surface,stop).any():raise ValueError("Cavity guide intersects gun")
+            coverage(xyz,frames[:,:,2])
             progress("[Big Hole] All sampled targets covered · checking F6 motion")
             if len(added):
                 result["reason"]="Confirm the highlighted throat patches by selecting them and rerunning Big Hole."

@@ -1,14 +1,11 @@
-"""Entrance-relative F6 guides. All distances are product-local millimetres."""
+"""One entrance-relative orbit, parameterized by exact travel in product mm."""
 import numpy as np
-from scipy.ndimage import gaussian_filter1d
-from scipy.spatial import ConvexHull, HalfspaceIntersection, QhullError
+from scipy.spatial import ConvexHull, QhullError
 from scipy.spatial.transform import Rotation
-from scipy.optimize import linprog
-
-from core.standard_special_patterns import Guide
+from core.standard_special_patterns import MAX_KNOTS
 
 INSET = 30.
-MAX_PASSES = 4
+INSERTION = 20.
 
 
 def entrance(g):
@@ -17,6 +14,8 @@ def entrance(g):
     rim = np.array([a for a, _, _ in g["rim"]]) - g["center"]
     if np.ptp(rim @ g["axis"]) > 2.:
         raise ValueError("Entrance is not planar within 2 mm")
+    if g["depth"] <= INSERTION:
+        raise ValueError("Cavity too shallow for 20 mm insertion")
     xy = rim @ g["basis"][:2].T
     try:
         hull = ConvexHull(xy)
@@ -25,99 +24,75 @@ def entrance(g):
     area = abs(xy[:,0] @ np.roll(xy[:,1], -1) - xy[:,1] @ np.roll(xy[:,0], -1))/2
     if not np.isclose(area, hull.volume, rtol=1e-6):
         raise ValueError("Concave opening cannot use a convex contour")
-    planes = hull.equations
-    fit = linprog([0,0,-1], A_ub=np.c_[planes[:,:2], np.ones(len(planes))],
-                  b_ub=-planes[:,2], bounds=(None,None), method="highs")
-    if not fit.success or fit.x[2] <= INSET + 1:
-        raise ValueError("Insufficient entrance width for a 30 mm inset")
-    return planes, fit.x
+
+    # Oriented bounding box, independent of vertex density. Bound the cost
+    # on finely tessellated fillets and check containment against every edge.
+    ring = xy[hull.vertices]
+    edge = np.roll(ring,-1,axis=0)-ring
+    angles = np.unique(np.arctan2(edge[:,1],edge[:,0]) % (np.pi/2))
+    if len(angles)>256:
+        angles = np.r_[angles[np.linspace(0,len(angles)-1,255,dtype=int)],
+                       np.arctan2(*edge[np.argmax(np.linalg.norm(edge,axis=1))][::-1])]
+    u = np.array([np.cos(angles),np.sin(angles)])
+    v = np.array([-u[1],u[0]])
+    k = np.argmin(np.ptp(ring@u,axis=0)*np.ptp(ring@v,axis=0))
+    axes = np.array([u[:,k],v[:,k]])
+    local = ring@axes.T
+    center = ((local.min(0)+local.max(0))/2)@axes
+    half = np.ptp(local,axis=0)/2-INSET
+    if half.min() <= 20.:
+        raise ValueError("Opening too small for 30 mm inset and 20 mm corners")
+    radius = min(40.,max(20.,half.min()*.6))
+    # Support of a rectangle dilated by a disc. Shrink the straight spans
+    # together if a rounded entrance corner cuts into the nominal orbit.
+    normals = hull.equations[:,:2]
+    available = -hull.equations[:,2]-normals@center-INSET-radius
+    spans = half-radius
+    scale = min(1.,float(np.min(available/(abs(normals@axes.T)@spans))))
+    if scale <= 0:
+        raise ValueError("No rounded rectangle fits the entrance clearance")
+    return (g["center"]+center@g["basis"][:2],axes@g["basis"][:2],spans*scale,radius)
 
 
-def loop(g, geometry, inset, spacing):
-    planes, fit = geometry
-    shifted = planes.copy()
-    shifted[:,2] += inset
-    try:
-        pts = HalfspaceIntersection(shifted, fit[:2]).intersections
-        pts = pts[ConvexHull(pts).vertices]
-    except QhullError as exc:
-        raise ValueError("Collapsed entrance offset") from exc
-    # Start on a straight section. Periodic smoothing rounds both position and tilt.
-    k = np.argmax(np.linalg.norm(np.roll(pts,-1,axis=0)-pts,axis=1))
-    pts = np.roll(pts,-k,axis=0)
-    mid = pts[:2].mean(0)
-    pts = np.vstack([mid,pts[1:],pts[0],mid])
-    arc = np.r_[0,np.cumsum(np.linalg.norm(np.diff(pts,axis=0),axis=1))]
-    count = max(64,int(np.ceil(arc[-1]/min(2.,spacing))))
-    if count > 30000:
+def build(g,geometry,spacing,labels,stop):
+    stop()
+    center,basis,spans,radius = geometry
+    origin = center+INSERTION*g["axis"]
+    normal = np.array([[0.,-1.],[1.,0.],[0.,1.],[-1.,0.]])
+    tangent = np.roll(normal,-1,axis=0)
+    straight = np.tile(2*spans,2)
+    arc = np.pi*radius/2
+    ends = np.cumsum(straight+arc)
+    length = ends[-1]
+
+    def evaluate(s):
+        # Start at the middle of a straight edge and wrap exactly at the seam.
+        s = (np.atleast_1d(s)%length+spans[0])%length
+        i = np.searchsorted(ends,s,side="right")
+        t = s-np.r_[0.,ends[:-1]][i]
+        f = np.clip((t-straight[i])/arc,0.,1.)
+        n,forward = normal[i],tangent[i]
+        base = n*spans+forward*(np.minimum(t,straight[i])-straight[i]/2)[:,None]
+
+        def radial(x):
+            a = (np.pi/2*x)[:,None]
+            return n*np.cos(a)+forward*np.sin(a)
+
+        xyz = origin+(base+radius*radial(f))@basis
+        # Quintic blend makes tilt rate and acceleration zero at each join.
+        side = radial(f**3*(10+f*(-15+6*f)))@basis
+        tilt = np.deg2rad(5.)
+        z = np.cos(tilt)*g["axis"]+np.sin(tilt)*side
+        y = np.cross(z,basis[0])
+        y /= np.linalg.norm(y,axis=1)[:,None]
+        return xyz,Rotation.from_matrix(np.stack([np.cross(y,z),y,z],axis=2))
+
+    count = max(64,int(np.ceil(length/min(2.,spacing))))
+    if count >= MAX_KNOTS:
         raise ValueError("Contour sample budget exceeded")
-    t = np.arange(count)*arc[-1]/count
-    xy = np.stack([np.interp(t,arc,x) for x in pts.T],axis=1)
-    sigma = min(10.,(fit[2]-inset)/3)*count/arc[-1]
-    xy = gaussian_filter1d(xy,sigma,axis=0,mode="wrap")
-    tangent = np.roll(xy,-1,axis=0)-np.roll(xy,1,axis=0)
-    outward = np.c_[tangent[:,1],-tangent[:,0]]
-    outward /= np.linalg.norm(outward,axis=1)[:,None]
-    basis = g["basis"][:2]
-    return g["center"]+xy@basis, outward@basis
-
-
-def next_inset(g, geometry, result, current, pitch):
-    """Only add a ring if uncovered bottom samples extend farther inward."""
-    if result["excess_samples"] or pitch < 1.:
-        return None
-    missed = (result["visit_count"]==0) & g["bottom"][result["coverage_face_ids"]]
-    if not missed.any():
-        return None
-    planes, fit = geometry
-    xy = (result["coverage_surface_mm"][missed]-g["center"])@g["basis"][:2].T
-    deepest = max(np.min(-block@planes[:,:2].T-planes[:,2],axis=1).max()
-                  for block in np.array_split(xy,max(1,len(xy)//256)))
-    candidate = min(current+pitch,deepest,fit[2]-2.)
-    return candidate if candidate > current+1. else None
-
-
-def build(g, geometry, surface, d, spacing, insets, labels, stop):
-    axis = g["axis"]
-    guide = Guide("big_hole",1,labels)
-    for index,inset in enumerate(insets):
-        points, outward = loop(g,geometry,inset,spacing)
-        # Keep the same seam across nested loops and paint the connector.
-        if index:
-            j = np.argmin(np.linalg.norm(points-guide.xyz[-1],axis=1))
-            points,outward = (np.roll(x,-j,axis=0) for x in (points,outward))
-        depths = []
-        limits = []
-        for p,side in zip(points,outward):
-            stop()
-            hit = surface.first_hit(p-axis, p+(g["depth"]+2)*axis)
-            if hit is None or not g["bottom"][hit[1]]:
-                raise ValueError("Contour has no visible selected bottom")
-            depths.append(hit[0])
-            # Reduce the tilt near a slope or a wall that intercepts the centre ray.
-            for angle in ([0.] if index else [5.,3.,1.,0.]):
-                tilt = np.deg2rad(angle)
-                a = axis*np.cos(tilt)+side*np.sin(tilt)
-                tcp = hit[0]-d*np.cos(tilt)*axis
-                target = surface.first_hit(tcp,tcp+2*d*a)
-                if (target is not None and g["bottom"][target[1]]
-                        and -a@g["normals"][target[1]] >= .5):
-                    limits.append(tilt)
-                    break
-            else:
-                raise ValueError("No admissible tilt within 0–5 degrees")
-        # A smooth lower envelope avoids isolated jumps in angular velocity.
-        from scipy.ndimage import minimum_filter1d
-        tilt = gaussian_filter1d(minimum_filter1d(limits,17,mode="wrap"),2.,mode="wrap")
-        directions = np.cos(tilt)[:,None]*axis+np.sin(tilt)[:,None]*outward
-        tcp = np.asarray(depths)-d*np.cos(tilt)[:,None]*axis
-        for i in range(len(points)+1):
-            j = i%len(points)
-            guide.add(tcp[j],directions[j],True,"contour",True)
-    route = guide.result(locator=surface,distance=d,stop=stop,offset=True,fixed_roll=True)
-    # Fixed entrance reference avoids wrist roll drift at the closing seam.
-    z = route["direction"]
-    y = np.cross(z,g["basis"][0])
-    y /= np.linalg.norm(y,axis=1)[:,None]
-    route["quat_xyzw"] = Rotation.from_matrix(np.stack([np.cross(y,z),y,z],axis=2)).as_quat()
-    return route
+    xyz,rot = evaluate(np.linspace(0,length,count+1))
+    return dict(kind="big_hole",surface_id=1,surface_ids=sorted(labels),
+                nozzle_mm=xyz,direction=rot.as_matrix()[:,:,2],quat_xyzw=rot.as_quat(),
+                spray_on=np.ones(count+1,bool),control_indices=np.arange(count+1),
+                phases=["contour"]*(count+1),fixed_roll=True,
+                planar_orbit=(length,evaluate))

@@ -34,6 +34,17 @@ def guide_curve(routes,*,kind="flange"):
     """Retain all original knots, including ring closures and rotating transitions."""
     if not routes or any(g["kind"]!=kind or not np.all(g["spray_on"]) for g in routes):
         raise ValueError("Select Circular Flange front faces only.")
+    if kind=="big_hole" and len(routes)==1 and "planar_orbit" in routes[0]:
+        # Never project a fixed insertion orbit back onto the floor.
+        length,evaluate=routes[0]["planar_orbit"]
+        cached={}
+        def at(s):
+            key=np.asarray(s,dtype=float).tobytes()
+            if key not in cached:
+                cached.clear()
+                cached[key]=evaluate(s)
+            return cached[key]
+        return length,lambda s:at(s)[0].copy(),lambda s:at(s)[1]
     points=np.vstack([g["nozzle_mm"] for g in routes])
     turns=np.vstack([g["quat_xyzw"] for g in routes])
     ds=np.linalg.norm(np.diff(points,axis=0),axis=1)

@@ -281,7 +281,7 @@ class StandardWaypointDialog(QDialog):
             self.hole_button.setToolTip("Select inner bores from their entrance views. Keep the 25 mm insertion and 10° orbit.")
             self.hole_button.clicked.connect(self.analyse_holes)
             self.cavity_button=buttons.addButton("F6 · Big Hole · Cavity Contour",QDialogButtonBox.ActionRole)
-            self.cavity_button.setToolTip("Select all walls and bottom of one blind cavity. Start with a 30 mm entrance inset and up to 5° outward tilt.")
+            self.cavity_button.setToolTip("Select all walls and bottom of one blind cavity. One rounded rectangle at 20 mm depth, 30 mm inset and 5° outward tilt.")
             self.cavity_button.clicked.connect(lambda: self.analyse_cavity())
             self.offset_button=buttons.addButton("Surface Offset",QDialogButtonBox.ActionRole)
             self.offset_button.setToolTip("Use the previous per-surface Big Hole strategy.")

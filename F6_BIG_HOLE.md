@@ -2,9 +2,11 @@
 
 Select the complete walls and floor of one blind cavity and look into its opening. In Standard Waypoints or automatic ATX, choose **F6 · Big Hole · Cavity Contour**. The entrance must be convex and planar within 2 mm. For other selections use **Surface Offset** explicitly.
 
-The initial closed guide follows the mouth 30 mm inward with rounded corners. The nozzle follows bottom depth at the configured standoff. Its axis tilts outward by up to 5° with a fixed entrance reference for roll. Motion search tries constant roll offsets on the existing conveyor clock.
+F6 fits an oriented box to the mouth and centers one rounded rectangle on it. The nozzle exit stays 20 mm inside the fitted entrance plane even on a sloping floor. The nominal side inset is 30 mm. Corner radii range from 20 to 40 mm. Straight spans shrink together when needed to maintain the inset at rounded edges. An opening too small for this construction is rejected.
 
-F6 evaluates the full selected mesh. Missed interior floor samples can trigger up to three additional inward loops at footprint-based spacing, connected with spray on. No extra loop is requested for wall misses alone or excess exposure. The planner does not vary the required standoff to reach walls. A vertical wall can remain largely uncoated, especially near the mouth. Any missed samples or excess exposure block motion approval. Sampled visibility does not establish film thickness.
+The clock uses exact line and arc lengths. A 5° outward tilt turns smoothly at corners while the roll reference stays fixed. The whole loop is spray-on. No floor projection or supplemental passes are performed.
+
+Insertion and spray standoff are separate measurements. F6 still checks the configured ray distance, incidence, gun clearance and sampled coverage. A distance or incidence failure can still show a diagnostic coverage preview. It cannot advance to motion approval. Any missed samples or excess exposure also block approval. Sampled visibility does not establish film thickness.
 
 ## Optional Surface Offset
 

@@ -375,6 +375,8 @@ class FlangeScope(QDialog):
             label(f"{data['classification']} · {data['depth_mm']:.1f} mm deep · {data['standoff_mm']:.1f} mm standoff"
                   f" · {coverage} · {data.get('excess_samples',0)} high-exposure samples · Film thickness unverified")
             if "contour_insets_mm" in data:
+                if "insertion_mm" in data:
+                    label(f"20 mm insertion · corner radius {data['corner_radius_mm']:.1f} mm · length {data['orbit_length_mm']:.1f} mm")
                 label(f"30 mm entrance inset · {len(data['contour_insets_mm'])} passes · continuous spray · up to 5° tilt")
             if "inset_mm" in data:
                 label(f"30 mm inward · {len(data['guides'])} strokes · {sum(data['centerlines'])} narrow centerlines"
