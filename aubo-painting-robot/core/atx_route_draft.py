@@ -762,6 +762,55 @@ def recheck_edited_side(rows,vertices,faces,labels,allowed,profile,spacing,tilt,
     return [r for r,_ in checked]
 
 
+def _join_internal_strokes(strokes,search):
+    """Connect bore arcs in their original entry/exit direction with SPRAY ON.
+
+    Only the existing full-mesh ConnectionSearch may create a bridge. If it
+    cannot certify a connection on the selected bore surfaces, reject the
+    method instead of splitting it into separate spray groups or inserting OFF.
+    """
+    from core.atx_group_connection import arc
+    if len(strokes)<2:
+        return strokes
+    remaining=list(range(len(strokes)))
+    remaining.pop(0)
+    joined=list(strokes[0]["points"])
+    while remaining:
+        best=None
+        for candidate in remaining:
+            tail=strokes[candidate]["points"]
+            bridge=search.connect(joined[-1],tail[0])
+            if bridge is None:
+                continue
+            cost=arc([joined[-1],*bridge,tail[0]])
+            if best is None or cost<best[0]:
+                best=(cost,candidate,bridge)
+        if best is None:
+            raise ValueError(
+                "Hole method contains separate bore arcs that cannot be joined by a "
+                "full-mesh-checked SPRAY-ON path. No OFF group was created; select a "
+                "connected bore route or adjust the selected region."
+            )
+        _,candidate,bridge=best
+        tail=strokes[candidate]["points"]
+        if (not bridge
+                and np.linalg.norm(np.asarray(joined[-1]["nozzle_mm"])-
+                                   np.asarray(tail[0]["nozzle_mm"]))<1e-8
+                and abs(float(np.dot(joined[-1]["quat_xyzw"],tail[0]["quat_xyzw"])))>1.-1e-9):
+            shared=dict(joined[-1],atx_pose_ids=sorted(
+                set(joined[-1].get("atx_pose_ids",[])+tail[0].get("atx_pose_ids",[]))))
+            joined[-1]=shared
+            joined.extend(tail[1:])
+        else:
+            joined.extend(bridge)
+            joined.extend(tail)
+        remaining.remove(candidate)
+    result=dict(strokes[0],points=joined,internal=True,
+                connected_stroke_count=len(strokes),
+                connector_point_count=sum(not p.get("atx_pose_ids") for p in joined))
+    return [result]
+
+
 def finish_sparse_groups(records,vertices,faces,labels,allowed,profile,spacing,tilt,
                          factor,actor,conveyor,minimum,maximum,*,hole_sample_validator=None,preferred_speed=None):
     """Materialize saved ATX groups only at normal Finish Spray Path.
@@ -980,6 +1029,11 @@ def finish_sparse_groups(records,vertices,faces,labels,allowed,profile,spacing,t
         # old unclassified catalogues keep their original policy.
         curvature_surface=curvature_surface_route(route,strokes)
         separate_bore_arcs=len(strokes)>1 and any(s.get("internal") for s in strokes)
+        if separate_bore_arcs:
+            if search is None:
+                raise ValueError("Hole method requires a full-mesh connector for its separate bore arcs.")
+            strokes=_join_internal_strokes(strokes,search)
+            separate_bore_arcs=False
         method_values=set(route.get("surface_methods",{}).values())
         source_poses=route.get("source_poses",[])
         hole_method=(separate_bore_arcs
