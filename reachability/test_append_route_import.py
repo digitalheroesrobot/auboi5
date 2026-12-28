@@ -124,6 +124,8 @@ class ViewerImportTests(unittest.TestCase):
         self.messages.question.return_value = 2
         distance = Mock()
         distance.getDouble.return_value = (50., True)
+        distance.getItem.return_value = ("Exterior", True)
+        self.inputs = distance
         methods = load_methods(APP / "ui/viewer_3d.py",
             {"_import_interactive_trajectory_csv", "_build_interactive_route_metrics"},
             dict(csv=csv, Path=Path, np=np, Rotation=Rotation, time=time,
@@ -161,7 +163,7 @@ class ViewerImportTests(unittest.TestCase):
                 writer.writerow([2] + [""]*7 + [0, 7])
         return str(path)
 
-    def test_repeated_multi_file_append_preserves_pose_order_and_spray_off(self):
+    def test_repeated_multi_file_append_keeps_groups_sprayed_and_only_method_switch_off(self):
         v = self.viewer
         filenames = [self.file("initial.csv", .1)]
         self.dialog.getOpenFileNames.return_value = (filenames, "")
@@ -169,20 +171,27 @@ class ViewerImportTests(unittest.TestCase):
         original = list(v._interactive_spray_records)
         self.dialog.getOpenFileNames.return_value = (
             [self.file("surface.csv", .2), self.file("hole.csv", .3, legacy=True)], "")
-        self.messages.question.side_effect = [2, 1]
+        self.inputs.getItem.side_effect = [("Exterior", True), ("Hole", True)]
         self.assertTrue(v._import_interactive_trajectory_csv(append=True))
         records = v._interactive_spray_records
-        self.assertEqual([r["group_id"] for r in records], [1, 1, 2, 2, 3, 3, 3])
+        self.assertEqual([r["group_id"] for r in records], [1, 1, 2, 2, 3, 3])
         self.assertTrue(all(a is b for a, b in zip(original, records)))
         np.testing.assert_allclose([r["nozzle_point_product"][0] for r in records],
-                                   [.1, .11, .2, .21, .3, .31, .31])
+                                   [.1, .11, .2, .21, .3, .31])
+        self.assertTrue(all(r["spray_on"] for r in records))
+        self.assertTrue(all(r["_painting_method"] == "hole" for r in records[-2:]))
+        self.assertTrue(all(r["_painting_method"] == "exterior" for r in records[:4]))
         self.assertTrue(records[-2]["_hole_route"])
-        self.assertFalse(records[-1]["spray_on"])
         self.assertEqual(v._interactive_spray_stroke_id, 2)
         timeline = v._interactive_recorded_replay_timing["timeline"]
-        self.assertEqual(sum(e["spray_on"] for e in timeline), 3)
-        self.assertTrue(all(e["start_record"]["group_id"] == e["end_record"]["group_id"]
-                            for e in timeline if e["spray_on"]))
+        self.assertEqual(sum(e["spray_on"] for e in timeline), 4)
+        self.assertEqual(sum(not e["spray_on"] for e in timeline), 1)
+        self.assertTrue(all(
+            e["start_record"]["_painting_method"] == e["end_record"]["_painting_method"]
+            for e in timeline if e["spray_on"]))
+        self.assertTrue(all(
+            e["start_record"]["_painting_method"] != e["end_record"]["_painting_method"]
+            for e in timeline if not e["spray_on"]))
         self.assertEqual(v._interactive_spray_route_optimization["stroke_count"], 3)
 
     def test_invalid_second_file_never_replaces_existing_route(self):
