@@ -127,13 +127,73 @@ def _spray_is_on(record):
     return bool(state)
 
 
+def _validate_method_group_semantics(records):
+    """Enforce continuous ON and one distinct group ID for Hole and Flange.
+
+    Side routes deliberately retain their existing preparation behavior.
+    Method-boundary OFF is implicit; an OFF marker adjacent to Hole/Flange
+    records is therefore an invalid trajectory row, not something to delete.
+    """
+    from core.painting_modes import painting_method_key
+
+    methods = [painting_method_key(record) for record in records]
+    method_groups = {}
+    for index, (record, method) in enumerate(zip(records, methods)):
+        if method not in ("hole", "flange"):
+            continue
+        if not _spray_is_on(record):
+            raise ValueError(
+                f"Waypoint {index + 1}: {method.title()} method must remain SPRAY ON "
+                "for every waypoint. Remove OFF rows; method changes are implicit boundaries."
+            )
+        stroke = int(record.get("stroke_id", 0))
+        group = int(record.get("group_id", stroke + 1))
+        if stroke < 0 or group <= 0:
+            raise ValueError(
+                f"Waypoint {index + 1}: invalid {method.title()} method group/stroke ID."
+            )
+        method_groups.setdefault(method, set()).add(group)
+
+    for method, group_ids in method_groups.items():
+        if len(group_ids) != 1:
+            raise ValueError(
+                f"{method.title()} method must use exactly one group_id for its entire trajectory."
+            )
+    if len(method_groups) > 1:
+        ids = [next(iter(group_ids)) for group_ids in method_groups.values()]
+        if len(set(ids)) != len(ids):
+            raise ValueError("Hole and Flange methods must use different unique group_id values.")
+
+    # Legacy held-pose OFF markers remain supported for the unfinished side
+    # workflow, but never at or next to a Hole/Flange method boundary.
+    for index, record in enumerate(records):
+        if _spray_is_on(record):
+            continue
+        previous_method = next(
+            (methods[j] for j in range(index - 1, -1, -1) if _spray_is_on(records[j])),
+            None,
+        )
+        following_method = next(
+            (methods[j] for j in range(index + 1, len(records)) if _spray_is_on(records[j])),
+            None,
+        )
+        if (methods[index] in ("hole", "flange")
+                or previous_method in ("hole", "flange")
+                or following_method in ("hole", "flange")):
+            raise ValueError(
+                f"Waypoint {index + 1}: explicit SPRAY-OFF rows are not allowed inside "
+                "or between Hole/Flange methods. Separate methods with an implicit boundary."
+            )
+
+
 def prepare_fixed_x_records(records, unit):
     from core.conveyor_group_report import fixed_x_repeat_groups, route_signature
     from core.trajectory_reachability import fixed_x_hole_review
-    # Keep the original signature for stale-result detection. Only legacy
-    # zero-pose markers are omitted; every physical waypoint passed to AT2
-    # is spray-on. Method changes are handled outside this one-method route.
+    # Keep the original signature for stale-result detection. Hole and Flange
+    # are validated as one all-ON method group before legacy side-only marker
+    # normalization is allowed to run.
     source_signature = route_signature(records)
+    _validate_method_group_semantics(records)
     paint_records = _implicit_spray_records(records)
     groups = fixed_x_repeat_groups(paint_records)
     return (paint_records, fixed_x_hole_review(paint_records, unit),
