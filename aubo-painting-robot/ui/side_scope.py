@@ -122,7 +122,7 @@ class SideScope(QDialog):
                     "RViz Replay files · "+("EXPORTED" if getattr(self,"replay_export_paths",None) else
                         "READY TO EXPORT (CSV + joints JSON + analysis CSV)" if at4_ok else "BLOCKED until AT4 passes"),
                 ]
-                self.replay_stage_label=QLabel("\\n".join(rows))
+                self.replay_stage_label=QLabel("\n".join(rows))
                 self.replay_stage_label.setWordWrap(True)
                 self.replay_stage_label.setStyleSheet("QLabel { padding: 9px; border: 1px solid #526879; border-radius: 5px; }")
                 layout.addWidget(self.replay_stage_label)
@@ -291,15 +291,19 @@ class SideScope(QDialog):
                 self.replay_export_paths=(csv_path,joints_path,analysis_path)
                 if hasattr(self,"replay_stage_label"):
                     self.replay_stage_label.setText(
-                        "AT2 · PASS\\nAT3 · PASS\\nAT4 · PASS · export payload validated\\n"
-                        "RViz Replay files · EXPORTED\\n"
-                        f"CSV: {csv_path}\\nJoints: {joints_path}\\nAT4 analysis: {analysis_path}")
+                        "AT2 · PASS\nAT3 · PASS\nAT4 · PASS · export payload validated\n"
+                        "RViz Replay files · EXPORTED\n"
+                        f"CSV: {csv_path}\nJoints: {joints_path}\nAT4 analysis: {analysis_path}")
                 QMessageBox.information(self,"AT4 export complete",
-                    "Three matched files were written without overwriting existing files:\\n\\n"
-                    f"{csv_path}\\n{joints_path}\\n{analysis_path}\\n\\n"
+                    "Three matched files were written without overwriting existing files:\n\n"
+                    f"{csv_path}\n{joints_path}\n{analysis_path}\n\n"
                     "Load the CSV in RViz Replay. Keep the .joints.json beside the CSV.")
             except (OSError,ValueError,RuntimeError) as exc:
-                QMessageBox.warning(self,"RViz Replay",str(exc))
+                if hasattr(self,"replay_stage_label"):
+                    self.replay_stage_label.setText(
+                        "AT2 · PASS\\nAT3 · PASS\\nAT4 · PASS\\n"
+                        "RViz Replay files · EXPORT FAILED — "+str(exc))
+                QMessageBox.warning(self,"AT4 export failed",str(exc))
 
     def save_inspection(self):
         path,_=QFileDialog.getSaveFileName(self,"Local CAD and sample inspection","F_side_inspection.npz","NPZ (*.npz)")
