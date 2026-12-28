@@ -15,7 +15,7 @@ from core.internal_bore import detect_bore
 SPECIAL_METHODS = frozenset(("flange", "flange_side", "hole", "visible_side"))
 FLANGE_METHODS = frozenset(("flange", "flange_side"))
 HOLE_DEPTH_MM = 25.
-HOLE_PREVIEW_TILT_FROM_AXIS_DEG = 5.
+HOLE_PREVIEW_TILT_FROM_AXIS_DEG = 10.
 # Search the radius with the complete configured gun envelope.
 HOLE_RADIUS_SEARCH_STEP_MM = .5
 HOLE_RADIUS_REFINE_MM = .05
@@ -512,7 +512,7 @@ def selected_hole_entrance(bore, view, patch):
 
 
 def _hole_orbit(patch, entry, inward, basis, r, spacing, event, available_depth):
-    """Original exact insertion, 5° orbit, recenter and withdrawal."""
+    """Original exact insertion, 10° orbit, recenter and withdrawal."""
     center=entry+HOLE_DEPTH_MM*inward
     tilt=math.radians(HOLE_PREVIEW_TILT_FROM_AXIS_DEG)
     n=max(144,int(math.ceil(2*math.pi*r/min(2.5,spacing))))

@@ -111,12 +111,12 @@ class SpecialPatterns(unittest.TestCase):
         self.assertTrue(np.allclose(np.linalg.norm(route["direction"],axis=1),1.))
         # Uniform small wall-directed tilt from the exact fitted bore axis.
         dirs=route["direction"][phases=="ring"]
-        np.testing.assert_allclose(dirs@axis,np.cos(np.deg2rad(5.)),atol=1e-10)
+        np.testing.assert_allclose(dirs@axis,np.cos(np.deg2rad(10.)),atol=1e-10)
         radial=(xyz[phases=="ring"]-route["center_mm"])/route["radius_mm"]
-        np.testing.assert_allclose(dirs,np.cos(np.deg2rad(5.))*axis+np.sin(np.deg2rad(5.))*radial,atol=1e-10)
+        np.testing.assert_allclose(dirs,np.cos(np.deg2rad(10.))*axis+np.sin(np.deg2rad(10.))*radial,atol=1e-10)
         np.testing.assert_allclose(Rotation.from_quat(route["quat_xyzw"][phases=="ring"]).apply([0.,0.,1.]),dirs,atol=1e-10)
-        self.assertEqual(route["tilt_from_bore_axis_deg"],5.)
-        self.assertEqual(route["tilt_from_orbit_plane_deg"],85.)
+        self.assertEqual(route["tilt_from_bore_axis_deg"],10.)
+        self.assertEqual(route["tilt_from_orbit_plane_deg"],80.)
         self.assertGreater(route["radius_mm"],160.-50.*np.cos(np.deg2rad(15.)))
         self.assertEqual(route["diameter_mm"],2*route["radius_mm"])
         self.assertTrue(_interpolate_checks(route,VTKSurface(v,f,PROFILE,1.,solid_gun=True),threading.Event())[0])
@@ -151,8 +151,8 @@ class SpecialPatterns(unittest.TestCase):
                 np.testing.assert_allclose(route["nozzle_mm"][[0,-1]],np.tile(entry,(2,1)),atol=1e-8)
                 ring=np.asarray(route["phases"])=="ring"
                 radial=(route["nozzle_mm"][ring]-route["center_mm"])/route["radius_mm"]
-                np.testing.assert_allclose(route["direction"][ring],np.cos(np.deg2rad(5.))*inward+
-                    np.sin(np.deg2rad(5.))*radial,atol=1e-10)
+                np.testing.assert_allclose(route["direction"][ring],np.cos(np.deg2rad(10.))*inward+
+                    np.sin(np.deg2rad(10.))*radial,atol=1e-10)
                 self.assertEqual(route["entrance_selection"],"selected_view")
                 self.assertFalse(result["executable"])
                 routes.append(route)
