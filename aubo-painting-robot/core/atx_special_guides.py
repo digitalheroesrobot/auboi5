@@ -214,25 +214,43 @@ def generate(vertices,faces,labels,allowed,selected,profile,spacing,groups,metho
         from core.atx_cyclic_side import guide_from_preview
         side_guide=guide_from_preview(result,vertices,faces,labels,side_ids,side_view,side_conveyor,profile,spacing,stop)
 
-    # One method owns one unique group ID. Include the unfinished side guide
-    # in the consumed set so its existing group-allocation behavior is unchanged.
+    # One method owns one unique group ID. Reuse an already-normalized ID
+    # when it is exclusive to that method; this makes catalogue regeneration
+    # idempotent. The unfinished side guide keeps its original allocation.
     consumed={p for g in original_guides for p in g["surface_ids"]}
     if side_guide is not None:
         consumed.update(side_guide["surface_ids"])
     used={groups[p] for p in selected if p in groups and p not in consumed}
     reserved=set(groups.values())
+    method_entries={}
+    for old_index,g in enumerate(original_guides):
+        method=_method_key(g["kind"])
+        if method in ("hole","flange"):
+            method_entries.setdefault(method,[]).append((old_index,g))
+    method_patches={p for entries in method_entries.values()
+                    for _,g in entries for p in g["surface_ids"]}
+    other_group_ids={groups[p] for p in groups if p not in method_patches}
     next_method_group=max(reserved, default=0)+1
     method_group_ids={}
+    for method,entries in sorted(method_entries.items()):
+        candidate_ids={groups[p] for _,g in entries for p in g["surface_ids"] if p in groups}
+        candidate=next(iter(candidate_ids)) if len(candidate_ids)==1 else None
+        if (candidate is not None and candidate not in other_group_ids
+                and candidate not in method_group_ids.values()):
+            gid=candidate
+        else:
+            while next_method_group in reserved:
+                next_method_group+=1
+            gid=next_method_group
+            reserved.add(gid)
+            next_method_group+=1
+        method_group_ids[method]=gid
+        used.add(gid)
+
     old_group_ids={}
     for old_index,g in enumerate(original_guides):
         method=_method_key(g["kind"])
         if method in ("hole","flange"):
-            if method not in method_group_ids:
-                while next_method_group in reserved:
-                    next_method_group+=1
-                method_group_ids[method]=next_method_group
-                reserved.add(next_method_group)
-                next_method_group+=1
             gid=method_group_ids[method]
             if not np.asarray(g.get("spray_on"),dtype=bool).all():
                 raise ValueError(
