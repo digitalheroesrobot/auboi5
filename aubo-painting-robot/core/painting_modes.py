@@ -14,7 +14,7 @@ def painting_method_key(record):
     else:
         special = str(record.get("_atx_special_kind", record.get("special_kind", ""))).lower()
         source = str(record.get("surface_point_source", "")).upper()
-        if special in ("hole", "internal_bore") or record.get("_hole_route") is True or record.get("hole_route") is True or source in (
+        if special in ("hole", "internal_bore") or record.get("_hole_route") is True or record.get("hole_route") is True or record.get("_internal_bore_route") is True or source in (
             "HOLE_INSERTION_PLANE", "INTERNAL_BORE_SURFACE"
         ):
             value = "hole"
