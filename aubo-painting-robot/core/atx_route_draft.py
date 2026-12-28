@@ -289,7 +289,7 @@ def select_sampled_groups(catalogue, *, availability=None, selected_windows=None
                       if s.get("pattern","").startswith("internal_")} if geometry is not None else set()
     def internal(i):
         p=poses[i]
-        return (p.get("hole_route") is True or p.get("standard_stroke_index") in internal_strokes or
+        return (p.get("hole_route") is True or p.get("_internal_bore_route") is True or p.get("standard_stroke_index") in internal_strokes or
                 catalogue["surface_methods"].get(str(p["surface_id"]),"").startswith("internal_"))
     special_by_group={g["group_id"]:g for g in (geometry or {}).get("special_guides",[])}
     def continuous_options(common,rows):
@@ -497,7 +497,9 @@ def sparse_group_records(route,factor,actor,reference_speed,signature):
         if p.get("special_kind"):
             row.update(spray_on=p["spray_on"],_atx_special_kind=p["special_kind"],
                        _atx_special_phase=p["special_phase"])
-        if p.get("hole_route") is True:
+        if p.get("_internal_bore_route") is True:
+            row.update(_internal_bore_route=True,surface_point_source="INTERNAL_BORE_SURFACE")
+        elif p.get("hole_route") is True:
             row.update(_hole_route=True,surface_point_source="HOLE_INSERTION_PLANE")
             if route.get("collision_validation")=="DEFERRED_TO_AT2":row["_atx_collision_deferred"]=True
     records[0]["_atx_sparse_route"]=dict(route,context_signature=signature)
@@ -1049,6 +1051,7 @@ def finish_sparse_groups(records,vertices,faces,labels,allowed,profile,spacing,t
         hole_method=(separate_bore_arcs
             or bool(method_values & {"hole","internal_bore","internal_circular","bore","internal"})
             or any(p.get("hole_route") is True or p.get("_hole_route") is True
+                   or p.get("_internal_bore_route") is True
                    or p.get("special_kind") in ("hole","internal_bore") for p in source_poses))
         flange_method=(bool(method_values & {"flange","flange_side","flange_face","flange_method"})
             or any(p.get("special_kind") in ("flange","flange_side") for p in source_poses))
