@@ -10,11 +10,13 @@ def _group_id(record):
 
 
 def route_signature(records, *, include_repeats=True):
-    """Fingerprint the edited route, including geometry and spray method/repeats."""
+    """Fingerprint the edited route, including geometry, method and repeats."""
+    from core.painting_modes import painting_method_key
     def vector(record,key):
         value=record.get(key)
         return None if value is None else np.asarray(value,dtype=float).tolist()
     data=[dict(group_id=_group_id(r), stroke_id=int(r.get("stroke_id",0)),
+               method=painting_method_key(r),
                position=vector(r,"nozzle_point_product"),
                quaternion=vector(r,"quaternion_product_xyzw"),
                surface=vector(r,"surface_point_product"),
