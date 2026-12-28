@@ -27,7 +27,7 @@ def painting_method_key(record):
         else:
             value = "exterior"
 
-    if value in ("bore", "internal", "internal_bore", "hole_method"):
+    if value in ("bore", "internal", "internal_bore", "internal_circular", "hole_method"):
         return "hole"
     if value in ("flange_side", "flange_face", "flange_method"):
         return "flange"
