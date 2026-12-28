@@ -130,8 +130,11 @@ def propose_profile(q,xyz,velocity,acceleration,window,cap,stop=lambda:None):
                     return None
     matrix=coo_matrix((values,(row_index,column_index)),shape=(row,n)).tocsr()
     bounds=[(0.,0.)]+[(0.,None)]*(n-2)+[(0.,0.)]
-    fit=linprog(-np.ones(n),A_ub=matrix,b_ub=np.asarray(limits),
-                bounds=bounds,method="highs",options={"time_limit":5.})
+    try:
+        fit=linprog(-np.ones(n),A_ub=matrix,b_ub=np.asarray(limits),
+                    bounds=bounds,method="highs",options={"time_limit":5.})
+    except (ValueError,RuntimeError,np.linalg.LinAlgError):
+        return None
     stop()
     if not fit.success or np.any(fit.x[1:-1]<=1e-12):
         return None
@@ -168,7 +171,9 @@ def propose_profile(q,xyz,velocity,acceleration,window,cap,stop=lambda:None):
         window_s=float(window),minimum_time_s=minimum_time,
         peak_joint_velocity_ratio=velocity_ratio,
         peak_joint_acceleration_ratio=acceleration_ratio,
-        peak_tcp_speed_ratio=tcp_ratio)
+        peak_tcp_speed_ratio=tcp_ratio,
+        source_velocity=v.copy(),source_acceleration=a.copy(),
+        maximum_tcp_speed_m_s=float(cap))
 
 
 def retime_profile(points,model,velocity,acceleration,*,paint_speed,window,
@@ -198,6 +203,11 @@ def retime_profile(points,model,velocity,acceleration,*,paint_speed,window,
           and np.allclose(profile["source_q"],q,rtol=0.,atol=1e-8)
           and np.asarray(profile.get("source_xyz",[])).shape==xyz.shape
           and np.allclose(profile["source_xyz"],xyz,rtol=0.,atol=1e-7)
+          and np.asarray(profile.get("source_velocity",[])).shape==v.shape
+          and np.allclose(profile["source_velocity"],v,rtol=0.,atol=1e-10)
+          and np.asarray(profile.get("source_acceleration",[])).shape==a.shape
+          and np.allclose(profile["source_acceleration"],a,rtol=0.,atol=1e-10)
+          and np.isclose(profile.get("maximum_tcp_speed_m_s",float("nan")),maximum_speed,rtol=0.,atol=1e-9)
           and np.isclose(profile.get("window_s",float("nan")),window,rtol=0.,atol=1e-9))
     if not same:
         profile=propose_profile(q,xyz,v,a,window,maximum_speed,stop)
