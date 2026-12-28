@@ -7117,6 +7117,8 @@ class MainWindow(QMainWindow):
                     return
                 surface_groups=dialog.selected_painting_groups()
                 methods=dialog.selected_methods()
+                if getattr(dialog,"flange_export",False):
+                    return self._start_side_scope(vertices,faces,labels,target_allowed,selected,methods,product,robot,flange=True)
                 from core.side_scope import INSPECTION_ONLY
                 if INSPECTION_ONLY and dialog.side_pattern.currentData()=="auto_side" and "visible_side" in methods.values():
                     return self._start_side_scope(vertices,faces,labels,target_allowed,selected,methods,product,robot)
@@ -7775,6 +7777,8 @@ class MainWindow(QMainWindow):
             selected=dialog.selected()
             methods=dialog.selected_methods()
             surface_groups=dialog.selected_painting_groups()
+            if getattr(dialog,"flange_export",False):
+                return self._start_side_scope(vertices*factor,faces,labels,allowed,selected,methods,product,robots[self.selected_robot],flange=True)
             from core.side_scope import INSPECTION_ONLY
             if INSPECTION_ONLY and dialog.side_pattern.currentData()=="auto_side" and "visible_side" in methods.values():
                 return self._start_side_scope(vertices*factor,faces,labels,allowed,selected,methods,product,robots[self.selected_robot])
@@ -7830,8 +7834,21 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             self._standard_waypoints_failed(str(exc))
 
-    def _start_side_scope(self,vertices,faces,labels,allowed,selected,methods,product,robot_base):
+    def _start_side_scope(self,vertices,faces,labels,allowed,selected,methods,product,robot_base,*,flange=False):
         from core.side_scope import analyse
+        destination=None
+        spacing=None
+        title="F · Side trajectory and IK checks"
+        if flange:
+            from core.flange_auto import analyse
+            destination,_=QFileDialog.getSaveFileName(self,"Circular flange · RViz Replay",
+                                                       "F_flange_AT4.csv","CSV (*.csv)")
+            if not destination:
+                return
+            if not destination.lower().endswith(".csv"):
+                destination+=".csv"
+            spacing=float(self.robot_settings["waypoint_spacing_mm"])
+            title="F6 · Circular flange · AT2–AT4"
         from ui.world_robot_settings import workspace_motion_settings
         vertical_config=(workspace_motion_settings(self.world_robot_settings),
                          float(self.robot_settings["painting_speed_mm_s"]),
@@ -7841,17 +7858,17 @@ class MainWindow(QMainWindow):
         profile["spray_cone_angle_deg"]=float(_calculate_spray_footprint(
             profile,float(profile["standoff_mm"]))["included_angle_deg"])
         self._standard_target_context=dict(mesh=self.current_mesh,robot=self.selected_robot,
-            vertices=vertices,faces=faces,product=product)
+            vertices=vertices,faces=faces,product=product,destination=destination)
         self._standard_cancel_event=threading.Event()
-        self._start_operation_ui("F AUTO SIDE · THROUGH 6-9")
+        self._start_operation_ui(title)
         self.viewer.setEnabled(False)
         self.stop_standard_waypoints_button.setEnabled(True)
         self.stop_standard_waypoints_button.show()
         self._standard_progress_log=""
         self._standard_progress_dialog=StandardProgressDialog(self._cancel_standard_waypoints,self)
-        self._standard_progress_dialog.setWindowTitle("F · Side trajectory and IK checks")
+        self._standard_progress_dialog.setWindowTitle(title)
         self._standard_progress_dialog.show()
-        worker=OperationWorker(analyse,vertices,faces,labels,allowed,selected,methods,profile,None,
+        worker=OperationWorker(analyse,vertices,faces,labels,allowed,selected,methods,profile,spacing,
                                self._standard_cancel_event,lambda line:self._worker.progress.emit(line),product=product,robot_base=robot_base,
                                vertical_config=vertical_config,robot_name=self.selected_robot)
         worker.progress.connect(self._standard_progress_dialog.update_progress)
@@ -7875,6 +7892,13 @@ class MainWindow(QMainWindow):
                     or self.active_stage!=STAGE_SPRAY_TRAJECTORY
                     or not np.allclose(context["product"],self._product_world_transform_m())):
                 raise ValueError("Product or robot changed during target generation; run again.")
+            if result.get("status")=="FLANGE_REPLAY":
+                from core.trajectory_4 import save_at4_exports
+                paths=save_at4_exports(context["destination"],result["at4"])
+                QMessageBox.information(self,"Circular flange · RViz Replay",
+                    f"{result['rings']} rings · AT2 / AT3 / AT4 passed · Simulation only\n"
+                    +result["at4"]["paint_summary"]+"\n\n"+"\n".join(map(str,paths)))
+                return
             if result.get("status")=="F_SIDE_SCOPE_ONLY":
                 from ui.side_scope import SideScope
                 SideScope(context,result,self).exec()

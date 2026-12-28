@@ -84,6 +84,7 @@ class ReplayTest(unittest.TestCase):
                             350.,[],[],Surface(),Event(),lambda:None,lambda _:None)
                 worker.assert_called_once()
                 self.assertIs(done,output)
+                self.assertIn("Duration 0.040 s",done["paint_summary"])
             file=Path(directory)/"side.csv"
             _,companion,_=save_at4_exports(file,output)
             self.assertEqual(file.read_text().splitlines()[0],",".join(AT4_WAYPOINT_COLUMNS))

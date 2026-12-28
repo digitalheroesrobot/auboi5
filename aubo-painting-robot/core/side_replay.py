@@ -78,4 +78,18 @@ def prepare(path,report,spec,station,base,bases,product,motion,maximum,vertices,
     if not checked["met"] or gun_test(checked,product,surface,stop).any():
         raise ValueError("AT4 dense samples failed F spray or gun clearance")
     stop()
+    output["paint_summary"]=paint_summary(g.time,world)
     return output
+
+
+def paint_summary(times,product_xyz_m):
+    """First and last interval averages on the re-imported, compensated CSV."""
+    t=np.asarray(times,float)
+    xyz=np.asarray(product_xyz_m,float)
+    if (t.ndim!=1 or len(t)<2 or xyz.shape!=(len(t),3) or
+            not np.isfinite(np.c_[t,xyz]).all() or np.any(np.diff(t)<=0)):
+        raise ValueError("Invalid final AT4 painting clock or TCP positions")
+    speed=1000*np.linalg.norm(np.diff(xyz,axis=0),axis=1)/np.diff(t)
+    return (f"Start {t[0]:.3f} s · {speed[0]:.2f} mm/s    |    "
+            f"End {t[-1]:.3f} s · {speed[-1]:.2f} mm/s    |    Duration {t[-1]-t[0]:.3f} s"
+            "\nCSV time · Product-relative TCP speed, first and last interval averages")

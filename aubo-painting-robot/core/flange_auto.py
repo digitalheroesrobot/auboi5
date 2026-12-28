@@ -1,0 +1,140 @@
+"""Circular front-face guides on the moving F6 simulation clock."""
+from pathlib import Path
+
+import numpy as np
+from scipy.interpolate import CubicSpline
+from scipy.spatial.transform import Rotation, Slerp
+
+from core.side_validation import clearance, validate
+from core.standard_target_preview import build_standard_target_preview
+from core.fast_paint_coverage import VTKSurface
+from Trajectory_Search import aimed_frames, ranked, spline_bounds
+from core.side_motion import RESERVE_RAD
+
+
+def circular_routes(vertices,faces,labels,allowed,selected,methods,profile,spacing,event,progress):
+    # Use the final preview, including any additional concentric coverage passes.
+    preview=build_standard_target_preview(vertices,faces,labels,allowed,selected,profile,spacing,
+        event,surface_groups={i:1 for i in selected},methods=methods,progress_callback=progress)
+    routes=preview["special_paths"]
+    if {i for route in routes for i in route["surface_ids"]} != set(selected):
+        raise ValueError("Incomplete circular flange guides.")
+    return routes
+
+
+def guide_curve(routes):
+    """Retain all original knots, including ring closures and rotating transitions."""
+    if not routes or any(g["kind"]!="flange" or not np.all(g["spray_on"]) for g in routes):
+        raise ValueError("Select Circular Flange front faces only.")
+    points=np.vstack([g["nozzle_mm"] for g in routes])
+    turns=np.vstack([g["quat_xyzw"] for g in routes])
+    ds=np.linalg.norm(np.diff(points,axis=0),axis=1)
+    if not len(ds) or np.any(ds<1e-9):
+        raise ValueError("Degenerate flange guide or coincident connector endpoints.")
+    arc=np.r_[0.,np.cumsum(ds)]
+    return arc[-1],CubicSpline(arc,points),Slerp(arc,Rotation.from_quat(turns))
+
+
+def sample(curve,product,duration):
+    length,position,orientation=curve
+    count=max(2,int(np.ceil(duration/.01)),int(np.ceil(length/2.)))
+    if count>=30000:
+        raise ValueError("Circular flange exceeds the F6 sampling budget.")
+    elapsed=np.linspace(0.,duration,count+1)
+    distance=np.linspace(0.,length,count+1)
+    display=position(distance)@product[:3,:3].T+1000*product[:3,3]
+    frames=product[:3,:3]@orientation(distance).as_matrix()
+    return elapsed,display,frames
+
+
+def schedules(curve,product,base,config,model,limits,stop,progress):
+    motion,requested,maximum=config
+    speed=float(motion["workspace_conveyor_speed_mm_s"])
+    lo,hi=[1000*motion["workspace_x_"+k+"_m"] for k in ("min","max")]
+    nominal=min(requested,maximum,350.)
+    if not np.isfinite([speed,lo,hi,nominal]).all() or speed<=0 or nominal<=0 or hi<=lo:
+        raise ValueError("Invalid flange speed or conveyor window.")
+    duration=curve[0]/nominal
+    if duration*speed>hi-lo:
+        raise ValueError("Circular painting time exceeds the conveyor window.")
+    # Centre the actual TCP envelope on the shoulder, then try nearby stations.
+    _,display,_=sample(curve,product,duration)
+    centre=1000*(base[0,3]+product[0,3])-(display[:,0].max()+display[:,0].min())/2
+    for offset in (0.,-100.,100.,-200.,200.,-300.,300.):
+        stop()
+        for roll in (180,160,200,170,190,140,220,120,240,0):
+            dt=duration
+            for _ in range(5):
+                stop()
+                if dt*speed>hi-lo or dt>299.99:
+                    break
+                elapsed,display,frames=sample(curve,product,dt)
+                start=np.clip(centre+offset-speed*dt/2,lo,hi-speed*dt)
+                x=start+speed*elapsed
+                world=display.copy()
+                world[:,0]+=x-product[0,3]*1000
+                points=(world/1000-base[:3,3])@base[:3,:3]
+                target=aimed_frames(model,points,base[:3,:3].T@frames,roll)
+                stretch=np.inf
+                offered=False
+                for joints,load in ranked(model,points,target,elapsed,limits,stop):
+                    _,report=spline_bounds(elapsed,joints,model,limits,RESERVE_RAD)
+                    if not report["position_ok"]:
+                        continue
+                    if report["dynamics_ok"]:
+                        if offered:
+                            continue
+                        offered=True
+                        progress(f"[Flange] X {start:.1f} mm · roll {roll}° · {dt:.3f} s")
+                        yield dict(time_s=(x-lo)/speed,origin_x_mm=x,display_mm=display,
+                            world_mm=world,world_quat_xyzw=Rotation.from_matrix(base[:3,:3]@target).as_quat(),
+                            spray_on=np.ones(len(x),bool),met=True,rescheduled=True,executable=False)
+                        continue
+                    stretch=min(stretch,max(float(max(load)),float(max(report["velocity_ratio"])),
+                                            np.sqrt(max(report["acceleration_ratio"]))))
+                if not np.isfinite(stretch):
+                    break
+                dt*=1.025*stretch
+
+
+def analyse(vertices,faces,labels,allowed,selected,methods,profile,spacing,event,progress,
+            *,product,robot_base,vertical_config,robot_name):
+    from core.aubo_preview import load_model
+    from core.aubo_workplace import saved_bases
+    from core.side_replay import prepare
+    from Axial_IK import AxialIK
+    from D1_Vertical import limits
+    def stop():
+        if event.is_set():
+            raise RuntimeError("Circular flange cancelled")
+    stop()
+    if not selected or any(methods.get(i)!="flange" for i in selected):
+        raise ValueError("Select Circular Flange front faces only.")
+    if not 80<=float(profile["standoff_mm"])<=150:
+        raise ValueError("F6 requires a flange standoff of 80–150 mm.")
+    routes=circular_routes(vertices,faces,labels,allowed,selected,methods,profile,spacing,event,progress)
+    surface=VTKSurface(np.asarray(vertices),np.asarray(faces),profile,1.,solid_gun=True)
+    curve=guide_curve(routes)
+    workspace=Path(__file__).resolve().parents[2]
+    spec,_=load_model(workspace)
+    model=AxialIK(spec["urdf"],spec["base"],spec["tip"],spec["joints"])
+    motion,_,maximum=vertical_config
+    reason="No continuous IK route within joint limits and conveyor window"
+    for path in schedules(curve,product,robot_base,vertical_config,model,limits(spec),stop,progress):
+        clearance(path,product,surface,stop)
+        if not path["met"]:
+            reason=path["status"]
+            continue
+        def finish(report):
+            return prepare(path,report,spec,robot_name,robot_base,saved_bases(workspace),
+                           product,motion,maximum,vertices,faces,surface,event,stop,progress)
+        report=validate(path,product,robot_base,surface,profile,vertices,faces,robot_name,
+                        event,stop,progress,motion=motion,finalize=finish)
+        stop()
+        if report.get("passed") and "_at4" in report:
+            return dict(status="FLANGE_REPLAY",at4=report["_at4"],
+                        rings=sum(g["face_passes"] for g in routes))
+        reason=report.get("error") or report.get("replay_error") or report["scene"]
+        if report["scene"]=="UNAVAILABLE":
+            break
+    raise ValueError("Circular flange export blocked · "+reason)

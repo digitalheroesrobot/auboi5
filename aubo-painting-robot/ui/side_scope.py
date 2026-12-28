@@ -134,6 +134,11 @@ class SideScope(QDialog):
                 self.replay_stage_label.setStyleSheet("QLabel { padding: 9px; border: 1px solid #526879; border-radius: 5px; }")
                 layout.addWidget(self.replay_stage_label)
                 if at4_ok:
+                    if data.get("at4",{}).get("paint_summary"):
+                        summary=QLabel(data["at4"]["paint_summary"])
+                        summary.setWordWrap(True)
+                        summary.setStyleSheet("font-weight: bold")
+                        layout.addWidget(summary)
                     self.export_button=QPushButton("EXPORT AT4 REPLAY FILES · CSV + JOINTS JSON")
                     self.export_button.setMinimumHeight(38)
                     self.export_button.clicked.connect(self.save_replay)
