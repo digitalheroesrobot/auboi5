@@ -242,8 +242,9 @@ def flange_guide(fit, patch, d, footprint, pitch, spacing, event, *, side_tilt_d
                     radius_mm=R,axis=n,center_mm=center,side_tilt_deg=float(side_tilt_deg),seam_phase=float(seam_phase))
 
 
-def _interpolate_checks(route, surface, event, *, spatial=2.5, angle_deg=2.5, spray_check=None):
-    """Sample translations and orientation changes even in spray-off motion."""
+def _interpolate_checks(route, surface, event, *, spatial=2.5, angle_deg=2.5,
+                        spray_check=None, spray_check_phases=None):
+    """Sample every route segment; optionally validate active spray by phase."""
     xyz=route["nozzle_mm"]; axes=route["direction"]
     checked=0
     for i in range(len(xyz)):
@@ -266,11 +267,15 @@ def _interpolate_checks(route, surface, event, *, spatial=2.5, angle_deg=2.5, sp
                 raise ValueError("Collision sampling budget exceeded.")
             if surface.collides(p,a):
                 return False,checked
-            # Spray-off connectors are checked for collision, but should not
-            # be constrained to point at CAD. Active endpoints also get the
-            # same spray clearance and ray checks as the intervals.
+            # All points in a selected method remain spray-on. Some legacy
+            # hole insertion/withdrawal phases have no wall-impact certificate;
+            # validate their gun collision continuously and retain the exact
+            # CAD spray-ray check on the verified circumferential wall pass.
             active=bool(route["spray_on"][i]) and (k==count or i==0 or bool(route["spray_on"][i-1]))
-            if active and spray_check is not None and not spray_check(p,a):
+            phases=route.get("phases")
+            phase=phases[i] if phases is not None else None
+            phase_allowed=(spray_check_phases is None or phase in spray_check_phases)
+            if active and phase_allowed and spray_check is not None and not spray_check(p,a):
                 return False,checked
     return True,checked
 
@@ -460,24 +465,25 @@ def hole_guide(v, f, labels, allowed, patch, cross, norms, profile, spacing, sur
                 continue
             g=Guide("hole",patch,{patch})
             for z in _steps(HOLE_DEPTH_MM,HOLE_IN_STEP_MM):
-                g.add(entry+z*inward,inward,False,"insert",True)
-            # At center orient toward the first ray without discontinuous
-            # nozzle posture, then extend radially with spray off.
-            g.add(center,dirs[0],False,"orient",True)
-            g.add(center+r*radial[0],dirs[0],False,"extend",True)
+                g.add(entry+z*inward,inward,True,"insert",True)
+            # The complete hole-method trajectory is spray-on, including
+            # insertion, orientation and radial extension before the orbit.
+            g.add(center,dirs[0],True,"orient",True)
+            g.add(center+r*radial[0],dirs[0],True,"extend",True)
             sparse=max(12,int(math.ceil(2*math.pi*r/max(20.,6*spacing))))
             controls=set(np.linspace(0,n,sparse+1).round().astype(int))
             for k,(u,a) in enumerate(zip(radial,dirs)):
                 g.add(center+r*u,a,True,"ring",k in controls)
-            g.add(center,dirs[-1],False,"recenter",True)
-            g.add(center,inward,False,"orient",True)
+            g.add(center,dirs[-1],True,"recenter",True)
+            g.add(center,inward,True,"orient",True)
             for z in HOLE_DEPTH_MM-_steps(HOLE_DEPTH_MM,HOLE_OUT_STEP_MM):
                 if z==HOLE_DEPTH_MM:continue
-                g.add(entry+z*inward,inward,False,"withdraw",True)
+                g.add(entry+z*inward,inward,True,"withdraw",True)
             route=g.result(radius_mm=float(r),axis=inward,center_mm=center,
                 entrance_mm=entry,depth_mm=HOLE_DEPTH_MM,radius_search_step_mm=1.)
             examined+=1
-            ok,num=_interpolate_checks(route,surface,event,spatial=min(spacing,2.5),spray_check=spray_check)
+            ok,num=_interpolate_checks(route,surface,event,spatial=min(spacing,2.5),
+                                       spray_check=spray_check,spray_check_phases={"ring"})
             if ok:
                 route.update(gun_samples=num,radius_candidates_checked=examined)
                 return route
@@ -524,18 +530,18 @@ def _hole_orbit(patch, entry, inward, basis, r, spacing, event, available_depth)
     dirs=math.cos(tilt)*inward+math.sin(tilt)*radial
     g=Guide("hole",patch,{patch})
     for z in _steps(HOLE_DEPTH_MM,HOLE_IN_STEP_MM):
-        g.add(entry+z*inward,inward,False,"insert",True)
-    g.add(center,dirs[0],False,"orient",True)
-    g.add(center+r*radial[0],dirs[0],False,"extend",True)
+        g.add(entry+z*inward,inward,True,"insert",True)
+    g.add(center,dirs[0],True,"orient",True)
+    g.add(center+r*radial[0],dirs[0],True,"extend",True)
     sparse=max(12,int(math.ceil(2*math.pi*r/max(20.,6*spacing))))
     controls=set(np.linspace(0,n,sparse+1).round().astype(int))
     for k,(u,a) in enumerate(zip(radial,dirs)):
         _check(event)
         g.add(center+r*u,a,True,"ring",k in controls)
-    g.add(center,dirs[-1],False,"recenter",True)
-    g.add(center,inward,False,"orient",True)
+    g.add(center,dirs[-1],True,"recenter",True)
+    g.add(center,inward,True,"orient",True)
     for z in HOLE_DEPTH_MM-_steps(HOLE_DEPTH_MM,HOLE_OUT_STEP_MM):
-        if z!=HOLE_DEPTH_MM:g.add(entry+z*inward,inward,False,"withdraw",True)
+        if z!=HOLE_DEPTH_MM:g.add(entry+z*inward,inward,True,"withdraw",True)
     return g.result(radius_mm=float(r),axis=inward,center_mm=center,
         entrance_mm=entry,depth_mm=HOLE_DEPTH_MM,tilt_from_orbit_plane_deg=90.-HOLE_PREVIEW_TILT_FROM_AXIS_DEG,
         tilt_from_bore_axis_deg=HOLE_PREVIEW_TILT_FROM_AXIS_DEG,geometry_only=True,
