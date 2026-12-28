@@ -72,19 +72,53 @@ def generate_sparse_controls(vertices,faces,labels,allowed,selected,profile,spac
         profile,spacing,surface_groups,methods,hole_entry_views,stop,progress_callback,side_view=side_view,side_conveyor=side_conveyor,side_pattern=side_pattern,tilt_deg=tilt_deg)
     consumed={p for g in guides for p in g["surface_ids"]}
     regular=[p for p in selected if p in groups and p not in consumed]
+
+    # All Hole/Flange patches in this ATX selection share one method group ID.
+    # Special guides already own their merged method ID; standard internal
+    # circular-bore patches receive one new ID across all selected patches.
+    def method_for_surface(value):
+        value=str(value).strip().lower().replace("-","_").replace(" ","_")
+        if value in ("hole","bore","internal","internal_bore","internal_circular","hole_method"):
+            return "hole"
+        if value in ("flange","flange_side","flange_face","flange_method"):
+            return "flange"
+        return None
+
+    method_group_ids={}
+    for guide in guides:
+        method=method_for_surface(guide["kind"])
+        if method in ("hole","flange"):
+            gid=int(guide["group_id"])
+            if method in method_group_ids and method_group_ids[method]!=gid:
+                raise ValueError(f"ATX {method.title()} guides must share one method group ID.")
+            method_group_ids[method]=gid
+    next_method_group=max((int(g) for g in groups.values()),default=0)+1
+    for patch in regular:
+        method=method_for_surface(design_methods.get(patch,methods.get(patch,"")))
+        if method not in ("hole","flange"):
+            continue
+        if method in method_group_ids:
+            raise ValueError(
+                f"ATX cannot mix special and standard {method.title()} guides in one method group. "
+                "Select one continuous guide representation and regenerate."
+            )
+        method_group_ids[method]=next_method_group
+        groups[patch]=next_method_group
+        next_method_group+=1
+
     geometry={"strokes":[],"rejected":{},"coverage":{"patches":{}}}
     if regular:
         geometry,*_=generate_standard_geometry(vertices,faces,labels,allowed,regular,profile,spacing,
-        cancel=stop,progress_callback=progress_callback,methods={p:methods[p] for p in regular},
+        cancel=stop,progress_callback=progress_callback,methods={p:design_methods[p] for p in regular},
         geometry_tilt_deg=tilt_deg,surface_groups={p:groups[p] for p in regular},side_vertical=side_vertical)
     poses=standard_controls(geometry,groups)
     for p in special_poses:
         p["pose_id"]=len(poses)+1
         poses.append(p)
+    geometry["effective_surface_groups"]=groups
+    geometry["effective_surface_methods"]=design_methods
     if guides:
         geometry["special_guides"]=guides
-        geometry["effective_surface_groups"]=groups
-        geometry["effective_surface_methods"]=design_methods
     if not poses:raise ValueError("Standard waypoint generation produced no checked surface controls.")
     geometry_callback(geometry)
     for patch in selected:
