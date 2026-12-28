@@ -89,6 +89,8 @@ class SpecialPatterns(unittest.TestCase):
             result=build_standard_target_preview(v,f,labels,np.ones(len(f),bool),[1],PROFILE,5.,
                 threading.Event(),surface_groups={1:4},methods={1:"hole"},hole_entry_views={1:entry_view})
         route=result["special_paths"][0]
+        self.assertTrue(route["spray_on"].all())
+        self.assertTrue(result["spray_on"].all())
         self.assertEqual(result["special_control_count"],len(route["control_indices"]))
         self.assertTrue(route["geometry_only"])
         self.assertTrue(route["gun_checked"])

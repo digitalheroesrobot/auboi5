@@ -512,7 +512,7 @@ def selected_hole_entrance(bore, view, patch):
 
 
 def _hole_orbit(patch, entry, inward, basis, r, spacing, event, available_depth):
-    """Original exact insertion, 10° orbit, recenter and withdrawal."""
+    """Continuous spray through insertion, 10° orbit, recenter and withdrawal."""
     center=entry+HOLE_DEPTH_MM*inward
     tilt=math.radians(HOLE_PREVIEW_TILT_FROM_AXIS_DEG)
     n=max(144,int(math.ceil(2*math.pi*r/min(2.5,spacing))))
@@ -524,18 +524,18 @@ def _hole_orbit(patch, entry, inward, basis, r, spacing, event, available_depth)
     dirs=math.cos(tilt)*inward+math.sin(tilt)*radial
     g=Guide("hole",patch,{patch})
     for z in _steps(HOLE_DEPTH_MM,HOLE_IN_STEP_MM):
-        g.add(entry+z*inward,inward,False,"insert",True)
-    g.add(center,dirs[0],False,"orient",True)
-    g.add(center+r*radial[0],dirs[0],False,"extend",True)
+        g.add(entry+z*inward,inward,True,"insert",True)
+    g.add(center,dirs[0],True,"orient",True)
+    g.add(center+r*radial[0],dirs[0],True,"extend",True)
     sparse=max(12,int(math.ceil(2*math.pi*r/max(20.,6*spacing))))
     controls=set(np.linspace(0,n,sparse+1).round().astype(int))
     for k,(u,a) in enumerate(zip(radial,dirs)):
         _check(event)
         g.add(center+r*u,a,True,"ring",k in controls)
-    g.add(center,dirs[-1],False,"recenter",True)
-    g.add(center,inward,False,"orient",True)
+    g.add(center,dirs[-1],True,"recenter",True)
+    g.add(center,inward,True,"orient",True)
     for z in HOLE_DEPTH_MM-_steps(HOLE_DEPTH_MM,HOLE_OUT_STEP_MM):
-        if z!=HOLE_DEPTH_MM:g.add(entry+z*inward,inward,False,"withdraw",True)
+        if z!=HOLE_DEPTH_MM:g.add(entry+z*inward,inward,True,"withdraw",True)
     return g.result(radius_mm=float(r),axis=inward,center_mm=center,
         entrance_mm=entry,depth_mm=HOLE_DEPTH_MM,tilt_from_orbit_plane_deg=90.-HOLE_PREVIEW_TILT_FROM_AXIS_DEG,
         tilt_from_bore_axis_deg=HOLE_PREVIEW_TILT_FROM_AXIS_DEG,geometry_only=True,

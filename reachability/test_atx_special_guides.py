@@ -29,6 +29,9 @@ class ATXSpecialGuides(unittest.TestCase):
         poses,_=generate_sparse_controls(v,f,l,allowed,[patch_id],PROFILE,5.,**args)
         g=geometry[0]
         guide=g["special_guides"][0]
+        if kind=="hole":
+            self.assertTrue(np.all(guide["spray_on"]))
+            self.assertTrue(all(p["spray_on"] for p in poses))
         for k in ("nozzle_mm","direction","quat_xyzw","spray_on","control_indices","phases"):
             np.testing.assert_array_equal(guide[k],exact[k])
         n=len(poses)
@@ -56,6 +59,7 @@ class ATXSpecialGuides(unittest.TestCase):
         np.testing.assert_array_equal([r["nozzle_point_product"] for r in dense],exact["nozzle_mm"])
         np.testing.assert_array_equal([r["quaternion_product_xyzw"] for r in dense],exact["quat_xyzw"])
         np.testing.assert_array_equal([r["spray_on"] for r in dense],exact["spray_on"])
+        if kind=="hole":self.assertTrue(all(r["spray_on"] for r in dense))
         self.assertEqual([r["_atx_special_phase"] for r in dense],exact["phases"])
         # Persist no private guide — reconstruct it deterministically from CAD and view.
         with tempfile.TemporaryDirectory() as temp:
