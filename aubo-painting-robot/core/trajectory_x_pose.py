@@ -48,10 +48,13 @@ def standard_controls(geometry,surface_groups):
         indexes=sorted({real[0],real[-1],*(i for i in stroke["control_indices"] if points[i]["face"]>=0)})
         for i in indexes:
             p=points[i]
-            poses.append(dict(pose_id=len(poses)+1,surface_id=patch,group_id=int(surface_groups[patch]),
+            pose=dict(pose_id=len(poses)+1,surface_id=patch,group_id=int(surface_groups[patch]),
                 face=int(p["face"]),nozzle_mm=np.asarray(p["nozzle"]).tolist(),
                 surface_mm=np.asarray(p["surface"]).tolist(),quat_xyzw=np.asarray(p["quat"]).tolist(),
-                standard_stroke_index=si,standard_point_index=i))
+                standard_stroke_index=si,standard_point_index=i)
+            if stroke.get("internal") or str(stroke.get("pattern","")).startswith("internal_"):
+                pose["hole_route"]=True
+            poses.append(pose)
     return poses
 
 
