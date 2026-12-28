@@ -39,16 +39,18 @@ def job(path,report,spec,station,base,bases,product,motion,maximum):
     current=product[0,3]
     start=transform.copy()
     start[:3,3]+=axis*(x[0]-current)
-    plan=dict(status="F6_CHECKED_SPLINE",robot=station,world_x_m=x[0],frame=spec["base"],
+    hole=path.get("hole_guide") is True
+    distance_key="nearest_cad_mm" if hole else "spray_mm"
+    plan=dict(status="F6_HOLE_SPLINE" if hole else "F6_CHECKED_SPLINE",robot=station,world_x_m=x[0],frame=spec["base"],
               joint_names=list(spec["joints"]),model_signature=_chain(spec)[1],
               robot_model_sha256=report["robot_model_sha256"],workplace_sha256=report["workplace_sha256"],
               f_preflight=dict(at2_passed=True,at3_samples=report["at3_samples"]),
-              sections=[dict(time_s=t,joints_rad=report["joints_rad"],spray_mm=path["spray_mm"])])
+              sections=[dict(time_s=t,joints_rad=report["joints_rad"],**{distance_key:path[distance_key]})])
     group=dict(group_id=1,selected_x_m=x[0],validated_job=dict(source_records=rows,
                plan=plan,approved_tilt_deg=0.,robot_product_transform=start))
     settings=dict(conveyor=speed/1000.,axis=axis,current_x=current,
                   x_min=motion["workspace_x_min_m"],x_max=motion["workspace_x_max_m"],
-                  paint_speed=min(350.,maximum)/1000.,nominal_mm=float(np.median(path["spray_mm"])),
+                  paint_speed=min(350.,maximum)/1000.,nominal_mm=float(np.median(path[distance_key])),
                   scale=.001,velocity_scale=1.,acceleration_scale=1.)
     if "flange_standoff_mm" in path:
         settings["nominal_mm"]=float(path["flange_standoff_mm"])
@@ -81,6 +83,7 @@ def prepare(path,report,spec,station,base,bases,product,motion,maximum,vertices,
     checked=dict(display_mm=1000*world,world_quat_xyzw=turns.as_quat(),met=True)
     if "flange_standoff_mm" in path:
         checked["flange_standoff_mm"]=path["flange_standoff_mm"]
+    if path.get("hole_guide"):checked["hole_guide"]=True
     clearance(checked,product,surface,stop)
     if not checked["met"] or gun_test(checked,product,surface,stop).any():
         raise ValueError("AT4 dense samples failed F spray or gun clearance")

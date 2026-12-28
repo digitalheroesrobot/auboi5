@@ -354,16 +354,22 @@ class FlangeScope(QDialog):
     def __init__(self,ctx,data,parent):
         super().__init__(parent)
         self.ctx,self.data=ctx,data
-        self.setWindowTitle("F6 · Circular flange · Simulation only")
+        self.hole=data.get("status")=="HOLE_INSPECTION"
+        if self.hole:self.export_name="F_hole_AT4.csv"
+        self.setWindowTitle("F6 · Hole · Simulation only" if self.hole else "F6 · Circular flange · Simulation only")
         self.resize(1050,760)
         layout=QVBoxLayout(self)
         def label(message):
             widget=QLabel(message)
             widget.setWordWrap(True)
             layout.addWidget(widget)
-        label(f"{data['robot_name']} · {data['rings']} rings · Standoff {data['standoff_mm']:.2f} mm"
-              f" · Sampled guide coverage {data['sampled_coverage_percent']:.2f}%"
-              f" · {data['represented_area_mm2']:,.1f} / {data['selected_area_mm2']:,.1f} mm²")
+        if self.hole:
+            label(f"{data['robot_name']} · {len(data['holes'])} bore(s) · 25 mm insertion · 10° orbit"
+                  " · Gun clearance checked on guides · Coating coverage not evaluated")
+        else:
+            label(f"{data['robot_name']} · {data['rings']} rings · Standoff {data['standoff_mm']:.2f} mm"
+                  f" · Sampled guide coverage {data['sampled_coverage_percent']:.2f}%"
+                  f" · {data['represented_area_mm2']:,.1f} / {data['selected_area_mm2']:,.1f} mm²")
         path=data.get("trajectory")
         report=data.get("six") or {}
         stages=report.get("stages",{})
@@ -386,7 +392,8 @@ class FlangeScope(QDialog):
             label(data["at4"]["paint_summary"])
         else:
             label("Export blocked · "+str(data.get("reason",report.get("scene","No validated path"))))
-        label("Yellow · product-relative TCP guide     Green · sampled coverage     Red · missed surface")
+        label("Yellow · product-relative TCP guide · insertion, orbit and withdrawal" if self.hole else
+              "Yellow · product-relative TCP guide     Green · sampled coverage     Red · missed surface")
         tabs=QTabWidget()
         layout.addWidget(tabs,1)
         self.plot=QtInteractor(self)
@@ -396,16 +403,20 @@ class FlangeScope(QDialog):
         faces=np.asarray(ctx["faces"],int)
         mesh=pv.PolyData(world(ctx["vertices"]),np.c_[np.full(len(faces),3),faces].ravel())
         self.plot.add_mesh(mesh,color="lightgrey",opacity=.32)
-        covered=data["coverage_owner_index"]>=0
-        for mask,color in ((covered,"#37cc8e"),(~covered,"#fa5252")):
-            if mask.any():
-                self.plot.add_points(world(data["coverage_surface_mm"][mask]),color=color,point_size=3)
+        if not self.hole:
+            covered=data["coverage_owner_index"]>=0
+            for mask,color in ((covered,"#37cc8e"),(~covered,"#fa5252")):
+                if mask.any():
+                    self.plot.add_points(world(data["coverage_surface_mm"][mask]),color=color,point_size=3)
         for line in ([path["display_mm"]] if path else map(world,data["guides"])):
             self.plot.add_mesh(pv.lines_from_points(line),color="gold",line_width=3)
         self.plot.reset_camera()
         diagnostics=QPlainTextEdit()
         diagnostics.setReadOnly(True)
-        lines=[f"{key} · {state(value)}" for key,value in stages.items()]
+        lines=[f"Hole {g['surface_id']} · orbit Ø {g['diameter_mm']:.2f} mm · "
+               f"entry {np.round(g['entrance_mm'],2)} mm · inward {np.round(g['axis'],4)}"
+               for g in data.get("holes",[])]
+        lines.extend(f"{key} · {state(value)}" for key,value in stages.items())
         for key in ("first_break","peak_step_deg","margin_deg","velocity_ratio","acceleration_ratio",
                     "collision_cause","checked_samples","total_samples","robot_collision","robot_intervals"):
             if key in report:
@@ -425,11 +436,15 @@ class FlangeScope(QDialog):
         layout.addWidget(close)
 
     def save_inspection(self):
-        path,_=QFileDialog.getSaveFileName(self,"Flange inspection","F_flange_inspection.npz","NPZ (*.npz)")
+        name="F_hole_inspection.npz" if self.hole else "F_flange_inspection.npz"
+        path,_=QFileDialog.getSaveFileName(self,"F6 inspection",name,"NPZ (*.npz)")
         if not path:return
         if not path.lower().endswith(".npz"):path+=".npz"
         try:
-            from core.flange_auto import save_inspection
+            if self.hole:
+                from core.hole_auto import save_inspection
+            else:
+                from core.flange_auto import save_inspection
             save_inspection(path,self.ctx,self.data)
         except (OSError,TypeError,ValueError) as exc:
             QMessageBox.warning(self,"Inspection save failed",str(exc))

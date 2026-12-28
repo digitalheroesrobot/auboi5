@@ -55,35 +55,42 @@ def sample(curve,product,duration):
     return elapsed,display,frames
 
 
-def schedules(curve,product,base,config,model,limits,stop,progress,meter=None):
+def schedules(curve,product,base,config,model,limits,stop,progress,meter=None,*,hole=False):
+    sampler=sample
+    name="Flange"
+    if hole:
+        from core.hole_auto import sample_holes as sampler
+        name="Hole"
     motion,requested,maximum=config
     speed=float(motion["workspace_conveyor_speed_mm_s"])
     lo,hi=[1000*motion["workspace_x_"+k+"_m"] for k in ("min","max")]
     nominal=min(requested,maximum,350.)
     if not np.isfinite([speed,lo,hi,nominal]).all() or speed<=0 or nominal<=0 or hi<=lo:
-        raise ValueError("Invalid flange speed or conveyor window.")
+        raise ValueError("Invalid painting speed or conveyor window.")
     duration=curve[0]/nominal
     if duration*speed>hi-lo:
         raise ValueError("Circular painting time exceeds the conveyor window.")
     # Centre the actual TCP envelope on the shoulder, then try nearby stations.
-    _,display,_=sample(curve,product,duration)
+    _,display,_=sampler(curve,product,duration)
     centre=1000*(base[0,3]+product[0,3])-(display[:,0].max()+display[:,0].min())/2
     for offset in OFFSETS:
         stop()
         for roll in (meter.rolls(ROLLS) if meter else ROLLS):
-            if meter:meter.begin(f"flange X offset {offset:.0f} mm · roll {roll}°")
+            if meter:meter.begin(f"{name} X offset {offset:.0f} mm · roll {roll}°")
             dt=duration
             for _ in range(5):
                 stop()
                 if dt*speed>hi-lo or dt>299.99:
                     break
-                elapsed,display,frames=sample(curve,product,dt)
+                elapsed,display,frames=sampler(curve,product,dt)
                 start=np.clip(centre+offset-speed*dt/2,lo,hi-speed*dt)
                 x=start+speed*elapsed
                 world=display.copy()
                 world[:,0]+=x-product[0,3]*1000
                 points=(world/1000-base[:3,3])@base[:3,:3]
-                target=aimed_frames(model,points,base[:3,:3].T@frames,roll)
+                local=base[:3,:3].T@frames
+                target=(local@Rotation.from_euler("z",roll,degrees=True).as_matrix()
+                        if hole else aimed_frames(model,points,local,roll))
                 stretch=np.inf
                 offered=False
                 for joints,load in ranked(model,points,target,elapsed,limits,stop):
@@ -94,7 +101,7 @@ def schedules(curve,product,base,config,model,limits,stop,progress,meter=None):
                         if offered:
                             continue
                         offered=True
-                        progress(f"[Flange] X {start:.1f} mm · roll {roll}° · {dt:.3f} s")
+                        progress(f"[{name}] X {start:.1f} mm · roll {roll}° · {dt:.3f} s")
                         yield dict(time_s=(x-lo)/speed,origin_x_mm=x,display_mm=display,
                             world_mm=world,world_quat_xyzw=Rotation.from_matrix(base[:3,:3]@target).as_quat(),
                             spray_on=np.ones(len(x),bool),met=True,rescheduled=True,executable=False)
@@ -142,18 +149,28 @@ def _inspect(result,routes,vertices,faces,profile,openings,product,robot_base,ve
     from core.side_replay import prepare
     from Axial_IK import AxialIK
     from D1_Vertical import limits
-    surface=VTKSurface(np.asarray(vertices),np.asarray(faces),profile,1.,solid_gun=True)
+    hole=result["status"]=="HOLE_INSPECTION"
+    padding=max(g["gun_clearance_mm"]+g["interpolation_margin_mm"] for g in routes) if hole else 0.
+    surface=VTKSurface(np.asarray(vertices),np.asarray(faces),profile,1.,solid_gun=True,
+                       envelope_padding_mm=padding)
     surface.flange_openings=openings
-    curve=guide_curve(routes)
+    if hole:
+        from core.hole_auto import hole_curve
+        curve=hole_curve(routes)
+    else:
+        curve=guide_curve(routes)
     workspace=Path(__file__).resolve().parents[2]
     spec,_=load_model(workspace)
     model=AxialIK(spec["urdf"],spec["base"],spec["tip"],spec["joints"])
     motion,_,maximum=vertical_config
     reason="No continuous IK route within joint limits and conveyor window"
     meter=SearchProgress(progress,len(OFFSETS)*len(ROLLS))
-    for path in schedules(curve,product,robot_base,vertical_config,model,limits(spec),stop,progress,meter):
+    for path in schedules(curve,product,robot_base,vertical_config,model,limits(spec),stop,progress,meter,hole=hole):
         if not meter.unique(path):continue
-        path["flange_standoff_mm"]=distance
+        if hole:
+            path["hole_guide"]=True
+        else:
+            path["flange_standoff_mm"]=distance
         result.update(trajectory=path,six=None)
         clearance(path,product,surface,stop)
         if not path["met"]:

@@ -269,12 +269,16 @@ class StandardWaypointDialog(QDialog):
         self.auto_faces=False
         self.auto_button=None
         self.flange_export=False
+        self.hole_analysis=False
         if allow_special_patterns and allow_side_surface:
             self.auto_button=buttons.addButton("F · Analyse selected sides",QDialogButtonBox.ActionRole)
             self.auto_button.clicked.connect(self.analyse_selected_faces)
             self.flange_button=buttons.addButton("F6 · Analyse circular flange",QDialogButtonBox.ActionRole)
             self.flange_button.setToolTip("Select Circular Flange front faces only. Review geometry and AT2–AT4 before exporting RViz files.")
             self.flange_button.clicked.connect(self.export_circular_flange)
+            self.hole_button=buttons.addButton("F6 · Analyse holes",QDialogButtonBox.ActionRole)
+            self.hole_button.setToolTip("Select inner bores from their entrance views. Keep the 25 mm insertion and 10° orbit.")
+            self.hole_button.clicked.connect(self.analyse_holes)
         for button in buttons.buttons():
             button.installEventFilter(self)
         buttons.accepted.connect(self.accept); buttons.rejected.connect(self.reject)
@@ -410,6 +414,10 @@ class StandardWaypointDialog(QDialog):
 
     def selected(self):
         return {patch for patch,item in self.items.items() if item.checkState()==Qt.Checked}
+
+    def analyse_holes(self):
+        self.hole_analysis=True
+        self.accept()
 
     def export_circular_flange(self):
         self.flange_export=True
@@ -584,6 +592,7 @@ class StandardWaypointDialog(QDialog):
         self.summary.setText(message)
         self.ok.setEnabled(valid)
         if self.auto_button is not None:
+            self.hole_button.setEnabled(valid and set(self.selected_methods().values())=={"hole"})
             self.flange_button.setEnabled(valid and set(self.selected_methods().values())=={"flange"})
             self.auto_button.setEnabled(any(m not in ("flange","flange_side","hole")
                                             for m in self.selected_methods().values()))

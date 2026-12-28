@@ -22,6 +22,19 @@ def clearance(path,frame,surface,stop):
         openings=getattr(surface,"flange_openings",())
         from core.flange_openings import opening_depth
     local=(path["display_mm"]-1000*frame[:3,3])@frame[:3,:3]
+    if path.get("hole_guide"):
+        # The near-axial gun can point through an open bore. Check the
+        # expanded solid assembly via gun_test, not a side-surface ray.
+        nearest=np.empty(len(local))
+        for i,p in enumerate(local):
+            if i%64==0:stop()
+            nearest[i]=surface.closest_point(p)[2]
+        if not len(local) or not np.isfinite(nearest).all():
+            raise ValueError("Invalid Hole CAD distance")
+        path.update(nearest_cad_mm=nearest,too_close=nearest<=0,too_far=np.zeros(len(local),bool),
+                    bad_spray=np.zeros(len(local),bool),status="HOLE_GEOMETRY")
+        path["met"]=bool(path["met"] and np.all(nearest>0))
+        return
     d=np.empty(len(local))
     ray=np.full(len(local),np.nan)
     crossed=np.zeros(len(local),bool)
@@ -58,6 +71,19 @@ def gun_test(path,frame,surface,stop):
     for i,(point,axis) in enumerate(zip(local,axes)):
         if i%32==0:stop()
         blocked[i]=surface.collides(point,axis)
+        if i and path.get("hole_guide") and not blocked[i]:
+            from core.standard_special_patterns import HOLE_COLLISION_STEP_MM,HOLE_COLLISION_ANGLE_DEG
+            angle=np.degrees(np.arccos(np.clip(axis@axes[i-1],-1.,1.)))
+            steps=int(np.ceil(max(np.linalg.norm(point-local[i-1])/HOLE_COLLISION_STEP_MM,
+                                  angle/HOLE_COLLISION_ANGLE_DEG)))
+            for k in range(1,steps):
+                stop()
+                u=k/steps
+                direction=axes[i-1]*(1-u)+axis*u
+                if np.linalg.norm(direction)<1e-9 or surface.collides(
+                        local[i-1]*(1-u)+point*u,direction/np.linalg.norm(direction)):
+                    blocked[i]=True
+                    break
     return blocked
 
 
@@ -191,6 +217,7 @@ def _validate(path,frame,base,surface,profile,vertices,faces,name,event,stop,pro
             mid=midpoints(path,spline,model,base,frame,stop)
             if "flange_standoff_mm" in path:
                 mid["flange_standoff_mm"]=path["flange_standoff_mm"]
+            if path.get("hole_guide"):mid["hole_guide"]=True
             clearance(mid,frame,surface,stop)
             stages["6-1"]=stages["6-1"] and mid["met"]
             out["bad_distance_intervals"]=np.flatnonzero(mid["bad_spray"]|mid["too_close"]|mid["too_far"])

@@ -1148,9 +1148,14 @@ def f_side_item(group,job,source,transform,x,settings,model,timing,stop):
     section=job["plan"]["sections"][0]
     t=np.asarray(section["time_s"],float)
     q=np.asarray(section["joints_rad"],float)
-    distance=np.asarray(section["spray_mm"],float)
+    hole=job["plan"].get("status")=="F6_HOLE_SPLINE"
+    distance=np.asarray(section["nearest_cad_mm" if hole else "spray_mm"],float)
     low,high=80.,150.
-    if "flange_standoff_mm" in job["plan"]:
+    if hole:
+        if "flange_standoff_mm" in job["plan"] or np.any(distance<=0):
+            raise PlanRejected("Invalid Hole CAD clearance")
+        low,high=0.,np.inf
+    elif "flange_standoff_mm" in job["plan"]:
         nominal=float(job["plan"]["flange_standoff_mm"])
         if not np.isfinite(nominal) or nominal<50 or nominal!=settings["nominal_mm"]:
             raise PlanRejected("Inconsistent circular flange standoff")
@@ -1221,7 +1226,7 @@ def prepare(groups, model, limits, settings, stop, log=lambda _:None, *, footpri
         if any(int(r.get("_repeat_count",1))!=1 or not r.get("spray_on",True) for r in source):
             raise PlanRejected("AT4 does not yet support repeated or explicit spray-off source strokes")
         timing=atx_timing(source,x,settings)
-        if job["plan"].get("status")=="F6_CHECKED_SPLINE":
+        if job["plan"].get("status") in ("F6_CHECKED_SPLINE","F6_HOLE_SPLINE"):
             if len(groups)!=1 or aubo_context() is None:
                 raise PlanRejected("F requires a single AUBO side group")
             prepared.append(f_side_item(g["group_id"],job,source,transform,x,settings,model,timing,stop))
