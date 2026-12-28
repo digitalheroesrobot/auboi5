@@ -465,8 +465,11 @@ def sparse_group_records(route,factor,actor,reference_speed,signature):
         points.append(dict(nozzle=p["nozzle_mm"],surface=p["surface_mm"],normal=n,quat=q,
                            face=p["face"],patch_id=p["surface_id"]))
     raw_strokes=route.get("_standard_strokes") or []
-    internal_route=any(s.get("internal") or str(s.get("pattern","")).startswith("internal_")
-                       for s in raw_strokes)
+    internal_flags=[bool(s.get("internal") or str(s.get("pattern","")).startswith("internal_"))
+                    for s in raw_strokes]
+    if any(internal_flags) and not all(internal_flags):
+        raise ValueError("ATX route mixes internal-bore and exterior strokes; use separate methods.")
+    internal_route=bool(internal_flags) and all(internal_flags)
     stroke=dict(points=points,patch_id=points[0]["patch_id"],surface_group_id=route["group"],
                 recommended_world_x_m=route["start_x_m"])
     if internal_route:
