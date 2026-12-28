@@ -1994,74 +1994,67 @@ class ProductViewer(QWidget):
                 if group_id < 1:
                     raise ValueError(f"Line {row_number}: group_id must be a positive integer.")
                 pose_fields = [str(row.get(key, "") or "").strip() for key in required[1:8]]
-                if state_text == "0":
-                    if any(pose_fields):
-                        raise ValueError(
-                            f"Line {row_number}: spray-OFF rows must leave x,y,z,qx,qy,qz,qw empty."
-                        )
-                    parsed.append({"spray_on": False, "pose": None, "group_id": group_id})
-                else:
-                    if not all(pose_fields):
-                        raise ValueError(
-                            f"Line {row_number}: spray-ON rows require x,y,z and qx,qy,qz,qw."
-                        )
-                    pose_values = np.asarray([float(value) for value in pose_fields], dtype=np.float64)
-                    if not np.all(np.isfinite(pose_values)):
-                        raise ValueError(f"Line {row_number}: pose values must be finite.")
-                    quaternion_robot = pose_values[3:7]
-                    # CSV positions are meters; the inverse selected-robot
-                    # transform returns the pose in product CAD coordinates.
-                    nozzle_product_m, quaternion_product = (
-                        inverse_transform_pose(
-                            T_BT, pose_values[:3], quaternion_robot
-                        )
+                if not all(pose_fields):
+                    raise ValueError(
+                        f"Line {row_number}: spray-ON rows require x,y,z and qx,qy,qz,qw."
                     )
-                    nozzle_product = nozzle_product_m / scale_to_m
-                    rotation_product = Rotation.from_quat(
-                        quaternion_product
-                    ).as_matrix()
-                    # The nozzle tool's local +Z axis IS the spray direction.
-                    direction_product = (
-                        rotation_product @ np.array([0.0, 0.0, 1.0], dtype=np.float64)
+                pose_values = np.asarray([float(value) for value in pose_fields], dtype=np.float64)
+                if not np.all(np.isfinite(pose_values)):
+                    raise ValueError(f"Line {row_number}: pose values must be finite.")
+                quaternion_robot = pose_values[3:7]
+                # CSV positions are meters; the inverse selected-robot
+                # transform returns the pose in product CAD coordinates.
+                nozzle_product_m, quaternion_product = (
+                    inverse_transform_pose(
+                        T_BT, pose_values[:3], quaternion_robot
                     )
-                    direction_product /= max(float(np.linalg.norm(direction_product)), 1e-12)
-                    # The spray ray starts at the nozzle and travels along
-                    # +Z-tool/spray_direction until it reaches the surface.
-                    hole_route = bool(row.get("_hole_route"))
-                    surface_product = (nozzle_product.copy() if hole_route else
-                        nozzle_product + direction_product * (float(row["_recorded_mm"])/mm_factor))
-                    nozzle_world = (transform @ np.append(nozzle_product, 1.0))[:3]
-                    surface_world = (transform @ np.append(surface_product, 1.0))[:3]
-                    direction_world = product_rotation @ direction_product
-                    direction_world /= max(float(np.linalg.norm(direction_world)), 1e-12)
-                    normal_world = -direction_world
-                    normal_product = -direction_product
-                    cell_id = -1 if hole_route else int(
-                        self._interactive_spray_surface.find_closest_cell(surface_product)
+                )
+                nozzle_product = nozzle_product_m / scale_to_m
+                rotation_product = Rotation.from_quat(
+                    quaternion_product
+                ).as_matrix()
+                # The nozzle tool's local +Z axis IS the spray direction.
+                direction_product = (
+                    rotation_product @ np.array([0.0, 0.0, 1.0], dtype=np.float64)
+                )
+                direction_product /= max(float(np.linalg.norm(direction_product)), 1e-12)
+                # The spray ray starts at the nozzle and travels along
+                # +Z-tool/spray_direction until it reaches the surface.
+                hole_route = bool(row.get("_hole_route"))
+                surface_product = (nozzle_product.copy() if hole_route else
+                    nozzle_product + direction_product * (float(row["_recorded_mm"])/mm_factor))
+                nozzle_world = (transform @ np.append(nozzle_product, 1.0))[:3]
+                surface_world = (transform @ np.append(surface_product, 1.0))[:3]
+                direction_world = product_rotation @ direction_product
+                direction_world /= max(float(np.linalg.norm(direction_world)), 1e-12)
+                normal_world = -direction_world
+                normal_product = -direction_product
+                cell_id = -1 if hole_route else int(
+                    self._interactive_spray_surface.find_closest_cell(surface_product)
+                )
+                if cell_id < 0 and not hole_route:
+                    raise ValueError(
+                        f"Line {row_number}: pose could not be associated with the loaded CAD surface."
                     )
-                    if cell_id < 0 and not hole_route:
-                        raise ValueError(
-                            f"Line {row_number}: pose could not be associated with the loaded CAD surface."
-                        )
-                    pose = {
-                        "nozzle_point_world": nozzle_world,
-                        "surface_point_world": surface_world,
-                        "surface_normal_world": normal_world,
-                        "spray_direction_world": direction_world,
-                        "nozzle_point_product": nozzle_product,
-                        "surface_point_product": surface_product,
-                        "surface_point_source": "HOLE_INSERTION_PLANE" if hole_route else "INFERRED_FROM_IMPORTED_POSE",
-                        "_hole_route": hole_route,
-                        "surface_normal_product": normal_product,
-                        "spray_direction_product": direction_product,
-                        "nozzle_quaternion_product_xyzw": (
-                            quaternion_product / max(float(np.linalg.norm(quaternion_product)), 1e-12)
-                        ),
-                        "face_index": cell_id,
-                        "cell_id": cell_id,
-                    }
-                    pose["_painting_method"] = row.get("_painting_method", "exterior")
-                    parsed.append({"spray_on": True, "pose": pose, "group_id": group_id})
+                pose = {
+                    "nozzle_point_world": nozzle_world,
+                    "surface_point_world": surface_world,
+                    "surface_normal_world": normal_world,
+                    "spray_direction_world": direction_world,
+                    "nozzle_point_product": nozzle_product,
+                    "surface_point_product": surface_product,
+                    "surface_point_source": "HOLE_INSERTION_PLANE" if hole_route else "INFERRED_FROM_IMPORTED_POSE",
+                    "_hole_route": hole_route,
+                    "surface_normal_product": normal_product,
+                    "spray_direction_product": direction_product,
+                    "nozzle_quaternion_product_xyzw": (
+                        quaternion_product / max(float(np.linalg.norm(quaternion_product)), 1e-12)
+                    ),
+                    "face_index": cell_id,
+                    "cell_id": cell_id,
+                }
+                pose["_painting_method"] = row.get("_painting_method", "exterior")
+                parsed.append({"spray_on": True, "pose": pose, "group_id": group_id})
         except (
             ValueError, TypeError, KeyError, IndexError, ImportError,
             OSError, RuntimeError, np.linalg.LinAlgError
@@ -2436,7 +2429,8 @@ class ProductViewer(QWidget):
                     return False
                 seen.add(sid)
                 previous = sid
-        # Negative IDs are spray-OFF transition markers, not spray groups.
+        # All imported physical waypoints are SPRAY ON. Legacy zero-pose
+        # markers are discarded before this route reaches the editor.
         stroke_count = len({
             int(record["group_id"])
             for record in records
