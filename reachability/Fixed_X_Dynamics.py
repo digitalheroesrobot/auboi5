@@ -237,7 +237,13 @@ def certify(node,start,section,limits,speed,sample_validator=None,lead_sample_va
                                             and lead_sample_validator is not None else
                                             (sample_validator or lead_sample_validator) if candidate.get("speed_profile") in (SIDE_ADAPTIVE_PROFILE,EXTERIOR_ADAPTIVE_PROFILE) else sample_validator))
             try:
-                if exterior_window is not None and exterior_clock is not None:
+                if (exterior_window is not None and isinstance(exterior_clock,dict)
+                        and exterior_clock.get("kind")=="FLANGE_CIRCLE_RATE_PROFILE"):
+                    from Flange_Clock import retime_profile
+                    plan=retime_profile(segment["positions"],model,v,a,paint_speed=speed,
+                        window=exterior_window[0],maximum_speed=exterior_window[1],jerk=j,
+                        geometry_check=geometry_check,stop=node.check_stop,profile=exterior_clock)
+                elif exterior_window is not None and exterior_clock is not None:
                     plan=retime_exterior_window(segment["positions"],model,v,a,paint_speed=speed,
                         window=exterior_window[0],maximum_speed=exterior_window[1],jerk=j,
                         geometry_check=geometry_check,stop=node.check_stop,preferred_clock=exterior_clock)
@@ -782,6 +788,32 @@ def _certify_at_speed(node,start,targets,result,method=None,*,optimize=True):
                             if (np.max(np.linalg.norm(poses[:,:3]-reference[:,:3],axis=1))>1e-5
                                     or np.max(np.linalg.norm(np.asarray([r[:,2] for _,r,*_ in fk])-axes,axis=1))>1e-4):
                                 raise PlanRejected("Exterior continuity deviates from selected TCP or spray axis")
+                            flange_rows=[t.row_index for t in targets]
+                            is_flange=bool(flange_rows) and all(
+                                getattr(node,"fixed_x_route_methods",{}).get(i)=="FLANGE_FACE"
+                                for i in flange_rows)
+                            if is_flange:
+                                slot=_exterior_adaptive_window(model,node,flange_rows,speed)
+                                if slot is not None:
+                                    from Flange_Clock import propose_profile
+                                    profile=propose_profile(q,poses[:,:3],v,a,slot[0],slot[1],node.check_stop)
+                                    if profile is not None:
+                                        node.get_logger().info(
+                                            f"[AT2] Flange circle clock proposal: minimum "
+                                            f"{profile['minimum_time_s']:.3f}s, assigned {slot[0]:.3f}s, "
+                                            f"peak acceleration ratio {profile['peak_joint_acceleration_ratio']:.3f}")
+                                        try:
+                                            candidate=_live_smoothed_candidate(node,start,targets,reference,q,poses,
+                                                distance,np.zeros(len(reference)),limits,speed,hole=False,
+                                                strict_bore=False,exterior_clock=profile)
+                                            node.get_logger().info(
+                                                "[AT2] Flange circle path-preserving C2 timing certified")
+                                            return candidate,candidate[3],None
+                                        except (PlanRejected,TimeoutError) as exc:
+                                            node.get_logger().info(f"[AT2] Flange circle clock rejected: {exc}")
+                                    else:
+                                        node.get_logger().info(
+                                            "[AT2] No collocation-certified flange clock fits the fixed ATX slot")
                             candidate=_live_smoothed_candidate(node,start,targets,reference,q,poses,
                                 distance,np.zeros(len(reference)),limits,speed,hole=False,strict_bore=False)
                             node.get_logger().info("[FIXED X DYNAMICS] Exterior exact TCP/axis continuity certified at requested cruise")
@@ -893,7 +925,13 @@ def _certify_at_speed(node,start,targets,result,method=None,*,optimize=True):
                     maximum_speed=speed*1.05 if internal else None, surface_distance_m=surface_distance, sample_validator=corridor)
             exterior_window=_exterior_adaptive_window(model,node,rows,speed)
             try:
-                if exterior_window is not None and exterior_clock is not None:
+                if (exterior_window is not None and isinstance(exterior_clock,dict)
+                        and exterior_clock.get("kind")=="FLANGE_CIRCLE_RATE_PROFILE"):
+                    from Flange_Clock import retime_profile
+                    plan=retime_profile(q,model,v,a,paint_speed=speed,
+                        window=exterior_window[0],maximum_speed=exterior_window[1],jerk=j,
+                        geometry_check=geometry_check,stop=node.check_stop,profile=exterior_clock)
+                elif exterior_window is not None and exterior_clock is not None:
                     plan=retime_exterior_window(q,model,v,a,paint_speed=speed,
                         window=exterior_window[0],maximum_speed=exterior_window[1],jerk=j,
                         geometry_check=geometry_check,stop=node.check_stop,preferred_clock=exterior_clock)
