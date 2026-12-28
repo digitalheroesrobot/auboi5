@@ -2329,9 +2329,9 @@ class ProductViewer(QWidget):
         )
 
     def _build_interactive_route_metrics(self, records):
-        """Time spray strokes only; MoveIt2 owns inter-stroke transfer planning."""
+        """Time every in-method segment as spray-on; OFF exists only at method changes."""
         if not records:
-            return {"spray_distance_mm": 0.0, 
+            return {"spray_distance_mm": 0.0,
                     "total_route_distance_mm": 0.0, "estimated_duration_s": 0.0,
                     "recorded_replay_duration_s": 0.0, "timeline": [],
                     "safety_status": "NO_ROUTE"}
@@ -2342,43 +2342,36 @@ class ProductViewer(QWidget):
         speed = float(settings.get("painting_speed_mm_s", 150.0))
         if not np.isfinite(speed) or speed <= 0.0:
             raise ValueError("Robot painting speed must be greater than zero.")
+        from core.painting_modes import same_painting_method
         points = np.asarray([r["nozzle_point_product"] for r in records], dtype=np.float64)
-        stroke_ids = np.asarray([r["stroke_id"] for r in records], dtype=np.int64)
-        same_stroke=stroke_ids[1:]==stroke_ids[:-1]
-        distances=np.linalg.norm(np.diff(points,axis=0),axis=1)*mm_factor
-        # Normal finalized strokes are contiguous. Avoid a complete scan for
-        # each group; retain the historical noncontiguous metric fallback.
-        if len(np.unique(stroke_ids))==1+np.count_nonzero(~same_stroke):
-            spray_distance=float(np.sum(distances[same_stroke]))
-        else:
-            spray_distance=0.0
-            for stroke_id in dict.fromkeys(stroke_ids.tolist()):
-                ids=np.flatnonzero(stroke_ids==stroke_id)
-                if len(ids)>1:
-                    spray_distance+=float(np.sum(np.linalg.norm(np.diff(points[ids],axis=0),axis=1))*mm_factor)
+        distances = np.linalg.norm(np.diff(points, axis=0), axis=1) * mm_factor
+        same_method = np.asarray([
+            same_painting_method(a, b) for a, b in zip(records, records[1:])
+        ], dtype=bool)
+        spray_distance = float(np.sum(distances[same_method]))
         timeline, elapsed = [], 0.0
         atx_speeds = set()
-        # Transfer motion is planned separately by MoveIt2; this is only a
-        # short spray-off timeline marker, not a robot controller frequency.
+        # A short marker is only a visualization placeholder. The actual
+        # method-change transfer is planned separately; no OFF waypoint row
+        # is inserted into either painting method.
         off_tick = 0.01
         for i in range(1, len(records)):
             first, second = records[i - 1], records[i]
-            if int(first["stroke_id"]) != int(second["stroke_id"]):
-                # OFF is a controller-state marker only. MoveIt2 plans the transfer.
+            if not same_method[i - 1]:
                 timeline.append({"start_s": elapsed, "end_s": elapsed + off_tick,
-                                 "start_record": first, "end_record": first,
-                                 "spray_on": False, "kind": "SPRAY_OFF_MOVEIT2_TRANSFER_MARKER"})
+                                 "start_record": first, "end_record": second,
+                                 "spray_on": False, "kind": "IMPLICIT_METHOD_SWITCH_TRANSFER"})
                 elapsed += off_tick
                 continue
-            distance=float(distances[i-1])
+            distance = float(distances[i - 1])
             if distance <= 1e-12:
                 continue
-            default_speed=(float(settings.get("at2_min_paint_speed_mm_s",20.))
-                if all(r.get("_hole_route") or r.get("surface_point_source")=="HOLE_INSERTION_PLANE"
-                       for r in (first,second)) else speed)
-            selected=min([default_speed]+[float(r["_analysed_bore_speed_mm_s"]) for r in (first,second)
-                       if r.get("surface_point_source")=="INTERNAL_BORE_SURFACE"
-                       and r.get("_analysed_bore_configured_mm_s")==speed])
+            default_speed = (float(settings.get("at2_min_paint_speed_mm_s", 20.))
+                if all(r.get("_hole_route") or r.get("surface_point_source") == "HOLE_INSERTION_PLANE"
+                       for r in (first, second)) else speed)
+            selected = min([default_speed] + [float(r["_analysed_bore_speed_mm_s"]) for r in (first, second)
+                       if r.get("surface_point_source") == "INTERNAL_BORE_SURFACE"
+                       and r.get("_analysed_bore_configured_mm_s") == speed])
             first_atx = first.get("_atx_target_speed_mm_s")
             second_atx = second.get("_atx_target_speed_mm_s")
             if (first_atx is not None and first_atx == second_atx
@@ -2386,9 +2379,8 @@ class ProductViewer(QWidget):
                 selected = float(first_atx)
                 atx_speeds.add(selected)
                 # Explicit internal bore ATX uses wall-impact arc length.
-                # Manual Hole and other groups use the finalized nozzle arc.
-                if all(r.get("surface_point_source")=="INTERNAL_BORE_SURFACE"
-                       for r in (first,second)):
+                if all(r.get("surface_point_source") == "INTERNAL_BORE_SURFACE"
+                       for r in (first, second)):
                     distance = float(np.linalg.norm(
                         np.asarray(second["surface_point_product"]) -
                         np.asarray(first["surface_point_product"]))) * mm_factor
@@ -2397,13 +2389,13 @@ class ProductViewer(QWidget):
                              "start_record": first, "end_record": second,
                              "spray_on": True, "kind": "SPRAY_ON_ROBOT_SPEED"})
             elapsed += duration
-        return {"spray_distance_mm": float(spray_distance), 
-                "total_route_distance_mm": float(spray_distance),
+        return {"spray_distance_mm": spray_distance,
+                "total_route_distance_mm": spray_distance,
                 "estimated_duration_s": float(elapsed), "recorded_replay_duration_s": float(elapsed),
                 "painting_speed_mm_s": speed, "timeline": timeline,
                 "atx_speeds_mm_s": sorted(atx_speeds),
                 "safety_status": "SAFE",
-                "transfer_planning": "DELEGATED_TO_MOVEIT2"}
+                "transfer_planning": "IMPLICIT_METHOD_BOUNDARIES_ONLY"}
 
     def _optimize_interactive_recorded_path(self, refresh_actor=True):
         """Finalize spray strokes; schedule separate, non-executable CAD previews."""
