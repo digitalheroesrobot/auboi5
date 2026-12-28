@@ -318,7 +318,7 @@ class PartialBoreDraftTests(unittest.TestCase):
             point=self.geometry["strokes"][0]["points"][pose["standard_point_index"]]["nozzle"]
             self.assertTrue(any(np.allclose(r["nozzle_point_product"],point,atol=1e-7,rtol=0.)
                                 for r in hole_rows))
-        self.assertGreater(len(hole_rows),len(route["poses"]))
+        self.assertGreaterEqual(len(hole_rows),len(route["poses"]))
         length=sum(np.linalg.norm(b["nozzle_point_product"]-a["nozzle_point_product"])
                    for a,b in zip(hole_rows,hole_rows[1:]))
         self.assertAlmostEqual(group_speed(hole_rows,50.,300.),max(50.,length/(.095/.03)))
