@@ -74,11 +74,14 @@ class SideScope(QDialog):
                 count=six.get("ik_counts")
                 cut=six.get("first_break")
                 ik=f"{np.count_nonzero(count)}/{len(count)}" if count is not None else "unavailable"
-                continuity=("connected" if six.get("continuous") else
+                peak=six.get("peak_step_deg")
+                continuity=(f"connected · peak per-joint step {peak:.3f}° / 15° limit"
+                    if six.get("continuous") and peak is not None else
+                    "connected · peak step unavailable" if six.get("continuous") else
                     f"break at #{cut+1} ({path['time_s'][cut]:.3f} s)" if cut is not None else "unavailable")
                 checks=[f"6-1 · CAD minimum {path['nearest_cad_mm'].min():.3f} mm · {path['too_close'].sum()} below 20 mm · {path['too_far'].sum()} above 150 mm",
                         f"6-2 · Gun conflicts {six['gun_collision'].sum()} · MoveIt {six['scene']}",
-                        f"6-3 · Full pose IK {ik}",f"6-4 · {continuity} · 15° maximum joint step"]
+                        f"6-3 · Full pose IK {ik}",f"6-4 · {continuity}"]
                 banner=QLabel(("6-1 … 6-4 · Sample checks passed · " if six["passed"] else
                                "6-1 … 6-4 · NOT CLEARED · ")+"   |   ".join(checks))
                 banner.setWordWrap(True)
