@@ -75,7 +75,8 @@ class RankDraftTests(unittest.TestCase):
         report=search(rows,np.eye(4),"mm",".",robot_product_transform=base,
             product_world_x_m=.8,world_x_robot_direction=[1.,0.,0.],
             search_context=dict(vertices_m=np.zeros((3,3)),faces=np.array([[0,1,2]]),
-                world_product=base,world_robot=np.eye(4)),
+                world_product=base,world_robot=np.eye(4),
+                motion=dict(workspace_conveyor_speed_mm_s=30.)),
             robot_name="robot1",fixed_x_filter=True,fixed_x_min_paint_speed_mm_s=50.,
             fixed_x_paint_speed_mm_s=300.,confirmed_only=True,analyse=analyse,scene_factory=Scene)
         self.assertEqual(len(calls),1)
@@ -107,6 +108,9 @@ class RankDraftTests(unittest.TestCase):
         self.assertTrue(all(r["spray_on"] for r in dense))
         self.assertEqual(set(r["group_id"] for r in dense),{1})
         self.assertGreaterEqual(group_speed(dense,50.,300.),50.)
+        from core.atx_route_draft import group_speed_bounds
+        self.assertEqual(group_speed_bounds(dense,50.,300.,start_x=.405,
+            conveyor_mm_s=30.,source_mm_factor=1.),(50.,50.))
         self.assertTrue(all("_atx_sparse_control_id" not in r for r in dense))
         self.assertEqual(len(sparse),4)
         self.assertRaises(ValueError,finish_sparse_groups,sparse[1:],*mesh,profile,5.,45.,1.,np.eye(4),.03,50.,300.)
@@ -332,6 +336,10 @@ class PartialBoreDraftTests(unittest.TestCase):
         from core.atx_route_draft import select_sampled_groups
         from unittest.mock import patch
         c=self.catalogue([*range(1,4),*range(8,16)])
+        # Simulate a persisted catalogue: its private dense geometry is absent,
+        # but the saved source-stroke identity remains on each bore control.
+        c.pop("_standard_geometry")
+        c["surface_methods"]={"1":"auto"}
         route=select_sampled_groups(c)["groups"][0]
         with patch("core.atx_group_connection.ConnectionSearch.connect",return_value=None):
             with self.assertRaisesRegex(ValueError,"full-mesh-checked SPRAY-ON path"):
