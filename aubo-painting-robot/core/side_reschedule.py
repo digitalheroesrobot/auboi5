@@ -82,7 +82,7 @@ def _orders(cycle, cap):
 
 
 def _search(vertical, speed, frame, base, model, limits, stop, progress,
-            cycle, centres, angles, attempts, padding):
+            cycle, centres, angles, attempts, padding, seed=None):
     for centre in dict.fromkeys(centres):
         progress(f"[F] Searching conveyor passage centred at {centre:.3f} s")
         for angle in angles:
@@ -103,9 +103,16 @@ def _search(vertical, speed, frame, base, model, limits, stop, progress,
                 if np.any(np.diff(edges)<=0):
                     break
                 best = None
-                for q,stretch in ranked(model,xyz,target,t,limits,stop,edges=edges):
+                routes = list(ranked(model,xyz,target,t,limits,stop,edges=edges))
+                if seed is not None:
+                    # Ranking changes with the conveyor clock. Follow the nearest
+                    # physical start configuration, never splice joint paths.
+                    routes.sort(key=lambda pair: np.linalg.norm(pair[0][0]-seed))
+                for q,stretch in routes:
                     if best is None:
                         best = stretch
+                        if seed is not None:
+                            seed = q[0].copy()
                     if max(stretch)>1:
                         continue
                     _,report = spline_bounds(t,q,model,limits,RESERVE_RAD)
@@ -114,11 +121,44 @@ def _search(vertical, speed, frame, base, model, limits, stop, progress,
                         path["rescheduled"] = True
                         plan["roll_offset_deg"] = angle
                         yield plan,path
+                        # Reached only if the caller still needs a solution.
+                        # Validation already tried all feasible branches at this
+                        # clock. Give dynamically rejected families their own time.
+                        if seed is None:
+                            yield from _branch_clocks(vertical,speed,frame,base,model,
+                                limits,stop,progress,plan,angle,routes)
                         best = None
                         break
                 if best is None:
                     break
                 plan = rebuild(plan,centre,np.maximum(1.,padding*best))
+
+
+def _branch_clocks(vertical,speed,frame,base,model,limits,stop,progress,plan,angle,routes):
+    """Retry alternative IK branches without changing any product-relative stroke."""
+    if plan["relative_speed"] != 0:
+        return
+    lo,hi = plan["reference_s"]
+    centre = (lo+hi)/2
+    seen = set()
+    for q,stretch in routes:
+        stop()
+        if max(stretch)<=1:
+            continue
+        factors = np.maximum(1.,1.025*stretch)
+        retry = rebuild(plan,centre,factors)
+        if retry is None:
+            retry = rebuild(plan,centre,np.maximum(1.,stretch))
+        if retry is None:
+            continue
+        key = tuple((i["start_s"],i["end_s"]) for i in retry["schedule"])
+        if key in seen:
+            continue
+        seen.add(key)
+        progress("[F] Retiming alternative IK branch after unsuccessful validation")
+        retry["branch_retimed"] = True
+        yield from _search(vertical,speed,frame,base,model,limits,stop,progress,
+                           retry,[centre],[angle],5,1.025,seed=q[0])
 
 
 def schedules(vertical, plans, speed, frame, base, workspace, stop, progress):

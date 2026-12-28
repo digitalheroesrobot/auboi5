@@ -189,12 +189,17 @@ def validate(path,frame,base,surface,profile,vertices,faces,name,event,stop,prog
     """Try each eligible IK branch through the requested final validation."""
     solution=None
     final_rejection=None
+    history=[]
     for attempt in range(8):
         stop()
         out=_validate(path,frame,base,surface,profile,vertices,faces,name,event,stop,progress,
                       motion=motion,solution=solution)
         pending=out.pop("_pending",[])
         out["branches_checked"]=attempt+1
+        history.append(dict(branch=attempt+1,scene=out["scene"],at2=out["at2_passed"],
+                            knots=len(out.get("robot_collision",[])),
+                            intervals=len(out.get("robot_intervals",[]))))
+        out["branch_history"]=history
         if out["passed"]:
             if finalize is None:
                 return out
@@ -204,6 +209,7 @@ def validate(path,frame,base,surface,profile,vertices,faces,name,event,stop,prog
                 stop()
                 out.update(passed=False,replay_error=str(exc))
                 out["stages"]["6-9"]=False
+                history[-1]["at4_error"]=str(exc)
                 final_rejection=out
                 progress("[F AT4] "+str(exc))
             else:

@@ -111,6 +111,7 @@ class FTests(unittest.TestCase):
         np.testing.assert_array_equal(finish.call_args_list[0].args[0]["joints_rad"],first)
         np.testing.assert_array_equal(result["joints_rad"],second)
         self.assertEqual(result["branches_checked"],2)
+        self.assertEqual(result["branch_history"][0]["at4_error"],"AT4 rejected the first branch")
         self.assertTrue(result["stages"]["6-9"])
         self.assertIs(result["_at4"],output)
 
@@ -118,6 +119,8 @@ class FTests(unittest.TestCase):
         from unittest.mock import Mock
         finish=Mock()
         failed=self.pipeline(blocked=[1],finalize=finish)
+        self.assertEqual(failed["branch_history"][0]["intervals"],1)
+        self.assertFalse(failed["passed"])
         self.assertTrue(failed["at2_passed"])
         self.assertEqual(failed["at3_samples"],0)
         self.path["spray_on"][1]=False

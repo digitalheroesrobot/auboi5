@@ -107,6 +107,7 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,view,event,pr
                     alternatives=first.pop("alternatives",[])
                     options=schedules(result["vertical"],[first,*alternatives],result["passage"]["speed_mm_s"],
                                       frame,base,workspace,stop,progress)
+                    history=[]
                     for index,(plan,candidate) in enumerate(options):
                         stop()
                         clearance(candidate,frame,camera.surface,stop)
@@ -120,6 +121,12 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,view,event,pr
 
                         six=validate(candidate,frame,base,camera.surface,profile,v,f,robot_name,
                                      event,stop,progress,motion=vertical_config[0],finalize=finish)
+                        history.append(dict(schedule=index+1,seconds=float(plan["seconds"]),
+                            strokes=len(plan["schedule"]),roll=plan.get("roll_offset_deg"),
+                            order=plan.get("order_change","original"),
+                            branch_retimed=plan.get("branch_retimed",False),
+                            branches=six.get("branch_history",[]),passed=six["passed"]))
+                        six["schedule_history"]=history
                         result["six"]=six
                         result.pop("replay_error",None)
                         if "replay_error" in six:

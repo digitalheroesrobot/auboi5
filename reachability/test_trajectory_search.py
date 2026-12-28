@@ -138,3 +138,33 @@ class SearchTests(unittest.TestCase):
             self._check_rotated_base()
         self.assertIn(180,angles)
         self.assertEqual(angles[-1],170)
+
+    def test_retime_rejected_branch_after_first_clock_is_exhausted(self):
+        from unittest.mock import patch
+        from core import side_reschedule as sr
+        row=dict(axis=[0,0,1],low=20.,high=100.,y=100.,quat=[0,0,0,1],seconds=1.)
+        vertical=dict(rows=[dict(left=0.,xmax=0.)],base_rotation=np.eye(3))
+        plan=dict(relative_speed=0.,reference_s=(0.,10.),percent=92.,world_x0=0.,schedule=[
+            dict(section=row,start_s=1.,end_s=2.,offset_x=20.,transfer_s=0.,up=True)])
+        def candidates(model,xyz,rot,t,*args,**kwargs):
+            yield np.zeros((len(t),6)),np.array([.5])
+            yield np.ones((len(t),6)),np.array([1.2 if t[-1]-t[0]<1.1 else .9])
+        with patch.object(sr,"ranked",candidates):
+            options=sr._search(vertical,30.,np.eye(4),np.eye(4),self.model,self.limits,
+                               stop,lambda _:None,plan,[1.5],[180],5,1.12)
+            first,path=next(options)
+            retry,new=next(options)
+            self.assertFalse(list(options))
+        self.assertNotIn("branch_retimed",first)
+        self.assertTrue(retry["branch_retimed"])
+        self.assertAlmostEqual(retry["seconds"],1.23)
+        self.assertTrue(new["spray_on"].all())
+        self.assertGreater(len(new["time_s"]),len(path["time_s"]))
+        np.testing.assert_allclose(new["display_mm"][[0,-1]],path["display_mm"][[0,-1]])
+        self.assertEqual(plan["schedule"][0]["section"]["seconds"],1.)
+        conveyor(new,np.eye(4),dict(workspace_x_min_m=0,workspace_x_max_m=2,
+                                    workspace_conveyor_speed_mm_s=30.))
+        with patch.object(sr,"ranked",candidates):
+            tight=dict(plan,reference_s=(1.,2.))
+            self.assertEqual(len(list(sr._search(vertical,30.,np.eye(4),np.eye(4),self.model,
+                self.limits,stop,lambda _:None,tight,[1.5],[180],5,1.12))),1)
