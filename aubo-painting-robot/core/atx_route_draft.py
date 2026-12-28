@@ -464,14 +464,19 @@ def sparse_group_records(route,factor,actor,reference_speed,signature):
         n=-Rotation.from_quat(q).as_matrix()[:,2]
         points.append(dict(nozzle=p["nozzle_mm"],surface=p["surface_mm"],normal=n,quat=q,
                            face=p["face"],patch_id=p["surface_id"]))
+    raw_strokes=route.get("_standard_strokes") or []
+    internal_route=any(s.get("internal") or str(s.get("pattern","")).startswith("internal_")
+                       for s in raw_strokes)
     stroke=dict(points=points,patch_id=points[0]["patch_id"],surface_group_id=route["group"],
                 recommended_world_x_m=route["start_x_m"])
+    if internal_route:
+        stroke["pattern"]="internal_atx"
     confirm_strokes([stroke],{str(route["group"]):route["start_x_m"]})
     records=route_records([stroke],factor,actor,reference_speed)
     from core.painting_modes import painting_method_key
     pose_methods={painting_method_key(p) for p in route["poses"]}
     surface_methods=set(route.get("surface_methods",{}).values())
-    hole_method=("hole" in pose_methods
+    hole_method=(internal_route or "hole" in pose_methods
         or bool(surface_methods & {"hole","internal_bore","internal_circular","bore","internal"}))
     flange_method=("flange" in pose_methods
         or bool(surface_methods & {"flange","flange_side","flange_face","flange_method"}))
