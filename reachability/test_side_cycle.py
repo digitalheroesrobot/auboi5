@@ -89,6 +89,7 @@ class CycleTests(unittest.TestCase):
         def run():return kinematics(path,np.eye(4),model,lambda:None,lambda _:None)
         result=run()
         self.assertTrue(result["continuous"])
+        self.assertLessEqual(result["peak_step_deg"],15.0)
         for q in result["joints_rad"]:
             np.testing.assert_allclose(model.fk(q)[1],r,atol=1e-6)
         path["world_mm"][1]=10000.
