@@ -55,7 +55,10 @@ class ATXSpecialGuides(unittest.TestCase):
         routes=select_sampled_groups(cat)["groups"]
         self.assertEqual(len(routes),1)
         rows=sparse_group_records(routes[0],1.,np.eye(4),100.,signature)
+        self.assertEqual({int(r["group_id"]) for r in rows},{method_group})
         dense=finish_sparse_groups(rows,v,f,l,allowed,PROFILE,5.,45.,1.,np.eye(4),.03,20.,350.)
+        self.assertEqual({int(r["group_id"]) for r in dense},{method_group})
+        self.assertTrue(all(r["spray_on"] is True for r in dense))
         np.testing.assert_array_equal([r["nozzle_point_product"] for r in dense],exact["nozzle_mm"])
         np.testing.assert_array_equal([r["quaternion_product_xyzw"] for r in dense],exact["quat_xyzw"])
         np.testing.assert_array_equal([r["spray_on"] for r in dense],exact["spray_on"])
