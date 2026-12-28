@@ -53,7 +53,7 @@ def standard_controls(geometry,surface_groups):
                 surface_mm=np.asarray(p["surface"]).tolist(),quat_xyzw=np.asarray(p["quat"]).tolist(),
                 standard_stroke_index=si,standard_point_index=i)
             if stroke.get("internal") or str(stroke.get("pattern","")).startswith("internal_"):
-                pose["hole_route"]=True
+                pose["_internal_bore_route"]=True
             poses.append(pose)
     return poses
 
