@@ -244,7 +244,7 @@ def retime_profile(points,model,velocity,acceleration,*,paint_speed,window,
         return float(brentq(lambda s:source_times[interval]+partial_time(interval,s)-t,
                             float(interval),float(interval+1),xtol=1e-12,rtol=1e-14))
 
-    times=np.unique(np.r_[np.arange(0.,window,.002),source_times,window])
+    times=np.unique(np.r_[np.arange(0.,window,.004),source_times,window])
     parameter=np.asarray([invert_time(float(t)) for t in times],float)
     x=np.maximum(np.asarray(rate_path(parameter),float),0.)
     dx=np.asarray(rate_path(parameter,1),float)
