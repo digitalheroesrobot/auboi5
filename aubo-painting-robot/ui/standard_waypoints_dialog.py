@@ -280,9 +280,12 @@ class StandardWaypointDialog(QDialog):
             self.hole_button=buttons.addButton("F6 · Analyse holes",QDialogButtonBox.ActionRole)
             self.hole_button.setToolTip("Select inner bores from their entrance views. Keep the 25 mm insertion and 10° orbit.")
             self.hole_button.clicked.connect(self.analyse_holes)
-            self.cavity_button=buttons.addButton("F6 · Big Hole · Surface Offset",QDialogButtonBox.ActionRole)
-            self.cavity_button.setToolTip("Follow each selected surface 30 mm inside its boundary using the configured spray distance. Narrow strips use centerlines.")
-            self.cavity_button.clicked.connect(self.analyse_cavity)
+            self.cavity_button=buttons.addButton("F6 · Big Hole · Cavity Contour",QDialogButtonBox.ActionRole)
+            self.cavity_button.setToolTip("Select all walls and bottom of one blind cavity. Start with a 30 mm entrance inset and up to 5° outward tilt.")
+            self.cavity_button.clicked.connect(lambda: self.analyse_cavity())
+            self.offset_button=buttons.addButton("Surface Offset",QDialogButtonBox.ActionRole)
+            self.offset_button.setToolTip("Use the previous per-surface Big Hole strategy.")
+            self.offset_button.clicked.connect(lambda: self.analyse_cavity(surface_offset=True))
         for button in buttons.buttons():
             button.installEventFilter(self)
         buttons.accepted.connect(self.accept); buttons.rejected.connect(self.reject)
@@ -419,8 +422,8 @@ class StandardWaypointDialog(QDialog):
     def selected(self):
         return {patch for patch,item in self.items.items() if item.checkState()==Qt.Checked}
 
-    def analyse_cavity(self):
-        self.cavity_view=self.current_entry_view()
+    def analyse_cavity(self, *, surface_offset=False):
+        self.cavity_view=dict(self.current_entry_view(),surface_offset=surface_offset)
         self.cavity_analysis=True
         self.accept()
 
@@ -602,6 +605,7 @@ class StandardWaypointDialog(QDialog):
         self.ok.setEnabled(valid)
         if self.auto_button is not None:
             self.cavity_button.setEnabled(bool(selected))
+            self.offset_button.setEnabled(bool(selected))
             self.hole_button.setEnabled(valid and set(self.selected_methods().values())=={"hole"})
             self.flange_button.setEnabled(valid and set(self.selected_methods().values())=={"flange"})
             self.auto_button.setEnabled(any(m not in ("flange","flange_side","hole")

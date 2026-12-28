@@ -7849,9 +7849,11 @@ class MainWindow(QMainWindow):
         if cavity_view is not None:
             from functools import partial
             from core.big_hole import analyse as analyse_cavity
-            analyse=partial(analyse_cavity,view=cavity_view,surface_offset=True)
+            offset=bool(cavity_view.get("surface_offset",False))
+            analyse=partial(analyse_cavity,view=cavity_view,cavity_contour=not offset,surface_offset=offset)
             spacing=float(self.robot_settings["waypoint_spacing_mm"])
-            title="F6 · Big Hole · Surface Offset · AT2–AT4"
+            strategy="Surface Offset" if offset else "Cavity Contour"
+            title=f"F6 · Big Hole · {strategy} · AT2–AT4"
         elif hole_views is not None:
             from functools import partial
             from core.hole_auto import analyse as analyse_holes

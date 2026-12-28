@@ -374,6 +374,8 @@ class FlangeScope(QDialog):
                       if "visit_count" in data else "Coverage unchecked")
             label(f"{data['classification']} · {data['depth_mm']:.1f} mm deep · {data['standoff_mm']:.1f} mm standoff"
                   f" · {coverage} · {data.get('excess_samples',0)} high-exposure samples · Film thickness unverified")
+            if "contour_insets_mm" in data:
+                label(f"30 mm entrance inset · {len(data['contour_insets_mm'])} passes · continuous spray · up to 5° tilt")
             if "inset_mm" in data:
                 label(f"30 mm inward · {len(data['guides'])} strokes · {sum(data['centerlines'])} narrow centerlines"
                       f" · {len(data['missing_guide_faces'])} triangles without direct guides · coverage required")

@@ -60,7 +60,7 @@ def sample(curve,product,duration):
     return elapsed,display,frames
 
 
-def schedules(curve,product,base,config,model,limits,stop,progress,meter=None,*,hole=False,cavity=False):
+def schedules(curve,product,base,config,model,limits,stop,progress,meter=None,*,hole=False,cavity=False,fixed_roll=False):
     sampler=sample
     name="Big Hole" if cavity else "Flange"
     if hole:
@@ -96,7 +96,7 @@ def schedules(curve,product,base,config,model,limits,stop,progress,meter=None,*,
                 points=(world/1000-base[:3,3])@base[:3,:3]
                 local=base[:3,:3].T@frames
                 target=(local@Rotation.from_euler("z",roll,degrees=True).as_matrix()
-                        if hole else aimed_frames(model,points,local,roll))
+                        if hole or fixed_roll else aimed_frames(model,points,local,roll))
                 stretch=np.inf
                 offered=False
                 for joints,load in ranked(model,points,target,elapsed,limits,stop):
@@ -173,7 +173,7 @@ def _inspect(result,routes,vertices,faces,profile,openings,product,robot_base,ve
     motion,_,maximum=vertical_config
     reason="No continuous IK route within joint limits and conveyor window"
     meter=SearchProgress(progress,len(OFFSETS)*len(ROLLS))
-    for path in schedules(curve,product,robot_base,vertical_config,model,limits(spec),stop,progress,meter,hole=hole,**({"cavity":True} if cavity_surface is not None else {})):
+    for path in schedules(curve,product,robot_base,vertical_config,model,limits(spec),stop,progress,meter,hole=hole,**({"cavity":True,"fixed_roll":bool(routes[0].get("fixed_roll"))} if cavity_surface is not None else {})):
         if not meter.unique(path):continue
         if hole:
             path["hole_guide"]=True

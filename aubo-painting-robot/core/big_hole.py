@@ -491,7 +491,7 @@ def verify_coverage(result,g,surface,profile,xyz,axes,stop):
 
 
 def analyse(vertices,faces,labels,allowed,selected,methods,profile,spacing,event,progress,
-            *,product,robot_base,vertical_config,robot_name,view,surface_offset=False):
+            *,product,robot_base,vertical_config,robot_name,view,surface_offset=False,cavity_contour=False):
     from core.flange_auto import _inspect,guide_curve,sample
     from core.side_validation import gun_test
     from core.aubo_atx import validate_profile
@@ -509,7 +509,15 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,spacing,event
     pitch=2*d*np.tan(np.deg2rad(angle/2))*(1-overlap/100)
     mask=np.isin(labels,list(selected))
     if set(np.unique(labels[mask]))!=set(selected) or not mask.any() or not np.all(allowed[mask]):raise ValueError("Select complete approved interior patches")
-    if surface_offset:
+    if cavity_contour:
+        from core import cavity_contour as contour
+        if surface_offset:
+            raise ValueError("Choose one Big Hole strategy")
+        added=[]
+        g=inspect(vertices,faces,mask,view,profile)
+        geometry=contour.entrance(g)
+        insets=[contour.INSET]
+    elif surface_offset:
         from core.surface_offset import strokes,assemble
         added=[]
         g=dict(kind="Surface Offset",depth=float(np.ptp(vertices[faces[mask]]@unit(np.asarray(view["direction"],float)))))
@@ -556,10 +564,19 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,spacing,event
         verify_coverage(result,g,surface,profile,xyz,axes,stop)
     surface.cavity_coverage=coverage
     options=((0,1.),(1,1.)) if surface_offset else ((1.25,1.),(.85,1.),(1.45,.85))
+    if cavity_contour:
+        options=[(5.,1.)]*contour.MAX_PASSES
+        result.update(classification="Cavity Contour",selected_face_ids=np.flatnonzero(mask),
+                      selected_face_labels=labels[mask],entry_view=view,profile=profile,
+                      requested_speed_mm_s=requested)
     for attempt,(tilt,factor) in enumerate(options):
         stop()
         try:
-            if surface_offset:
+            if cavity_contour:
+                progress(f"[F6 Cavity Contour] Inward offsets (mm) {insets}")
+                route=contour.build(g,geometry,surface,d,spacing,insets,selected,stop)
+                result.update(guides=[route["nozzle_mm"]],contour_insets_mm=list(insets))
+            elif surface_offset:
                 route=assemble(records,surface,d,stop,reverse=bool(attempt))
             else:
                 route=guide(vertices,faces,g,surface,d,pitch*factor,spacing,stop,tilt)
@@ -576,7 +593,20 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,spacing,event
             clearance(candidate,np.eye(4),surface,stop)
             if not candidate["met"]:raise ValueError("Cavity connector failed CAD distance or incidence")
             if gun_test(candidate,np.eye(4),surface,stop).any():raise ValueError("Cavity guide intersects gun")
-            coverage(xyz,frames[:,:,2])
+            if cavity_contour:
+                result["guides"]=[xyz]
+            try:
+                coverage(xyz,frames[:,:,2])
+            except ValueError as failure:
+                if not cavity_contour or "visit_count" not in result or attempt+1>=len(options):
+                    raise
+                extra=contour.next_inset(g,geometry,result,insets[-1],pitch)
+                if extra is None:
+                    raise
+                result["attempts"].append(dict(reason=str(failure),passes=len(insets)))
+                progress(f"[F6] {failure} · adding bottom contour at {extra:.1f} mm")
+                insets.append(extra)
+                continue
             progress("[Big Hole] All sampled targets covered · checking F6 motion")
             if len(added):
                 result["reason"]="Confirm the highlighted throat patches by selecting them and rerunning Big Hole."
@@ -585,7 +615,7 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,spacing,event
                             robot_name,event,stop,progress,d,cavity_surface=surface)
             if "at4" in result or (result.get("six") or {}).get("scene")=="UNAVAILABLE":
                 return result
-            if attempt==len(options)-1:return result
+            if cavity_contour or attempt==len(options)-1:return result
             result["attempts"].append(dict(reason=result.get("reason"),tilt=tilt))
             result.pop("six",None)
             result.pop("trajectory",None)
@@ -594,4 +624,5 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,spacing,event
             result["reason"]=str(exc)
             result["attempts"].append(dict(tilt=tilt,pitch_mm=pitch*factor,reason=str(exc)))
             progress("[Big Hole] "+str(exc))
+            if cavity_contour:return result
     return result

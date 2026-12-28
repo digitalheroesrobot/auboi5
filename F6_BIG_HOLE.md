@@ -1,6 +1,14 @@
-# F6 Big Hole Surface Offset
+# F6 Big Hole Cavity Contour
 
-In Standard Waypoints and automatic ATX, choose **F6 · Big Hole · Surface Offset**. Select the faces to coat. Separate selections are accepted for preview. The generator never adds throat or exterior faces.
+Select the complete walls and floor of one blind cavity and look into its opening. In Standard Waypoints or automatic ATX, choose **F6 · Big Hole · Cavity Contour**. The entrance must be convex and planar within 2 mm. For other selections use **Surface Offset** explicitly.
+
+The initial closed guide follows the mouth 30 mm inward with rounded corners. The nozzle follows bottom depth at the configured standoff. Its axis tilts outward by up to 5° with a fixed entrance reference for roll. Motion search tries constant roll offsets on the existing conveyor clock.
+
+F6 evaluates the full selected mesh. Missed interior floor samples can trigger up to three additional inward loops at footprint-based spacing, connected with spray on. No extra loop is requested for wall misses alone or excess exposure. The planner does not vary the required standoff to reach walls. A vertical wall can remain largely uncoated, especially near the mouth. Any missed samples or excess exposure block motion approval. Sampled visibility does not establish film thickness.
+
+## Optional Surface Offset
+
+Select the faces to coat. Separate selections are accepted for preview. The generator never adds throat or exterior faces.
 
 Each connected, similarly oriented part of a selected surface gets a local contour approximately 30 mm inside its edges. This is a sampled 3D chord distance. Smoothing and projection introduce small differences around corners. Wide interiors get parallel fill passes spaced from the configured footprint and overlap. Narrow areas use section centerlines where possible. Cyan shows targets, gold shows nozzle guides and violet identifies centerline guides. The configured spray distance is measured from target to nozzle independently of the boundary inset.
 
@@ -8,7 +16,7 @@ All selected triangles remain coverage targets, including any without direct gui
 
 ## Historical connected-cavity implementation
 
-The following notes describe the earlier standalone analyzer, retained for compatibility. The interface uses Surface Offset directly and never retries with the earlier generator.
+The following notes describe the earlier standalone analyzer, retained for compatibility. Neither UI strategy automatically retries with the historical generator.
 
 In Standard Waypoints or automatic ATX selection, select all approved inner wall and bottom patches of one blind pocket. Look into the entrance and choose **F6 · Big Hole**. The entrance perimeter is derived from the wall boundary. Do not include the surrounding outer flange. Existing Hole remains available for conventional bores. This is a simulation workflow.
 
