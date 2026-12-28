@@ -106,3 +106,32 @@ class WorkplaceTests(unittest.TestCase):
             p=Path(tmp)/"mesh.stl"
             p.write_bytes(bytes(80)+struct.pack("<I",1)+struct.pack("<12fH",0,0,1,0,0,0,1,0,0,0,1,0,0))
             self.assertEqual(_stl_vertices(p).shape,(3,3))
+
+
+class ReplayWallTests(unittest.TestCase):
+    def test_robot1_fixed_base_wall_recovery(self):
+        from core.aubo_cell_collision import replay_wall_proposal
+        from copy import deepcopy
+        joints=[f"j{i}" for i in range(6)]
+        xml='<robot name="test"><link name="base_link"><collision><geometry><box size=".1 .1948 .1"/></geometry></collision></link>'
+        parent="base_link"
+        for j in joints:
+            xml+=f'<link name="{j}"/><joint name="{j}" type="revolute"><parent link="{parent}"/><child link="{j}"/><axis xyz="0 0 1"/><limit lower="-3" upper="3"/></joint>'
+            parent=j
+        model=dict(urdf=xml+'</robot>',root="base_link",base="base_link",joints=joints,
+                   initial=dict.fromkeys(joints,0.))
+        settings=migrate_settings(WorkplaceTests().settings())
+        original=deepcopy(settings)
+        new,why,gap=replay_wall_proposal(model,None,settings,None)
+        self.assertIn("0.7524",why)
+        self.assertEqual(settings,original)
+        self.assertGreaterEqual(gap,.010)
+        original["robots"]["robot1"]["position"][1]=.64
+        self.assertEqual(new,original)
+        self.assertIsNone(replay_wall_proposal(model,None,new,None))
+        cad=(np.array([[.9,.59,.8],[.97,.59,.8],[.94,.60,.81]]),np.array([[0,1,2]]),np.eye(4))
+        with self.assertRaisesRegex(ValueError,"No parked solution"):
+            replay_wall_proposal(model,None,settings,cad)
+        settings["robots"]["robot2"]["position"]=[.94,.50,.8]
+        with self.assertRaisesRegex(ValueError,"No parked solution"):
+            replay_wall_proposal(model,None,settings,None)

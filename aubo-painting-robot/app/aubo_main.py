@@ -98,7 +98,7 @@ class AuboWindow(MainWindow):
             raise RuntimeError("Unable to locate the central CAD viewer layout")
         del old_item
         self.workspace_tabs.addTab(self.viewer,"CAD / 3D Viewer")
-        self.replay_panel=AuboReplayPanel(self._replay_snapshot,self.workspace_tabs)
+        self.replay_panel=AuboReplayPanel(self._checked_replay_snapshot,self.workspace_tabs)
         self.workspace_tabs.addTab(self.replay_panel,"AUBO i5 – RViz Replay")
         self.workspace_tabs.currentChanged.connect(self._workspace_tab_changed)
 
@@ -174,6 +174,40 @@ class AuboWindow(MainWindow):
             self._side_optimization_handoff=None
             self._refresh_workflow_ui()
             self.status_bar.showMessage("Robot installation changed. Rerun ATX–AT4 before replay.",15000)
+
+    def _checked_replay_snapshot(self):
+        from core.aubo_preview import load_model
+        from core.aubo_cell_collision import replay_wall_proposal
+        from ui.world_robot_settings import save_world_robot_settings
+        workspace,settings,product=self._replay_snapshot()
+        model,mesh_path=load_model(workspace)
+        import copy
+        settings=copy.deepcopy(settings)
+        proposal=replay_wall_proposal(model,mesh_path,settings,product)
+        if proposal is None:
+            return workspace,settings,product
+        updated,reason,gap=proposal
+        old=settings["robots"]["robot1"]["position"][1]
+        new=updated["robots"]["robot1"]["position"][1]
+        cad="Current CAD pose screened." if product is not None else "No CAD loaded."
+        message=(f"Robot 1 {reason}.\n\nSave Robot 1 simulation base Y from {old:.6f} to {new:.6f} m? "
+                 f"Parked wall clearance including padding: {gap*1000:.1f} mm. "
+                 f"Other robots and conveyor stay fixed. {cad}\n\n"
+                 "This changes the shared installation. Confirm the mounting location before use. "
+                 "Regenerate ATX–AT5 and CSV files. Motion is unverified.")
+        if QMessageBox.question(self,"Robot 1 wall conflict",message,
+                                QMessageBox.Yes|QMessageBox.No,QMessageBox.No)!=QMessageBox.Yes:
+            raise RuntimeError(f"Robot 1 {reason}. Installation unchanged.")
+        if self._operation_running or self.world_robot_settings!=settings:
+            raise RuntimeError("Station changed during review. Restart replay.")
+        save_world_robot_settings(self.world_robot_settings_path,updated)
+        self.world_robot_settings=updated
+        self._atx_handoff=None
+        self._confirmed_x_export_state=None
+        self._side_optimization_handoff=None
+        self._refresh_selected_robot_pose_display()
+        self._refresh_workflow_ui()
+        return workspace,updated,product
 
     def _replay_snapshot(self):
         if self._operation_running:

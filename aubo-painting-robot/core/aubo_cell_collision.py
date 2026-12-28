@@ -129,3 +129,42 @@ def track_digest(track):
         digest.update(np.ascontiguousarray(track.spline.v,dtype="<f8").tobytes())
         digest.update(np.ascontiguousarray(track.spline.a,dtype="<f8").tobytes())
     return digest.hexdigest()
+
+
+def replay_wall_proposal(model, mesh_path, settings, product):
+    """Suggest a simulation-only Y correction for a blocked parked Robot 1."""
+    from copy import deepcopy
+    from core.aubo_workplace import station_matrix
+    from core.aubo_installation_geometry import CADMeshGuard
+    bases = {s: station_matrix(settings["robots"][s]) for s in STATIONS}
+    parked = {s: [model["initial"][j] for j in model["joints"]] for s in STATIONS}
+    guard = CellGuard(model, mesh_path)
+    old = bases["robot1"]
+    reason = guard.wall.conflict(old, parked["robot1"])
+    if not reason or "intersects +Y wall" not in reason:
+        return None
+    cad = None
+    if product is not None:
+        vertices, faces, pose = product
+        pose = np.asarray(pose, float)
+        cad = CADMeshGuard(vertices @ pose[:3,:3].T + pose[:3,3], faces)
+    # Try small inward moves only. Require 10 mm beyond padded parked boxes.
+    for mm in range(5, 101, 5):
+        candidate = old.copy()
+        candidate[1,3] -= mm/1000.
+        if candidate[1,3] <= 0:
+            break
+        trial = dict(bases, robot1=candidate)
+        if guard.conflict(trial, parked):
+            continue
+        clearance = SIDE_Y-max(box.bounds()[1][1] for box in guard.boxes(candidate, parked["robot1"]))
+        if clearance < .010:
+            continue
+        if cad is not None and any(cad.intersects(box) for s in STATIONS
+                                   for box in guard.boxes(trial[s], parked[s])):
+            continue
+        updated = deepcopy(settings)
+        updated["robots"]["robot1"]["position"][1] = float(candidate[1,3])
+        return updated, reason, clearance
+    raise ValueError(f"Robot 1: {reason}. No parked solution within 100 mm inward. "
+                     "Review World Robot Settings, other arms and CAD placement.")
