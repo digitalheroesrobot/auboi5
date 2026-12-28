@@ -1917,14 +1917,20 @@ class ProductViewer(QWidget):
             return False
         hole_files = set()
         recorded_mm = {}
+        methods = {}
         for filename in filenames:
             if Path(str(filename)+".analysis.json").exists():
                 QMessageBox.warning(self, "Import trajectory",
                     "A moving-conveyor analysis preview cannot be imported as a static product route.")
                 return False
-            if QMessageBox.question(self, "Trajectory method",
-                f"Is {Path(filename).name} a hole-method insertion trajectory?",
-                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes:
+            method, accepted = QInputDialog.getItem(
+                self, "Trajectory method",
+                f"Select the painting method for {Path(filename).name}:",
+                ["Hole", "Flange", "Side", "Exterior"], 0, False)
+            if not accepted:
+                return False
+            methods[filename] = method.strip().lower()
+            if methods[filename] == "hole":
                 hole_files.add(filename)
             else:
                 # A pose-only CSV does not encode its original standoff.
@@ -1938,7 +1944,7 @@ class ProductViewer(QWidget):
         required = ["t","x","y","z","qx","qy","qz","qw","group_id"]
         legacy_format = True  # helper normalizes both CSV formats
         try:
-            rows = read_route_files(filenames, hole_files, recorded_mm)
+            rows = read_route_files(filenames, hole_files, recorded_mm, methods=methods)
         except (OSError, csv.Error, UnicodeError, ValueError) as exc:
             QMessageBox.critical(self, "Import trajectory", f"Could not read CSV files:\n{exc}")
             return False
@@ -1971,12 +1977,15 @@ class ProductViewer(QWidget):
                 # CSV timestamps are intentionally ignored. Route geometry and
                 # group order define the imported path; playback timing is
                 # reconstructed from spatial distance and the configured speed.
-                # In the current 9-column format every row is a spray
-                # pose. Group-ID changes alone mark SPRAY-OFF transfer
-                # boundaries. Read on/off only for legacy 10-column files.
+                # Every physical waypoint in one method is SPRAY ON.
+                # Legacy zero-pose OFF markers are removed by read_route_files;
+                # a method change is represented separately, never as a row.
                 state_text = str(row.get("on/off", "1") if legacy_format else "1").strip()
-                if state_text not in ("0", "1"):
-                    raise ValueError(f"Line {row_number}: on/off must be 0 or 1.")
+                if state_text != "1":
+                    raise ValueError(
+                        f"Line {row_number}: explicit SPRAY-OFF waypoints are not allowed. "
+                        "Use an implicit boundary only when changing painting methods."
+                    )
                 group_text = str(row["group_id"]).strip()
                 try:
                     group_id = int(group_text)
@@ -2051,6 +2060,7 @@ class ProductViewer(QWidget):
                         "face_index": cell_id,
                         "cell_id": cell_id,
                     }
+                    pose["_painting_method"] = row.get("_painting_method", "exterior")
                     parsed.append({"spray_on": True, "pose": pose, "group_id": group_id})
         except (
             ValueError, TypeError, KeyError, IndexError, ImportError,
@@ -2070,16 +2080,14 @@ class ProductViewer(QWidget):
         )
         minimum_interval_s = spacing_mm / speed_mm_s
         parsed[0]["t"] = 0.0
-        previous_pose = parsed[0]["pose"]
         for index in range(1, len(parsed)):
             previous = parsed[index - 1]
             current = parsed[index]
             interval_s = minimum_interval_s
             if (
-                previous["spray_on"] and current["spray_on"]
-                and int(previous["group_id"]) == int(current["group_id"])
-                and previous["pose"] is not None
-                and current["pose"] is not None
+                previous["pose"] is not None and current["pose"] is not None
+                and previous["pose"].get("_painting_method", "exterior")
+                    == current["pose"].get("_painting_method", "exterior")
             ):
                 distance_mm = float(np.linalg.norm(
                     np.asarray(current["pose"]["nozzle_point_world"], dtype=np.float64)
@@ -2167,9 +2175,9 @@ class ProductViewer(QWidget):
             # ON rows retain the explicit 1-based group ID. OFF rows get a
             # negative internal segment ID so the visualization never draws a
             # transfer line between two human-drawn spray groups.
-            record["stroke_id"] = group_id - 1 if item["spray_on"] else -group_id
+            record["stroke_id"] = group_id - 1
             record["group_id"] = group_id
-            record["spray_on"] = bool(item["spray_on"])
+            record["spray_on"] = True
             record["timestamp"] = item["t"]
             record["t_product_s"] = float(item["t"])
             # Match the native route-record schema so imported samples can
@@ -2185,23 +2193,23 @@ class ProductViewer(QWidget):
             end = parsed[index]
             if end["t"] <= start["t"]:
                 continue
-            same_spray_group = (
-                bool(start["spray_on"]) and bool(end["spray_on"])
-                and int(start["group_id"]) == int(end["group_id"])
+            same_method = (
+                records[index - 1].get("_painting_method", "exterior")
+                == records[index].get("_painting_method", "exterior")
             )
-            if same_spray_group:
+            if same_method:
                 timeline.append({
                     "start_s": float(start["t"]), "end_s": float(end["t"]),
                     "start_record": records[index - 1], "end_record": records[index],
-                    "spray_on": True, "kind": "IMPORTED_CSV_SPRAY_ON",
+                    "spray_on": True, "kind": "IMPORTED_CONTINUOUS_METHOD_SPRAY_ON",
                 })
             else:
-                # Group changes are implicit transfer boundaries. Hold the
-                # previous pose; never interpolate a connector between groups.
+                # Only a method change creates an implicit OFF interval.
+                # The transfer planner owns the physical motion between modes.
                 timeline.append({
                     "start_s": float(start["t"]), "end_s": float(end["t"]),
-                    "start_record": records[index - 1], "end_record": records[index - 1],
-                    "spray_on": False, "kind": "IMPORTED_GROUP_TRANSFER_BOUNDARY",
+                    "start_record": records[index - 1], "end_record": records[index],
+                    "spray_on": False, "kind": "IMPLICIT_METHOD_SWITCH_TRANSFER",
                 })
 
         if not timeline:
@@ -2220,8 +2228,8 @@ class ProductViewer(QWidget):
                     - np.asarray(records[i - 1]["nozzle_point_world"])
                 ) * mm_factor
                 for i in range(1, len(records))
-                if parsed[i - 1]["spray_on"] and parsed[i]["spray_on"]
-                and int(parsed[i - 1]["group_id"]) == int(parsed[i]["group_id"])
+                if records[i - 1].get("_painting_method", "exterior")
+                    == records[i].get("_painting_method", "exterior")
             ])),
             "spray_distance_mm": 0.0,
         }
@@ -2270,8 +2278,9 @@ class ProductViewer(QWidget):
             f"Loaded {len(records):,} samples from {len(filenames)} CSV files for simulation.\\n"
             "CSV timestamps are ignored; playback timing is derived from spatial distance and configured painting speed.\\n"
             "Rows contain selected-robot-base XYZ in meters, XYZW quaternion, and group_id; all rows are spray poses.\\n"
-            "A group_id change marks an implicit SPRAY-OFF transfer boundary; no connector is interpolated.\\n"
-            "Legacy CSV files containing the on/off column are also accepted."
+            "All physical rows are SPRAY ON; group changes within one method remain sprayed.\\n"
+            "Only a change of painting method creates an implicit SPRAY-OFF transfer boundary.\\n"
+            "Legacy zero-pose OFF markers are discarded; explicit OFF waypoints are not imported."
         )
         self.plotter.render()
         return True
