@@ -69,9 +69,44 @@ class CycleTests(unittest.TestCase):
             self.assertAlmostEqual(prev["end_s"]+nxt["transfer_s"],nxt["start_s"])
 
     def test_proximity_blocks_area_only_pass(self):
-        from core.side_trajectory import screen_proximity
-        path=dict(display_mm=np.array([[0.,1.,0.],[0.,80.,0.]]),met=True)
-        screen_proximity(path,dict(points_mm=np.zeros((1,3))),np.eye(4))
+        from core.side_validation import clearance
+        from core.fast_paint_coverage import VTKSurface
+        surface=VTKSurface(np.array([[-100.,0,-100],[100.,0,-100],[0.,0,100]]),
+                           np.array([[0,1,2]]),{},1.)
+        path=dict(display_mm=np.array([[0.,19.99,0.],[0.,20.,0.]]),met=True)
+        clearance(path,np.eye(4),surface,lambda:None)
         self.assertTrue(path["coverage_met"])
         self.assertFalse(path["met"])
         self.assertEqual(path["too_close"].tolist(),[True,False])
+
+    def test_full_pose_ik_and_disconnect(self):
+        from core.side_validation import kinematics,join
+        from test_d1_vertical import fixture
+        from scipy.spatial.transform import Rotation
+        model=fixture()
+        p,r,*_=model.fk(np.array([.3,.4,.7,-.5,.6,1.2]))
+        path=dict(world_mm=np.tile(p*1000,(3,1)),world_quat_xyzw=np.tile(Rotation.from_matrix(r).as_quat(),(3,1)))
+        def run():return kinematics(path,np.eye(4),model,lambda:None,lambda _:None)
+        result=run()
+        self.assertTrue(result["continuous"])
+        for q in result["joints_rad"]:
+            np.testing.assert_allclose(model.fk(q)[1],r,atol=1e-6)
+        path["world_mm"][1]=10000.
+        result=run()
+        self.assertEqual(result["first_break"],1)
+        self.assertGreater(result["ik_counts"][2],0)
+        self.assertNotIn("joints_rad",result)
+        self.assertFalse(len(join(np.zeros((1,6)),np.full((1,6),2*np.pi))[0]))
+
+    def test_moving_scene(self):
+        from core.side_validation import scene_check
+        class Scene:
+            model={"joints":list(range(6))}
+            def place(self,p):self.p=p
+            def waypoint_wall_clear(self,q):return True
+            def valid(self,q):return self.p[0,3]<.15
+            def verify(self):pass
+        req=dict(joints_rad=np.zeros((2,6)),origin_x_mm=[100,200])
+        result=scene_check(Scene(),np.eye(4),np.eye(4),req,lambda:None)
+        self.assertEqual(result["blocked"],[1])
+        self.assertFalse(result["executable"])

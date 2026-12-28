@@ -7843,17 +7843,17 @@ class MainWindow(QMainWindow):
         self._standard_target_context=dict(mesh=self.current_mesh,robot=self.selected_robot,
             vertices=vertices,faces=faces,product=product)
         self._standard_cancel_event=threading.Event()
-        self._start_operation_ui("F AUTO SIDE · STAGES 1–5")
+        self._start_operation_ui("F AUTO SIDE · THROUGH 6-4")
         self.viewer.setEnabled(False)
         self.stop_standard_waypoints_button.setEnabled(True)
         self.stop_standard_waypoints_button.show()
         self._standard_progress_log=""
         self._standard_progress_dialog=StandardProgressDialog(self._cancel_standard_waypoints,self)
-        self._standard_progress_dialog.setWindowTitle("F · Side trajectory preview")
+        self._standard_progress_dialog.setWindowTitle("F · Side trajectory and IK checks")
         self._standard_progress_dialog.show()
         worker=OperationWorker(analyse,vertices,faces,labels,allowed,selected,methods,profile,None,
                                self._standard_cancel_event,lambda line:self._worker.progress.emit(line),product=product,robot_base=robot_base,
-                               vertical_config=vertical_config)
+                               vertical_config=vertical_config,robot_name=self.selected_robot)
         worker.progress.connect(self._standard_progress_dialog.update_progress)
         worker.succeeded.connect(self._standard_target_preview_completed)
         worker.failed.connect(self._standard_waypoints_failed)
@@ -7878,7 +7878,7 @@ class MainWindow(QMainWindow):
             if result.get("status")=="F_SIDE_SCOPE_ONLY":
                 from ui.side_scope import SideScope
                 SideScope(context,result,self).exec()
-                self.status_bar.showMessage("F · Stages 1–5 · Simulation only",15000)
+                self.status_bar.showMessage("F · Through 6-4 · Simulation only",15000)
                 return
             # Keep the full target set separately; it is never a motion route.
             self._last_standard_target_preview=(context,result)

@@ -453,12 +453,16 @@ def main():
             scene.valid_many=lambda qs:collision_requests(node,scene,scene.valid_client,scene.request,qs,stop)
             # The existing solver, exact FK checks, pose ordering and grid are
             # unchanged. Qualify the actual live model/device before CUDA.
-            backend=get_backend()
-            qualify_six_axis_backend(model,backend,stop)
-            result=scan(model,request["poses"],product,robot,request["lo"],request["hi"],request["step"],
-                scene,workers=request["workers"],backend=backend,stop=stop,
-                progress=lambda s:print(s,flush=True),budget_s=request["budget_s"],
-                hole_ik_only=request["hole_ik_only"],joint_names=m["joints"],electrostatic=electrostatic)
+            if "side_six" in request:
+                from core.side_validation import scene_check
+                result=scene_check(scene,robot,product,request["side_six"],stop)
+            else:
+                backend=get_backend()
+                qualify_six_axis_backend(model,backend,stop)
+                result=scan(model,request["poses"],product,robot,request["lo"],request["hi"],request["step"],
+                    scene,workers=request["workers"],backend=backend,stop=stop,
+                    progress=lambda s:print(s,flush=True),budget_s=request["budget_s"],
+                    hole_ik_only=request["hole_ik_only"],joint_names=m["joints"],electrostatic=electrostatic)
         finally:
             try:
                 if scene is not None:scene.restore()

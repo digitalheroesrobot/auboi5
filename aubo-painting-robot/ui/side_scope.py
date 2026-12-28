@@ -11,7 +11,7 @@ from core.standard_waypoints import preview_world_points
 class SideScope(QDialog):
     def __init__(self,ctx,data,parent):
         super().__init__(parent)
-        self.setWindowTitle("F AUTO SIDE · Automatic inspection · Stages 1–5")
+        self.setWindowTitle("F AUTO SIDE · Automatic inspection · Through 6-4")
         self.resize(1120,780)
         layout=QVBoxLayout(self)
         self.ctx=ctx
@@ -62,12 +62,27 @@ class SideScope(QDialog):
         cycle=data.get("cycle")
         timed=bool(cycle and "mask" in cycle)
         path=data.get("trajectory")
+        six=data.get("six")
         if path:
             verdict="90% sampled target met" if path["met"] else "Below 90% · partial candidate"
+            if path["too_far"].any():verdict="REJECTED · CAD beyond 150 mm"
             if path["too_close"].any():
-                verdict=f"REJECTED · nearest side sample {path['nearest_sample_mm'].min():.2f} mm · magenta <80 mm"
+                verdict=f"REJECTED · nearest CAD surface {path['nearest_cad_mm'].min():.2f} mm · magenta <20 mm"
                 headline.setStyleSheet("font-size: 17px; font-weight: bold; color:#ff8585")
             headline.setText(f"Stage 5 · {cycle['percent']:.2f}% · {verdict} · {cycle['seconds']:.2f} s · Preview only")
+            if six:
+                count=six.get("ik_counts")
+                cut=six.get("first_break")
+                ik=f"{np.count_nonzero(count)}/{len(count)}" if count is not None else "unavailable"
+                continuity=("connected" if six.get("continuous") else
+                    f"break at #{cut+1} ({path['time_s'][cut]:.3f} s)" if cut is not None else "unavailable")
+                checks=[f"6-1 · CAD minimum {path['nearest_cad_mm'].min():.3f} mm · {path['too_close'].sum()} below 20 mm · {path['too_far'].sum()} above 150 mm",
+                        f"6-2 · Gun conflicts {six['gun_collision'].sum()} · MoveIt {six['scene']}",
+                        f"6-3 · Full pose IK {ik}",f"6-4 · {continuity} · 15° maximum joint step"]
+                banner=QLabel(("6-1 … 6-4 · Sample checks passed · " if six["passed"] else
+                               "6-1 … 6-4 · NOT CLEARED · ")+"   |   ".join(checks))
+                banner.setWordWrap(True)
+                layout.addWidget(banner)
             layout.addWidget(QLabel(f"Yellow = nozzle path relative to product · spray ON throughout · "
                                     f"{len(path['time_s'])} poses · remaining reference time "
                                     f"{cycle['side_budget_s']+10-cycle['seconds']:.2f} s"))
@@ -90,7 +105,7 @@ class SideScope(QDialog):
                                else "Green = distance and angle met")+
                                (" · Grey = excluded rear" if timed else " · Red = unresolved geometry · Grey = excluded rear")))
         note=QLabel("80–150 mm, incidence ≤60°. Only rear-facing samples beyond the CAD midpoint with no clear same-side "
-                    "direction found at 80 mm are excluded. Sampled rays only. Moving IK, dynamics, other operations, collisions and coating quality unverified. Execution disabled.")
+                    "direction found at 80 mm are excluded. Sampled rays only. No swept-volume, dynamics or coating certification. Execution disabled.")
         note.setWordWrap(True)
         layout.addWidget(note)
         tabs=QTabWidget()
@@ -161,6 +176,27 @@ class SideScope(QDialog):
             if mask.any():self.plot.add_points(self.xyz[mask],color=color,point_size=4)
         if path:
             pts=path["display_mm"]
+            if six:
+                report6=QPlainTextEdit()
+                report6.setReadOnly(True)
+                rows6=checks+["Sample checks only. No execution. Independent poses do not form a route.",
+                              six.get("error",""),"Point   Time s   CAD mm   IK count   Findings"]
+                robot_hits=set(six.get("robot_collision",[]))
+                for i,t in enumerate(path["time_s"]):
+                    flags=[]
+                    if path["too_close"][i]:flags.append("clearance")
+                    if path["too_far"][i]:flags.append("over 150 mm")
+                    if six["gun_collision"][i]:flags.append("gun")
+                    if i in robot_hits:flags.append("MoveIt invalid")
+                    if count is not None and not count[i]:flags.append("no IK found")
+                    if cut==i:flags.append("first break")
+                    rows6.append(f"{i+1}   {t:.5f}   {path['nearest_cad_mm'][i]:.3f}   "
+                                 f"{count[i] if count is not None else '-'}   "+", ".join(flags))
+                report6.setPlainText("\n".join(rows6))
+                tabs.insertTab(1,report6,"6-1 … 6-4 · Diagnostics")
+                if cut is not None:
+                    self.plot.add_points(pts[[cut]],color="#00cfff",point_size=16)
+
             self.plot.add_mesh(pv.lines_from_points(pts),color="#ffdb44",line_width=3)
             if path["too_close"].any():
                 self.plot.add_points(pts[path["too_close"]],color="#ff55dc",point_size=6)
@@ -202,6 +238,7 @@ class SideScope(QDialog):
             with open(path,"xb") as out:
                 np.savez_compressed(out,vertices_mm=self.ctx["vertices"],faces=self.ctx["faces"],
                     product=self.ctx["product"],owner=np.where(auto["covered"],self.data["multi"]["owner"],-1),
+                    six_json=json.dumps(self.data.get("six"),default=lambda a:a.tolist()),
                     trajectory_json=json.dumps(self.data.get("trajectory"),default=lambda a:a.tolist()),
                     cycle_json=json.dumps(self.data.get("cycle"),default=lambda a:a.tolist()),
                     passage_json=json.dumps(self.data.get("passage"),default=lambda a:a.tolist()),

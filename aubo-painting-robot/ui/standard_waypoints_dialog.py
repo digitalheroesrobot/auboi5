@@ -190,7 +190,7 @@ class StandardWaypointDialog(QDialog):
         self.side_pattern.setAccessibleName("Side surface pattern")
         self.side_pattern.addItem("C — Adaptive conveyor-synchronized", "conveyor_sync")
         self.side_pattern.addItem("D1 — Fixed-pose vertical conveyor sweep", "robot_sync")
-        self.side_pattern.addItem("F — AUTO SIDE · Stages 1–5 · 80–150 mm", "auto_side")
+        self.side_pattern.addItem("F — AUTO SIDE · Through 6-4 · 80–150 mm", "auto_side")
         self.side_pattern.addItem("E — Circular powder · single arm", "powder_sync")
         self.side_pattern.addItem("Vertical repeating zigzag", "vertical")
         self.side_pattern.addItem("Horizontal repeating zigzag", "horizontal")

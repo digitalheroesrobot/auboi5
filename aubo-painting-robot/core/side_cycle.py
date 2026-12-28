@@ -166,10 +166,11 @@ def cycle(data,vertices,faces,frame,surface,cone,stop,progress):
                                       else schedule[-1]["end_s"]))
         clear=True
         if "base_rotation" in v:
-            from core.side_trajectory import trajectory,screen_proximity
+            from core.side_trajectory import trajectory
+            from core.side_validation import clearance
             path=trajectory(v,candidate,conveyor,frame,stop)
-            screen_proximity(path,data,frame)
-            clear=not path["too_close"].any()
+            clearance(path,frame,surface,stop)
+            clear=not (path["too_close"].any() or path["too_far"].any())
             progress(f"[F 5] Timed rays {percent:.2f}% · {path['status']}")
         score=(clear,rank(percent,duration,schedule))
         if best_score is None or score>best_score:

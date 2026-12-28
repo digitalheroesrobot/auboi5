@@ -67,16 +67,3 @@ def trajectory(vertical,cycle,conveyor,frame,stop):
     return dict(executable=False,met=bool(cycle["percent"]>=90),time_s=t,world_mm=world,
                 display_mm=display,world_quat_xyzw=q,origin_x_mm=lo+conveyor*t,
                 transfer=np.concatenate(links),spray_on=np.ones(len(t),bool))
-
-
-def screen_proximity(path,data,frame):
-    """A nearby selected sample can disprove clearance. A clear sample cannot certify it."""
-    from scipy.spatial import cKDTree
-    local=(path["display_mm"]-1000*frame[:3,3])@frame[:3,:3]
-    distances=cKDTree(data["points_mm"]).query(local)[0]
-    path["nearest_sample_mm"]=distances
-    path["too_close"]=distances<80.-1e-6
-    path["coverage_met"]=path["met"]
-    path["met"]=bool(path["coverage_met"] and not path["too_close"].any())
-    path["status"]=("PROXIMITY_REJECTED" if path["too_close"].any() else
-                    "PENDING_VALIDATION" if path["met"] else "BELOW_TARGET")

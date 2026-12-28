@@ -1,8 +1,8 @@
-"""F stages 1–5. Simulation only."""
+"""F stages 1–6-4. Simulation only."""
 import numpy as np
 
 INSPECTION_ONLY=True
-LOCKED="F AUTO SIDE is limited to Stage 1 through Stage 5. Preview only. Execution disabled."
+LOCKED="F AUTO SIDE is limited to Stage 1 through Stage 6-4. Preview only. Execution disabled."
 
 
 def require_planning():
@@ -11,7 +11,7 @@ def require_planning():
 
 
 def analyse(vertices,faces,labels,allowed,selected,methods,profile,view,event,progress,
-            budget=250000, *, product=None,robot_base=None,vertical_config=None):
+            budget=250000, *, product=None,robot_base=None,vertical_config=None,robot_name="robot1"):
     from core.fast_paint_coverage import _triangle_samples,VTKSurface
     from core.visible_side import CameraView
     v=np.asarray(vertices,float)
@@ -93,12 +93,17 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,view,event,pr
                 result["cycle"]=cycle(result,v,f,frame,camera.surface,
                                       float(profile.get("spray_cone_angle_deg",0)),stop,progress)
                 progress("[F 4] "+result["cycle"]["status"])
-                from core.side_trajectory import trajectory,screen_proximity
+                from core.side_trajectory import trajectory
+                from core.side_validation import clearance,validate
                 progress("[F 5] Sampling continuous world and conveyor-relative paths")
                 try:
                     result["trajectory"]=trajectory(result["vertical"],result["cycle"],
                         result["passage"]["speed_mm_s"],frame,stop)
-                    screen_proximity(result["trajectory"],result,frame)
+                    path=result["trajectory"]
+                    progress("[F 6-1] Checking 20 mm nozzle clearance against all CAD triangles")
+                    clearance(path,frame,camera.surface,stop)
+                    result["six"]=validate(path,frame,np.asarray(robot_base),camera.surface,
+                        profile,v,f,robot_name,event,stop,progress)
                 except ValueError as exc:
                     result["trajectory_error"]=str(exc)
             except (ValueError,RuntimeError,ImportError) as exc:
