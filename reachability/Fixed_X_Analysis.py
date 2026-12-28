@@ -111,7 +111,7 @@ def exact_branches(node,current,targets):
     """Supplement static AT2 on the original TCP sequence, including flange and bore."""
     model=getattr(node,"axial_model",None)
     if len(targets)<2 or len(getattr(model,"names",()))!=6:return
-    from Aubo_Full_Pose import proposals
+    from Trajectory_Search import verified
     from Fixed_X_Dynamics import get_limits
     if not hasattr(node,"_fixed_x_live_limits"):
         node._fixed_x_live_limits=get_limits(node)
@@ -121,9 +121,10 @@ def exact_branches(node,current,targets):
     # Ranking only. The independent retimer and live checks determine feasibility.
     t=np.array([float(row.t) for row in targets])
     if not np.isfinite(t).all() or np.any(np.diff(t)<=0):t=np.arange(len(t),dtype=float)
-    for q in proposals(model,xyz,rot,t,(v,a),node.check_stop):
+    def check(q):
         result=node.sampled_axial_stroke(current,targets,[(j,0.,0.,0.) for j in q],source_knots=True)
-        if result:yield result,result[3]
+        return (result,result[3]) if result else None
+    yield from verified(model,xyz,rot,t,(v,a),node.check_stop,check)
 
 
 def local_candidates(node, current, targets):

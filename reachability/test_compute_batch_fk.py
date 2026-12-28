@@ -44,9 +44,14 @@ class BatchTests(unittest.TestCase):
         p,r,*_=batch_fk_cpu(self.model,rows)
         tasks=[(xyz,rot,[q]) for xyz,rot,q in zip(p,r,rows)]
         scene=Mock()
-        scene.valid_many.side_effect=lambda q:[i%2==0 for i in range(len(q))]
+        # Retries shrink the collision batch. Block by physical TCP even
+        # when a different IK branch appears at a different batch index.
+        def valid(joints):
+            actual=batch_fk_cpu(self.model,np.asarray(joints))[0]
+            return [np.argmin(np.linalg.norm(p-point,axis=1))%2==0 for point in actual]
+        scene.valid_many.side_effect=valid
         accepted=_analytic_fast_pass(self.model,tasks,scene,lambda:None)
-        self.assertEqual(len(scene.valid_many.call_args.args[0]),len(rows))
+        self.assertEqual(len(scene.valid_many.call_args_list[0].args[0]),len(rows))
         self.assertEqual([v is not None for v in accepted],[i%2==0 for i in range(len(rows))])
         for i,v in enumerate(accepted):
             if v is not None:

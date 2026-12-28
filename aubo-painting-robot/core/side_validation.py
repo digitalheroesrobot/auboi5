@@ -47,6 +47,13 @@ def kinematics(path,base,model,stop,progress):
     from Aubo_Full_Pose import search
     positions=(path["world_mm"]/1000-base[:3,3])@base[:3,:3]
     rotations=base[:3,:3].T@Rotation.from_quat(path["world_quat_xyzw"]).as_matrix()
+    if "time_s" in path and "joint_limits" in path:
+        from Trajectory_Search import ranked
+        routes=[q for q,_ in ranked(model,positions,rotations,path["time_s"],path["joint_limits"],stop)]
+        if routes:
+            return dict(ik_counts=np.full(len(positions),len(routes)),first_break=None,
+                        jump_limit_deg=15.,continuous=True,joints_rad=routes[0],alternatives=routes[1:],
+                        peak_step_deg=float(np.rad2deg(np.max(abs(np.diff(routes[0],axis=0))))))
     return search(model,positions,rotations,stop,progress,diagnostics=True)
 
 
@@ -97,7 +104,9 @@ def _validate(path,frame,base,surface,profile,vertices,faces,name,event,stop,pro
             return out
         spec,_=load_model(workspace)
         model=AxialIK(spec["urdf"],spec["base"],spec["tip"],spec["joints"])
-        out.update(solution if solution is not None else kinematics(path,base,model,stop,progress))
+        from D1_Vertical import limits
+        request=dict(path,joint_limits=limits(spec)) if path.get("rescheduled") else path
+        out.update(solution if solution is not None else kinematics(request,base,model,stop,progress))
         stages["6-3"]=bool(np.all(out["ik_counts"]>0))
         stages["6-4"]=bool(out["continuous"] and out["peak_step_deg"]<=15.+1e-8)
         if not out["continuous"] and "diagnostic_poses" not in out:

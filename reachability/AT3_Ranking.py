@@ -31,6 +31,7 @@ def rank_positions(model, joints, positions, orientations, candidates, current, 
     # Ranking is heuristic only; every X is retained on CPU or CUDA.
     use_gpu=qualify_six_axis_backend(model,backend)
     width=dof+3
+    failed=tuple(failed)
     indices=probe_indices(len(positions),failed)
     p=np.asarray(positions,dtype=float)[indices]
     a=np.asarray(orientations,dtype=float)[indices,:,2]
@@ -86,6 +87,26 @@ def rank_positions(model, joints, positions, orientations, candidates, current, 
                        -float(np.min(margin)),abs(x-current),x)
         warm=chosen[-1,:,:joint_count()].copy()
     ranked=sorted(scores,key=scores.get)
+    # Refine the leading axial guesses on a contiguous part of the actual
+    # stroke. Never interpret a gap between sparse probes as a joint jump.
+    if dof==6 and len(positions)>=2 and ranked:
+        from Aubo_Full_Pose import solver_frame
+        from Trajectory_Search import branches
+        try:
+            solver_frame(model)
+        except (ValueError,AttributeError):
+            pass
+        else:
+            first=max(0,min(int(next(iter(failed),0))-1,len(positions)-2))
+            probe=slice(first,first+12)
+            complete=[]
+            for x in ranked[:12]:
+                if stopped() or time.perf_counter()-start>=budget_s:
+                    break
+                xyz=np.asarray(positions)[probe]+(x-current)*np.asarray(axis)
+                if next(branches(model,xyz,np.asarray(orientations)[probe],lambda:None),None) is not None:
+                    complete.append(x)
+            ranked=complete+[x for x in ranked if x not in complete]
     # Budget exhaustion is not a rejection: test untouched positions too.
     ranked.extend(x for x in original if x not in scores)
     info=dict(seconds=time.perf_counter()-start,ranked=len(scores),probes=len(indices),

@@ -38,6 +38,10 @@ class EncodingTests(unittest.TestCase):
                     rt._probe()
 
     def test_scene_protocol_drains_multiple_lines_without_locale_decode(self):
+        # Isolate the fake child protocol from the separate ROS environment probe.
+        probe = patch("core.robot3_stationary.stationary_environment", return_value=(sys.executable, os.environ.copy()))
+        probe.start()
+        self.addCleanup(probe.stop)
         child=(
             "import os,sys,json\n"
             "os.write(1,b'Initial \\xc2\\xb0 \\xff\\nAT3_SCENE_JSON={\"ok\":true,\"mode\":\"hardware_free\"}\\n')\n"
@@ -51,6 +55,10 @@ class EncodingTests(unittest.TestCase):
                 scene.verify()
 
     def test_analysis_reports_unicode_child_failure_without_ascii_error(self):
+        # Isolate the fake child protocol from the separate ROS environment probe.
+        probe = patch("core.robot3_stationary.stationary_environment", return_value=(sys.executable, os.environ.copy()))
+        probe.start()
+        self.addCleanup(probe.stop)
         with tempfile.TemporaryDirectory() as tmp:
             directory=Path(tmp)
             for file in ("Config.py","Main.py","Cartesian_Analysis.py"):

@@ -640,16 +640,16 @@ def paint_candidate(ref, poses, check, model, limits, offset, velocity, stop, ik
         return None
 
     def full_pose_recovery(samples):
-        from Aubo_Full_Pose import proposals
+        from Trajectory_Search import verified
         p,r=map(np.asarray,zip(*samples))
-        for branch in proposals(model,p,r,ts,limits,stop):
-            stop()
-            if np.allclose(branch,stationary,rtol=0,atol=1e-10):continue
+        def check_branch(branch):
+            if np.allclose(branch,stationary,rtol=0,atol=1e-10):return None
             try:
                 return certify(BPoly.from_power_basis(CubicSpline(ts,branch,bc_type="natural")))
             except PlanRejected as exc:
                 errors.append(str(exc))
-        return None
+                return None
+        return next(verified(model,p,r,ts,limits,stop,check_branch),None)
 
     axial_attempted=set()
     if (getattr(check,"at4_manual_hole",False) and ik is full_pose_ik

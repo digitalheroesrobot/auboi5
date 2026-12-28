@@ -93,7 +93,7 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,view,event,pr
                 result["cycle"]=cycle(result,v,f,frame,camera.surface,
                                       float(profile.get("spray_cone_angle_deg",0)),stop,progress)
                 progress("[F 4] "+result["cycle"]["status"])
-                from core.side_trajectory import trajectory
+                from core.side_reschedule import schedules
                 from core.side_validation import clearance,validate
                 progress("[F 5] Sampling continuous world and conveyor-relative paths")
                 try:
@@ -105,9 +105,10 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,view,event,pr
                     base=np.asarray(robot_base)
                     first=result["cycle"]
                     alternatives=first.pop("alternatives",[])
-                    for index,plan in enumerate([first,*alternatives]):
+                    options=schedules(result["vertical"],[first,*alternatives],result["passage"]["speed_mm_s"],
+                                      frame,base,workspace,stop,progress)
+                    for index,(plan,candidate) in enumerate(options):
                         stop()
-                        candidate=trajectory(result["vertical"],plan,result["passage"]["speed_mm_s"],frame,stop)
                         clearance(candidate,frame,camera.surface,stop)
                         result.update(trajectory=candidate,cycle=plan)
                         progress(f"[F 6] Schedule {index+1}, {plan['seconds']:.3f} s")

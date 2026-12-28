@@ -93,7 +93,7 @@ def solve_moving(model,poses,clock,axis,conveyor,initial,velocity,acceleration,
         # The verified coaxial AUBO chain admits a finite geometric branch
         # enumeration. Test those exact candidates before generic numerical IK.
         if six_axis:
-            from Aubo_Full_Pose import proposals
+            from Trajectory_Search import proposals
             for branch in proposals(model,moving[:,:3],Rotation.from_quat(moving[:,3:]).as_matrix(),
                                     clock,(velocity,acceleration),stop):
                 if np.max(abs(np.diff(branch,axis=0)))<=.26+1e-9:

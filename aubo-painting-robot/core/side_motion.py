@@ -1,6 +1,5 @@
 """F only. Validate the specified conveyor clock and exact natural cubic in joint space."""
 import numpy as np
-from scipy.interpolate import BPoly, CubicSpline
 
 # Additional F planning reserve inside the URDF stops, separate from dynamic scaling.
 RESERVE_RAD = np.deg2rad(1.0)
@@ -34,26 +33,14 @@ def conveyor(path, frame, motion):
 
 
 def bounds(t, q, model, spec):
+    from Trajectory_Search import spline_bounds
     from D1_Vertical import limits
     velocity, acceleration = limits(spec)
     lo, hi = np.asarray(model.lower), np.asarray(model.upper)
     if (q.shape != (len(t), 6) or lo.shape != (6,) or hi.shape != (6,) or
             not np.isfinite([lo,hi]).all() or np.any(hi <= lo)):
         raise ValueError("Invalid six-axis F joint data")
-    spline = CubicSpline(t, q, bc_type="natural", extrapolate=False)
-    # Bernstein coefficients bound each whole interval, including between samples.
-    hull = BPoly.from_power_basis(spline)
-    v = BPoly.from_power_basis(spline.derivative(1)).c
-    a = BPoly.from_power_basis(spline.derivative(2)).c
-    if not all(np.isfinite(c).all() for c in (hull.c, v, a)):
-        raise ValueError("Non-finite F spline bounds")
-    margin = np.minimum(hull.c-lo, hi-hull.c).min(axis=(0,1))
-    vr = np.abs(v).max(axis=(0,1))/velocity
-    ar = np.abs(a).max(axis=(0,1))/acceleration
-    return spline, dict(margin_deg=np.rad2deg(margin), reserve_deg=float(np.rad2deg(RESERVE_RAD)),
-                        velocity_ratio=vr, acceleration_ratio=ar,
-                        position_ok=bool(np.all(margin >= RESERVE_RAD)),
-                        dynamics_ok=bool(np.all(vr <= 1) and np.all(ar <= 1)))
+    return spline_bounds(t,q,model,(velocity,acceleration),RESERVE_RAD)
 
 
 def midpoints(path, spline, model, base, frame, stop):

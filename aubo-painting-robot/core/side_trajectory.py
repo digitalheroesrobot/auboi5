@@ -38,6 +38,10 @@ def trajectory(vertical,cycle,conveyor,frame,stop):
             if gap>1e-9:
                 u=np.linspace(0.,1.,max(3,int(np.ceil(gap/.01))+1))[1:]
                 blend=u**3*(10-15*u+6*u*u)
+                if cycle.get("adaptive_links"):
+                    # Keep finite, observable travel even near long rest-to-rest turns.
+                    # Recheck dynamics after blending in a small cubic component.
+                    blend=.97*blend+.03*u**2*(3-2*u)
                 times.append(times[-1][-1]+gap*u)
                 coords.append(coords[-1][-1]+blend[:,None]*(start-coords[-1][-1]))
                 turns=Rotation.from_quat([prev.as_quat(),rot.as_quat()])

@@ -115,16 +115,6 @@ def search(model,positions,rotations,stop,progress,*,diagnostics=False):
 
 
 def proposals(model,positions,rotations,clock,limits,stop):
-    """Rank by worst normalized knot demand. Never treats ranking as approval."""
-    from Aubo_Axial_Analytic import NAMES
-    if tuple(getattr(model,"names",()))!=NAMES or len(clock)<2:return
-    try:solver_frame(model)
-    except ValueError:return
-    result=search(model,positions,rotations,stop,lambda _:None)
-    if not result["continuous"]:return
-    dt=np.diff(clock)[:,None]
-    def score(q):
-        v=np.diff(q,axis=0)/dt
-        a=2*np.diff(v,axis=0)/(dt[1:]+dt[:-1])
-        return max(np.max(abs(v)/limits[0]),np.sqrt(np.max(abs(a)/limits[1],initial=0.)))
-    yield from sorted([result["joints_rad"],*result["alternatives"]],key=score)
+    """Compatibility entry for callers outside the planner."""
+    from Trajectory_Search import proposals as solve
+    yield from solve(model,positions,rotations,clock,limits,stop)
