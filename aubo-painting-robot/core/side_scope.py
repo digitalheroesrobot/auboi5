@@ -129,10 +129,10 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,view,event,pr
                         if not meter.unique(candidate):continue
                         clearance(candidate,frame,camera.surface,stop)
                         progress(f"[F 6] Schedule {index+1}, {plan['seconds']:.3f} s")
-                        def finish(report):
+                        def finish(report,path=candidate):
                             progress("[F AT4] Certifying the moving path and checking the RViz CSV / joints JSON")
                             spec,_=load_model(workspace)
-                            return prepare(candidate,report,spec,robot_name,base,saved_bases(workspace),frame,
+                            return prepare(path,report,spec,robot_name,base,saved_bases(workspace),frame,
                                 vertical_config[0],vertical_config[2],v,f,camera.surface,event,stop,progress)
 
                         six=validate(candidate,frame,base,camera.surface,profile,v,f,robot_name,
@@ -156,6 +156,23 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,view,event,pr
                             result["replay_error"]=six["replay_error"]
                         if "_at4" in six:
                             result["at4"]=six.pop("_at4")
+                            if plan.get("relative_speed")==0:
+                                from core.side_speed import refinements,improve
+                                from D1_Vertical import limits
+                                from Axial_IK import AxialIK
+                                def check(path):
+                                    return validate(path,frame,base,camera.surface,profile,v,f,robot_name,
+                                        event,stop,progress,motion=vertical_config[0],
+                                        finalize=lambda r:finish(r,path))
+                                try:
+                                    spec,_=load_model(workspace)
+                                    model=AxialIK(spec["urdf"],spec["base"],spec["tip"],spec["joints"])
+                                    trials=refinements(result["vertical"],plan,candidate,six,frame,speed,
+                                        base,model,limits(spec),vertical_config[2],stop,progress,camera.surface)
+                                    improve(result,trials,check,stop,progress)
+                                except (ValueError,RuntimeError,ImportError,OSError,KeyError) as exc:
+                                    stop()
+                                    progress(f"[F6] Keeping original validated pass · {exc}")
                             break
                         if six["scene"]=="UNAVAILABLE":
                             break

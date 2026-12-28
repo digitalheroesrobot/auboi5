@@ -18,7 +18,11 @@ def trajectory(vertical,cycle,conveyor,frame,stop):
     rotations=[]
     links=[]
     origin=Rotation.from_matrix(vertical["base_rotation"])
-    for item in items:
+    rates=None
+    if cycle.get("turn_strength",0)>0:
+        from core.side_speed import endpoint_rates,stroke_clock,tangent
+        rates=endpoint_rates(cycle,cycle["turn_strength"])
+    for i,item in enumerate(items):
         stop()
         r=item["section"] if "section" in item else rows[item["row"]]
         t=item["start_s"]
@@ -38,12 +42,18 @@ def trajectory(vertical,cycle,conveyor,frame,stop):
             if gap>1e-9:
                 u=np.linspace(0.,1.,max(3,int(np.ceil(gap/.01))+1))[1:]
                 blend=u**3*(10-15*u+6*u*u)
-                if cycle.get("adaptive_links"):
+                if cycle.get("adaptive_links") and (rates is None or i in cycle.get("original_links",())):
                     # Keep finite, observable travel even near long rest-to-rest turns.
                     # Recheck dynamics after blending in a small cubic component.
                     blend=.97*blend+.03*u**2*(3-2*u)
                 times.append(times[-1][-1]+gap*u)
                 coords.append(coords[-1][-1]+blend[:,None]*(start-coords[-1][-1]))
+                if rates is not None:
+                    previous=items[i-1]
+                    last=previous["section"]
+                    vz=(last["high"]-last["low"])/last["seconds"]*(1 if previous["up"] else -1)
+                    coords[-1][:,2]+=gap*(rates[i-1,1]*vz*tangent(u)
+                                          -rates[i,0]*(z1-z0)/dt*tangent(1-u))
                 turns=Rotation.from_quat([prev.as_quat(),rot.as_quat()])
                 rotations.append(Slerp([0.,1.],turns)(blend.clip(0,1)).as_quat())
                 links.append(np.ones(len(u),bool))
@@ -51,10 +61,15 @@ def trajectory(vertical,cycle,conveyor,frame,stop):
                 raise ValueError("Discontinuous zero-time transfer")
         # Include every sampling instant used by the timed ray test.
         count=max(8,int(np.ceil((abs(z1-z0)*np.pi/2+cycle["relative_speed"]*dt)/5.)))
-        count*=max(1,int(np.ceil(dt/(count*.01))))
-        u=np.linspace(0.,1.,count+1)[1 if times else 0:]
+        if rates is None:
+            count*=max(1,int(np.ceil(dt/(count*.01))))
+            u=np.linspace(0.,1.,count+1)
+            fraction=(1-np.cos(np.pi*u))/2
+        else:
+            u,fraction=stroke_clock(count,dt,*rates[i])
+        if times:u,fraction=u[1:],fraction[1:]
         times.append(t+dt*u)
-        coords.append(np.column_stack((np.full_like(u,start[0]),np.full_like(u,r["y"]),z0+(z1-z0)*(1-np.cos(np.pi*u))/2)))
+        coords.append(np.column_stack((np.full_like(u,start[0]),np.full_like(u,r["y"]),z0+(z1-z0)*fraction)))
         rotations.append(np.tile(rot.as_quat(),(len(u),1)))
         links.append(np.zeros(len(u),bool))
     t=np.concatenate(times)

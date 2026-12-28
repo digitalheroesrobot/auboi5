@@ -71,6 +71,9 @@ class SideScope(QDialog):
                 verdict=f"REJECTED · nearest CAD surface {path['nearest_cad_mm'].min():.2f} mm · magenta <20 mm"
                 headline.setStyleSheet("font-size: 17px; font-weight: bold; color:#ff8585")
             headline.setText(f"Stage 5 · {cycle['percent']:.2f}% · {verdict} · {cycle['seconds']:.2f} s · Preview only")
+            if "baseline_seconds" in cycle:
+                layout.addWidget(QLabel(f"Validated time {cycle['baseline_seconds']:.2f} → {cycle['seconds']:.2f} s"
+                    f" · J4–J6 travel {cycle['baseline_wrist_deg']:.1f}° → {cycle['wrist_travel_deg']:.1f}°"))
             if six:
                 history=six.get("schedule_history",[])
                 if history:

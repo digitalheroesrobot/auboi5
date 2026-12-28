@@ -53,8 +53,10 @@ def reassess(seed,data,vertices,faces,frame,surface,cone,stop):
     plan=dict(schedule=items,reference_s=[lo,hi],seconds=duration,side_budget_s=hi-lo,
               world_x0=vertical["rows"][0]["left"]-vertical["rows"][0]["xmax"],
               adaptive_links=bool(source.get("adaptive_links")),relative_speed=0.,reserve_s=0.,
+              turn_strength=float(source.get("turn_strength",0)),original_links=source.get("original_links",[]),
               status="TIMED_SAMPLE_ONLY",roll_offset_deg=source.get("roll_offset_deg"),
               cone_deg=cone,executable=False,percent=0.,order_change="previous",other_start_s=None)
+    if not 0<=plan["turn_strength"]<=.5:raise ValueError("Invalid turn strength")
     path=trajectory(vertical,plan,speed,frame,stop)
     if len(path["time_s"])>30000:
         raise ValueError("Previous schedule exceeds sample budget")
