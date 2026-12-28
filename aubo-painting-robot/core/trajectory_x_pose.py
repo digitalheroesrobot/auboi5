@@ -92,8 +92,7 @@ def generate_sparse_controls(vertices,faces,labels,allowed,selected,profile,spac
             if method in special_method_group_ids and special_method_group_ids[method]!=gid:
                 raise ValueError(f"ATX {method.title()} guides must share one method group ID.")
             special_method_group_ids[method]=gid
-    method_group_ids=dict(special_method_group_ids)
-    next_method_group=max((int(g) for g in groups.values()),default=0)+1
+    regular_method_patches={}
     for patch in regular:
         method=method_for_surface(design_methods.get(patch,methods.get(patch,"")))
         if method not in ("hole","flange"):
@@ -103,10 +102,28 @@ def generate_sparse_controls(vertices,faces,labels,allowed,selected,profile,spac
                 f"ATX cannot mix special and standard {method.title()} guides in one method group. "
                 "Select one continuous guide representation and regenerate."
             )
-        if method not in method_group_ids:
-            method_group_ids[method]=next_method_group
+        regular_method_patches.setdefault(method,set()).add(patch)
+
+    method_group_ids=dict(special_method_group_ids)
+    used_method_ids=set(special_method_group_ids.values())
+    regular_method_surfaces={p for patches in regular_method_patches.values() for p in patches}
+    other_group_ids={int(groups[p]) for p in groups if p not in regular_method_surfaces}
+    next_method_group=max((int(g) for g in groups.values()),default=0)+1
+    for method,patches in sorted(regular_method_patches.items()):
+        candidates={int(groups[p]) for p in patches if p in groups}
+        candidate=next(iter(candidates)) if len(candidates)==1 else None
+        if (candidate is not None and candidate not in other_group_ids
+                and candidate not in used_method_ids):
+            gid=candidate
+        else:
+            while next_method_group in set(map(int,groups.values())) or next_method_group in used_method_ids:
+                next_method_group+=1
+            gid=next_method_group
             next_method_group+=1
-        groups[patch]=method_group_ids[method]
+        method_group_ids[method]=gid
+        used_method_ids.add(gid)
+        for patch in patches:
+            groups[patch]=gid
 
     geometry={"strokes":[],"rejected":{},"coverage":{"patches":{}}}
     if regular:
