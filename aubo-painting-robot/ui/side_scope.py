@@ -372,9 +372,12 @@ class FlangeScope(QDialog):
         elif self.cavity:
             coverage=(f"Sampled coverage {data['sampled_coverage_percent']:.3f}%"
                       if "visit_count" in data else "Coverage unchecked")
-            label(f"{data['classification']} · {data['depth_mm']:.1f} mm deep · {data['standoff_mm']:.1f} mm standoff"
-                  f" · {coverage} · {data.get('excess_samples',0)} high-exposure samples · Film thickness unverified")
-            if data.get("entrance_label") is not None:
+            if data.get("preview_only"):
+                label("Entrance preview only · depth unknown · no collision or coverage approval")
+            else:
+                label(f"{data['classification']} · {data['depth_mm']:.1f} mm deep · {data['standoff_mm']:.1f} mm standoff"
+                      f" · {coverage} · {data.get('excess_samples',0)} high-exposure samples · Film thickness unverified")
+            if data.get("entrance_label") is not None and not data.get("preview_only"):
                 label(f"Entrance {data['entrance_label']} · auto-selected {len(data['selected_face_ids'])} interior triangles")
             if "contour_insets_mm" in data:
                 if "insertion_mm" in data:
@@ -413,6 +416,7 @@ class FlangeScope(QDialog):
         else:
             label("Export blocked · "+str(data.get("reason",report.get("scene","No validated path"))))
         label("Each colour identifies one connected selection." if data.get("parts") else
+              "Cyan · selected opening     Yellow · proposed nozzle path" if data.get("preview_only") else
               "Yellow · candidate guide · Red · unverified targets" if self.cavity and "visit_count" not in data else
               "Yellow · product-relative TCP guide · insertion, orbit and withdrawal" if self.hole else
               "Yellow · product-relative TCP guide     Green · sampled coverage     Red · missed surface")
@@ -463,6 +467,9 @@ class FlangeScope(QDialog):
             for points,tcp,narrow in zip(data["offset_targets"],data["guides"],data["centerlines"]):
                 self.plot.add_mesh(pv.lines_from_points(world(points)),color="cyan",line_width=2)
                 self.plot.add_mesh(pv.lines_from_points(world(tcp)),color="violet" if narrow else "gold",line_width=3)
+        if data.get("preview_only"):
+            ring=data["entrance_ring_mm"]
+            self.plot.add_mesh(pv.lines_from_points(world(np.vstack([ring,ring[0]]))),color="cyan",line_width=2)
         for line in ([path["display_mm"]] if path else [] if "inset_mm" in data else map(world,data["guides"])):
             self.plot.add_mesh(pv.lines_from_points(line),color="gold",line_width=3)
         self.plot.reset_camera()

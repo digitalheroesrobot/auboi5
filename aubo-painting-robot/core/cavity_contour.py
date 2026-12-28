@@ -16,6 +16,11 @@ def entrance(g):
         raise ValueError("Entrance is not planar within 2 mm")
     if g["depth"] <= INSERTION:
         raise ValueError("Cavity too shallow for 20 mm insertion")
+    return fit_rectangle(g,rim)
+
+
+def fit_rectangle(g,rim):
+    """Fit from the centered entrance ring alone, independent of floor topology."""
     xy = rim @ g["basis"][:2].T
     try:
         hull = ConvexHull(xy)

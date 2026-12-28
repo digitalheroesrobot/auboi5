@@ -51,7 +51,11 @@ def choose(loops, axis, pick):
     raise ValueError("Multiple openings. Click the entrance face near the desired inner edge in 3D.")
 
 
-def interior(v,f,mask,allowed,view,stop):
+class IncompleteShell(ValueError):
+    """A usable rim exists but its interior is not a closed coating target."""
+
+
+def opening(v,f,mask,view):
     """Return None for a manually selected nonplanar cavity."""
     points = v[np.unique(f[mask])]
     center = points.mean(0)
@@ -64,6 +68,15 @@ def interior(v,f,mask,allowed,view,stop):
     if axis@view["direction"]<1e-6:
         raise ValueError("Look into the cavity from its entrance")
     ring = choose(boundary(v,f[mask]),axis,view.get("entrance_pick_mm"))
+    return dict(axis=axis,center=center,basis=basis,ring=ring)
+
+
+def interior(v,f,mask,allowed,view,stop,*,mouth=None):
+    if mouth is None:
+        mouth=opening(v,f,mask,view)
+    if mouth is None:
+        return None
+    axis,center,basis,ring=(mouth[k] for k in ("axis","center","basis","ring"))
     stop()
     # Prefilter the prism before building local edge adjacency. A cut shell
     # cannot pass the closed-boundary check below.
@@ -87,7 +100,7 @@ def interior(v,f,mask,allowed,view,stop):
         for edge in edges(row):
             owners[edge].append(k)
     if any(len(owners[e])!=1 for e in border):
-        raise ValueError("No unique wall connected to the complete entrance rim")
+        raise IncompleteShell("No unique wall connected to the complete entrance rim")
     stack = [owners[next(iter(border))][0]]
     found = set()
     touched = set()
@@ -104,11 +117,11 @@ def interior(v,f,mask,allowed,view,stop):
             if edge in border:
                 touched.add(edge)
             elif len(owners[edge])!=2:
-                raise ValueError("Open or non-manifold cavity. Select a blind pocket with a floor")
+                raise IncompleteShell("Open or non-manifold interior")
             else:
                 stack.extend(j for j in owners[edge] if j!=k)
     if touched!=border:
-        raise ValueError("Disconnected cavity walls")
+        raise IncompleteShell("Disconnected cavity walls")
     result = np.zeros(len(f),bool)
     result[ids[list(found)]]=True
     return result

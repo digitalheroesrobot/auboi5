@@ -516,8 +516,29 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,spacing,event
         added=[]
         entrance_label=None
         if len(selected)==1:
-            from core.cavity_selection import interior
-            detected=interior(vertices,faces,mask,allowed,view,stop)
+            from core.cavity_selection import opening,interior,IncompleteShell
+            mouth=opening(vertices,faces,mask,view)
+            detected=None
+            if mouth is not None:
+                try:
+                    detected=interior(vertices,faces,mask,allowed,view,stop,mouth=mouth)
+                except IncompleteShell as exc:
+                    # No inferred floor, coverage targets or motion approval.
+                    geometry=contour.fit_rectangle(mouth,mouth["ring"]-mouth["center"])
+                    route=contour.build(mouth,geometry,spacing,selected,stop)
+                    progress(f"[F6] {exc} · showing entrance guide only")
+                    return dict(status="CAVITY_INSPECTION",classification="Entrance preview",
+                                preview_only=True,executable=False,attempts=[],motion=vertical_config[0],
+                                robot_base=robot_base,robot_name=robot_name,entry_view=view,profile=profile,
+                                entrance_label=int(next(iter(selected))),entrance_center_mm=geometry[0],
+                                entrance_ring_mm=mouth["ring"],corner_radius_mm=geometry[3],
+                                insertion_mm=contour.INSERTION,contour_insets_mm=[contour.INSET],
+                                orbit_length_mm=route["planar_orbit"][0],guides=[route["nozzle_mm"]],
+                                guide_axes=route["direction"],standoff_mm=d,depth_mm=None,
+                                selected_face_ids=np.empty(0,int),coverage_surface_mm=np.empty((0,3)),
+                                coverage_face_ids=np.empty(0,int),coverage_weights_mm2=np.empty(0),
+                                coverage_owner_index=np.empty(0,int),
+                                reason=f"{exc} · interior coverage, clearance and motion unverified")
             if detected is not None:
                 entrance_label=int(next(iter(selected)))
                 mask=detected

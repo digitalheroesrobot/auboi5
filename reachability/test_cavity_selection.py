@@ -70,3 +70,29 @@ class EntranceTests(unittest.TestCase):
         R=Rotation.from_euler("xyz",[.4,.5,-.3]).as_matrix()
         out=self.detect(v@R.T+[300,50,60],f,labels,dict(direction=-R[:,2]))
         np.testing.assert_array_equal(out,labels!=10)
+
+    def test_rim_preview_without_closed_interior(self):
+        from core.flange_auto import save_inspection
+        import tempfile
+        from pathlib import Path
+        v,f,labels=pocket()
+        # Through opening, missing side triangle, non-manifold wall and face alone.
+        for indices in (np.arange(2,18),np.delete(np.arange(18),3),
+                        np.r_[np.arange(18),2],np.arange(10,18)):
+            with self.subTest(indices=indices),patch("core.aubo_atx.validate_profile"), \
+                    patch("core.flange_auto._inspect") as motion:
+                report=analyse(v,f[indices],labels[indices],np.ones(len(indices),bool),{10},{},
+                    PROFILE,5.,Event(),lambda msg:None,product=np.eye(4),robot_base=np.eye(4),
+                    vertical_config=({},180.,300.),robot_name="robot1",view=VIEW,cavity_contour=True)
+                motion.assert_not_called()
+                self.assertTrue(report["preview_only"])
+                self.assertFalse(report["executable"])
+                self.assertNotIn("at4",report)
+                self.assertEqual(len(report["coverage_face_ids"]),0)
+                guide,=report["guides"]
+                np.testing.assert_allclose(guide[0],guide[-1])
+                np.testing.assert_allclose(guide.min(0),[30,30,-20],atol=.01)
+                np.testing.assert_allclose(guide.max(0),[210,150,-20],atol=.01)
+                with tempfile.TemporaryDirectory() as directory:
+                    save_inspection(Path(directory)/"preview.npz",
+                        dict(vertices=v,faces=f[indices],product=np.eye(4)),report)
