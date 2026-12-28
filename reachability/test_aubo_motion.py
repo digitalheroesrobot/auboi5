@@ -67,6 +67,14 @@ class AuboMotionTests(unittest.TestCase):
                       resolution=.005,paint_speed=.35,nominal_mm=50.,scale=1.)
         def ik(model,p,r,seed):
             q=seed.copy();q[:3]=p;return q
+        # Give the synthetic export fixture a deterministic three-station
+        # workplace certificate. Never depend on the developer's local
+        # world_robot_settings.json or its migration state in a unit test.
+        from core.aubo_workplace import signature as workplace_signature
+        bases={}
+        for index,name in enumerate(("robot1","robot2","robot3")):
+            base=np.eye(4);base[0,3]=float(index)
+            bases[name]=base
         for station in ("robot1","robot2","robot3"):
             with self.subTest(station=station),patch.dict(os.environ,environment(station)),tempfile.TemporaryDirectory() as d:
                 groups=[group(1,.4),group(2,.52)]
@@ -81,10 +89,12 @@ class AuboMotionTests(unittest.TestCase):
                         start_s=start,end_s=start+plan["duration"],start_x_m=.4+.03*start,
                         end_x_m=.4+.03*(start+plan["duration"]),target_mm_s=item["speed"]*1000,
                         validation_scope="PAINT_ONLY_SIMULATION",execution_preflight_required=True,
-                        robot_model_sha256=CONTEXT["sha256"],model_signature="fixture",joint_names=NAMES))
+                        robot_model_sha256=CONTEXT["sha256"],model_signature="fixture",joint_names=NAMES,
+                        workplace_sha256=workplace_signature(station,bases[station],bases)))
                 root=Path(d);diagnostic=root/"diagnostic.csv";export_csv(diagnostic,phases,m,selected)
                 context=(NAMES,CONTEXT["sha256"])
-                with patch("core.aubo_motion.export_identity",return_value=context):
+                with patch("core.aubo_motion.export_identity",return_value=context), \
+                     patch("core.aubo_workplace.saved_bases",return_value=bases):
                     payload=build_at4_export_payload(dict(phases=report,csv=diagnostic.read_bytes(),robot_name=station))
                     path=root/"paint.csv";path.write_bytes(payload[0]);Path(str(path)+".joints.json").write_bytes(payload[1])
                     source=load_at5_groups([path],30.,station)
