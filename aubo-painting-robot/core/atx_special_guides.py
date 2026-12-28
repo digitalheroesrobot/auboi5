@@ -252,14 +252,29 @@ def generate(vertices,faces,labels,allowed,selected,profile,spacing,groups,metho
     original_poses=[]
     offset=result["circle_control_count"]
     for old_index,g in enumerate(original_guides):
+        d1=g.get("pattern",{}).get("mode") in ("robot_sync","powder_sync","auto_side")
+        if d1 and g["pattern"].get("d1_branch") is None:
+            raise ValueError(g["pattern"].get("message","D1 requires full AUBO IK before ATX."))
         for i in g["control_indices"]:
             i=int(i);j=offset;offset+=1
-            original_poses.append(dict(pose_id=len(original_poses)+1,surface_id=int(result["surface_ids"][j]),
+            pose=dict(pose_id=len(original_poses)+1,surface_id=int(result["surface_ids"][j]),
                 group_id=old_group_ids[old_index],face=int(result["face_ids"][j]),
                 nozzle_mm=result["nozzle_mm"][j].tolist(),surface_mm=result["surface_mm"][j].tolist(),
                 quat_xyzw=result["quat_xyzw"][j].tolist(),special_guide_index=old_index,
                 special_point_index=i,special_phase=g["phases"][i],special_kind=_method_key(g["kind"]),
-                spray_on=True if _method_key(g["kind"]) in ("hole","flange") else bool(g["spray_on"][i])))
+                spray_on=True if _method_key(g["kind"]) in ("hole","flange") else bool(g["spray_on"][i]))
+            if g.get("conveyor_ready") or g.get("conveyor_partial"):
+                pose["conveyor_offset_m"]=float(g["conveyor_clock_s"][i]*g["conveyor_config"]["conveyor_mm_s"]/1000.)
+            elif g.get("conveyor_config") is not None:
+                pose["conveyor_unplanned"]=True
+            if d1:
+                if g["pattern"]["mode"] in ("powder_sync","auto_side"):
+                    pose["powder_sync"]=True
+                    if g["pattern"]["mode"]=="auto_side":
+                        pose["auto_side"]=True
+                pose.update(d1_time_s=float(g["conveyor_clock_s"][i]),
+                            d1_start_m=g["pattern"]["d1_branch"][2])
+            original_poses.append(pose)
 
     # Merge all hole guides and all flange-face/rim guides into one method route.
     # A connector is accepted only after the full-mesh spray witness succeeds.
@@ -361,6 +376,16 @@ def materialize(route,rows,vertices,faces,labels,allowed,profile,factor,actor,co
     from core.atx_route_draft import (SPEED_FIELD,TIMING_FIELDS,CALCULATED_SPEED_FIELD,
                                       SELECTED_START_FIELD,SINGLE_STATION_FIELD)
     guide=route["_special_guide"]
+    if guide.get("kind") in ("hole","flange","flange_side"):
+        from core.painting_modes import painting_method_key
+        method_keys={painting_method_key(p) for p in route.get("source_poses",[])}
+        expected_group=int(route["group"])
+        if (method_keys!={painting_method_key({"_atx_special_kind":guide["kind"]})}
+                or any(int(p.get("group_id",-1))!=expected_group
+                       for p in route.get("source_poses",[]))):
+            raise ValueError(
+                "Hole/Flange method controls must share exactly one unique group_id; regenerate ATX."
+            )
     if guide.get("cyclic_preview"):
         raise ValueError("Repeating cyclic ATX guide is preview-only; explicit spray-phase execution is not supported.")
     spray_states=np.asarray(guide.get("spray_on"),dtype=bool)
