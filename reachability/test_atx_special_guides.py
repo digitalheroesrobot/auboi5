@@ -98,7 +98,7 @@ class ATXSpecialGuides(unittest.TestCase):
         self.assertTrue(np.asarray(guides[0]["spray_on"],dtype=bool).all())
         self.assertEqual({int(p["group_id"]) for p in poses},{int(guides[0]["group_id"])})
         self.assertEqual({p["special_kind"] for p in poses},{"flange"})
-        self.assertGreater(guides[0]["connector_point_count"],0)
+        self.assertEqual(guides[0]["connected_stroke_count"],2)
         self.assertEqual(len(guides[0]["control_indices"]),len(poses))
 
     def test_automatic_geometry_recommendations(self):
