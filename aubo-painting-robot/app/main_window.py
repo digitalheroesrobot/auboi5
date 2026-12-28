@@ -7121,8 +7121,8 @@ class MainWindow(QMainWindow):
                 side_view=dialog.selected_side_view()
                 side_pattern=dialog.side_pattern.currentData()
                 if side_view is not None:camera=dialog.selected_camera()
-                from core.side_scope import STAGE_ONE_ONLY
-                if STAGE_ONE_ONLY and side_pattern=="auto_side" and side_view is not None:
+                from core.side_scope import INSPECTION_ONLY
+                if INSPECTION_ONLY and side_pattern=="auto_side" and side_view is not None:
                     return self._start_side_scope(vertices,faces,labels,target_allowed,selected,methods,
                                                   product,camera,side_view)
                 self._persist_geometry_group_edits(dialog.geometry_group_edits())
@@ -7779,8 +7779,8 @@ class MainWindow(QMainWindow):
             hole_entry_views=dialog.selected_hole_entry_views()
             side_view=dialog.selected_side_view()
             if side_view is not None:camera=dialog.selected_camera()
-            from core.side_scope import STAGE_ONE_ONLY
-            if STAGE_ONE_ONLY and dialog.side_pattern.currentData()=="auto_side" and side_view is not None:
+            from core.side_scope import INSPECTION_ONLY
+            if INSPECTION_ONLY and dialog.side_pattern.currentData()=="auto_side" and side_view is not None:
                 return self._start_side_scope(vertices*factor,faces,labels,allowed,selected,methods,
                                               product,camera,side_view)
             profile=dict(self._get_current_spray_parameters()["sprayer_profile"])
@@ -7839,16 +7839,16 @@ class MainWindow(QMainWindow):
         self._standard_target_context=dict(mesh=self.current_mesh,robot=self.selected_robot,
             vertices=vertices,faces=faces,product=product,camera=camera)
         self._standard_cancel_event=threading.Event()
-        self._start_operation_ui("F AUTO SIDE · STAGE 1")
+        self._start_operation_ui("F AUTO SIDE · STAGES 1–2")
         self.viewer.setEnabled(False)
         self.stop_standard_waypoints_button.setEnabled(True)
         self.stop_standard_waypoints_button.show()
         self._standard_progress_log=""
         self._standard_progress_dialog=StandardProgressDialog(self._cancel_standard_waypoints,self)
-        self._standard_progress_dialog.setWindowTitle("F · Side surface analysis only")
+        self._standard_progress_dialog.setWindowTitle("F · Side surface and 80–150 mm distance analysis")
         self._standard_progress_dialog.show()
         worker=OperationWorker(analyse,vertices,faces,labels,allowed,selected,methods,profile,view,
-                               self._standard_cancel_event,lambda line:self._worker.progress.emit(line))
+                               self._standard_cancel_event,lambda line:self._worker.progress.emit(line),product=product)
         worker.progress.connect(self._standard_progress_dialog.update_progress)
         worker.succeeded.connect(self._standard_target_preview_completed)
         worker.failed.connect(self._standard_waypoints_failed)
@@ -7873,7 +7873,7 @@ class MainWindow(QMainWindow):
             if result.get("status")=="F_SIDE_SCOPE_ONLY":
                 from ui.side_scope import SideScope
                 SideScope(context,result,self).exec()
-                self.status_bar.showMessage("F · Stage 1 only · No waypoints generated",15000)
+                self.status_bar.showMessage("F · Stages 1–2 · No waypoints generated",15000)
                 return
             # Keep the full target set separately; it is never a motion route.
             self._last_standard_target_preview=(context,result)

@@ -230,11 +230,11 @@ def build_standard_target_preview(vertices, faces, labels, allowed, selected, pr
     # Visible-side work is deliberately a point-target preview first.
     # Do not invoke the legacy side-stroke/turn generator at this stage.
     side_patch_ids={q for q in selected if methods.get(q)=="visible_side"}
-    from core.side_scope import STAGE_ONE_ONLY
-    if STAGE_ONE_ONLY and standard_side_pattern=="auto_side" and side_patch_ids:
+    from core.side_scope import INSPECTION_ONLY
+    if INSPECTION_ONLY and standard_side_pattern=="auto_side" and side_patch_ids:
         from core.side_scope import analyse
         return analyse(v,f,labels,allowed,selected,methods,profile,side_view,cancel_event,
-                       progress_callback,min(sample_budget,250000))
+                       progress_callback,min(sample_budget,250000),product=(side_conveyor or {}).get("product_frame"))
     other_special=[q for q in selected if methods.get(q) in SPECIAL_METHODS
                    and methods.get(q)!="visible_side"]
     if other_special:

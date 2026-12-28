@@ -68,7 +68,7 @@ class Tests(unittest.TestCase):
     def test_powder_panel_to_full_atx_run(self):
         self.panel_run("powder_sync")
 
-    @patch("core.side_scope.STAGE_ONE_ONLY",False)
+    @patch("core.side_scope.INSPECTION_ONLY",False)
     def test_auto_side_panel_to_full_atx_run(self):
         self.panel_run("auto_side")
 
@@ -199,7 +199,7 @@ class Tests(unittest.TestCase):
         self.assertTrue(expected.any() and not expected.all())
         np.testing.assert_array_equal(visible_batch(surface,origin,targets,lambda:None),expected)
 
-    @patch("core.side_scope.STAGE_ONE_ONLY",False)
+    @patch("core.side_scope.INSPECTION_ONLY",False)
     def test_auto_retry_reuses_bank_and_validates_only_side(self):
         import threading
         from types import SimpleNamespace
@@ -304,3 +304,32 @@ class Tests(unittest.TestCase):
             generate_sparse_controls(None,None,None,None,[1],{},5.,surface_groups={1:1},
                 methods={1:"side_surface"},tilt_deg=45.,stop=lambda:None,
                 progress_callback=lambda _:None,side_pattern="auto_side")
+
+    def test_stage_two_world_y(self):
+        from core.side_scope import distance_window
+        for sign in (-1,1):
+            for depth in (40,70):
+                r=distance_window([0.,depth],[1,2],sign)
+                self.assertEqual(r["best_y_mm"],depth+80 if sign==1 else -80)
+                self.assertAlmostEqual(r["common"][1]-r["common"][0],70-depth)
+            r=distance_window([0,80],[1,2],sign)
+            self.assertIsNone(r["common"])
+            self.assertEqual(r["missing_mm"],10)
+            self.assertEqual(r["best_y_mm"],80+sign*80)
+        self.assertEqual(distance_window([0,70,100],[1,2,1],1)["best_y_mm"],150)
+
+    def test_stage_two_occlusion_and_transform(self):
+        import threading
+        from core.side_scope import analyse
+        from test_visible_side import panel,VIEW
+        from test_standard_special_patterns import PROFILE
+        v,f=panel()
+        v=np.r_[v,v+[0.,30.,0.]]
+        f=np.r_[f,f+4]
+        frame=np.eye(4)
+        frame[1,3]=.4
+        r=analyse(v,f,[1,1,2,2],[True]*4,[1,2],{1:"visible_side",2:"visible_side"},
+                  PROFILE,VIEW,threading.Event(),lambda _:None,product=frame)
+        self.assertEqual(r["distance"]["common"],(250,320))
+        self.assertAlmostEqual(r["weights_mm2"][r["eligible"]].sum(),12000.)
+        self.assertFalse(r["executable"])
