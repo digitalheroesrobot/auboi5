@@ -299,6 +299,7 @@ class PartialBoreDraftTests(unittest.TestCase):
         c["surface_methods"]={"1":"auto"}
         route=select_sampled_groups(c)["groups"][0]
         self.assertEqual(route["covered_pose_ids"],[2,3,4,*range(9,17)])
+        self.assertTrue(all(p.get("hole_route") is True for p in route["poses"]))
         signature=context_signature(*self.mesh,self.profile,5.,45.)
         sparse=sparse_group_records(route,1.,np.eye(4),150.,signature)
         for r in sparse:r["group_id"]=2
