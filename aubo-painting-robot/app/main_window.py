@@ -7872,6 +7872,8 @@ class MainWindow(QMainWindow):
             profile,float(profile["standoff_mm"]))["included_angle_deg"])
         self._standard_target_context=dict(mesh=self.current_mesh,robot=self.selected_robot,
             vertices=vertices,faces=faces,product=product)
+        if cavity_view is not None:
+            self._standard_target_context["cavity_args"]=(labels,allowed,selected,methods,robot_base,cavity_view)
         self._standard_cancel_event=threading.Event()
         self._start_operation_ui(title)
         self.viewer.setEnabled(False)
@@ -7907,7 +7909,14 @@ class MainWindow(QMainWindow):
                 raise ValueError("Product or robot changed during target generation; run again.")
             if result.get("status") in ("FLANGE_INSPECTION","HOLE_INSPECTION","CAVITY_INSPECTION"):
                 from ui.side_scope import FlangeScope
-                FlangeScope(context,result,self).exec()
+                dialog=FlangeScope(context,result,self)
+                dialog.exec()
+                retry=getattr(dialog,"retry_selection",None)
+                if retry and "cavity_args" in context:
+                    labels,allowed,_,methods,base,view=context["cavity_args"]
+                    QTimer.singleShot(0,lambda:self._start_side_scope(
+                        context["vertices"],context["faces"],labels,allowed,retry,methods,
+                        context["product"],base,cavity_view=view))
                 return
             if result.get("status")=="F_SIDE_SCOPE_ONLY":
                 from ui.side_scope import SideScope

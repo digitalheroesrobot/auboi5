@@ -16,7 +16,46 @@ def unit(a):
     return a/length
 
 
-def connect_selection(v,f,selected,allowed,labels,stop):
+def review_gap(v,f,selected,allowed,labels,pairs,initial,stop,reason):
+    """Suggest whole selectable CAD patches. A suggestion is never a motion job."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import dijkstra
+    parts=[np.flatnonzero(selected & (initial==k)) for k in np.unique(initial[selected])]
+    groups=[np.unique(labels[ids]).tolist() for ids in parts]
+    info=dict(parts=parts,part_labels=groups,reason=reason,added_faces=np.array([],int),added_patches=[])
+    # A UI selection always includes every triangle carrying that surface ID.
+    excluded=np.unique(labels[~allowed])
+    eligible=(labels>=0)&~np.isin(labels,excluded)
+    a,b=pairs.T
+    keep=eligible[a]&eligible[b]
+    a,b=a[keep],b[keep]
+    centers=v[f].mean(1)
+    weights=np.maximum(1e-9,np.linalg.norm(centers[a]-centers[b],axis=1))
+    graph=coo_matrix((weights,(a,b)),shape=(len(f),len(f))).tocsr()
+    reached=np.zeros(len(f),bool)
+    reached[parts[0]]=True
+    while np.any(selected & ~reached):
+        stop()
+        dist,prev,_=dijkstra(graph,directed=False,indices=np.flatnonzero(reached),
+                             min_only=True,return_predecessors=True)
+        targets=np.flatnonzero(selected & ~reached)
+        end=targets[np.argmin(dist[targets])]
+        if not np.isfinite(dist[end]):
+            return info
+        part=initial[end]
+        while not reached[end]:
+            reached[end]=True
+            end=prev[end]
+            if end<0:raise ValueError("Invalid CAD predecessor")
+        reached[initial==part]=True
+    extra=np.unique(labels[reached & ~selected])
+    if len(extra):
+        info.update(added_faces=np.flatnonzero(np.isin(labels,extra)),added_patches=extra.tolist(),
+                    reason="Review the orange connector surfaces. No change has been applied.")
+    return info
+
+
+def connect_selection(v,f,selected,allowed,labels,stop,*,review=None):
     """Find enclosed CAD bands between selected patches. Never stitch across air."""
     from scipy.sparse import coo_matrix
     from scipy.sparse.csgraph import connected_components
@@ -35,6 +74,10 @@ def connect_selection(v,f,selected,allowed,labels,stop):
     mask=selected.copy()
     initial=components(mask)
     if len(np.unique(initial[mask]))==1:return mask
+    def unresolved(message):
+        if review is None:raise ValueError(message)
+        review.update(review_gap(v,f,selected,allowed,labels,pairs,initial,stop,message))
+        return selected
     exposed={initial[i] for uses in edges.values() if len(uses)!=2 for i in uses}
     neighbours=defaultdict(set)
     for i,j in pairs[mask[a]!=mask[b]]:
@@ -61,11 +104,11 @@ def connect_selection(v,f,selected,allowed,labels,stop):
         bands.append((band,adjacent))
     for band,adjacent in bands:
         if any(len(adjacent & other)>1 for _,other in bands if other is not adjacent):
-            raise ValueError("Ambiguous cavity gap. Select the connecting surfaces explicitly.")
+            return unresolved("Ambiguous cavity gap. Select the connecting surfaces explicitly.")
         mask|=band
     if len(np.unique(components(mask)[mask]))!=1:
         detail=f" Unapproved gap patches {sorted(missing)[:20]}." if missing else ""
-        raise ValueError(f"{len(np.unique(initial[selected]))} separate patches. Select the throat between the front rim and inner walls, or deselect the exterior rim."+detail)
+        return unresolved(f"{len(np.unique(initial[selected]))} separate patches. Select the throat between the front rim and inner walls, or deselect the exterior rim."+detail)
     return mask
 
 
@@ -465,7 +508,13 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,spacing,event
     mask=np.isin(labels,list(selected))
     if set(np.unique(labels[mask]))!=set(selected) or not mask.any() or not np.all(allowed[mask]):raise ValueError("Select complete approved interior patches")
     original=mask
-    mask=connect_selection(vertices,faces,mask,np.asarray(allowed,bool),np.asarray(labels),stop)
+    review={}
+    mask=connect_selection(vertices,faces,mask,np.asarray(allowed,bool),np.asarray(labels),stop,review=review)
+    if review:
+        return dict(status="CAVITY_INSPECTION",executable=False,attempts=[],motion=vertical_config[0],
+                    robot_base=robot_base,robot_name=robot_name,classification="Selection review",
+                    standoff_mm=d,coverage_surface_mm=np.empty((0,3)),coverage_face_ids=np.empty(0,int),
+                    coverage_weights_mm2=np.empty(0),coverage_owner_index=np.empty(0,int),guides=[],**review)
     added=np.flatnonzero(mask & ~original)
     if len(added):progress(f"[Big Hole] Included {len(added)} approved throat triangles for inspection")
     g=inspect(vertices,faces,mask,view,profile)

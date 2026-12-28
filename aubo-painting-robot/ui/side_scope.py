@@ -367,7 +367,9 @@ class FlangeScope(QDialog):
             widget=QLabel(message)
             widget.setWordWrap(True)
             layout.addWidget(widget)
-        if self.cavity:
+        if data.get("parts"):
+            label("Big Hole · Select connected surfaces to inspect · no motion generated")
+        elif self.cavity:
             coverage=(f"Sampled coverage {data['sampled_coverage_percent']:.3f}%"
                       if "visit_count" in data else "Coverage unchecked")
             label(f"{data['classification']} · {data['depth_mm']:.1f} mm deep · {data['standoff_mm']:.1f} mm standoff"
@@ -401,7 +403,8 @@ class FlangeScope(QDialog):
             label(data["at4"]["paint_summary"])
         else:
             label("Export blocked · "+str(data.get("reason",report.get("scene","No validated path"))))
-        label("Yellow · candidate guide · Red · unverified targets" if self.cavity and "visit_count" not in data else
+        label("Each colour identifies one connected selection." if data.get("parts") else
+              "Yellow · candidate guide · Red · unverified targets" if self.cavity and "visit_count" not in data else
               "Yellow · product-relative TCP guide · insertion, orbit and withdrawal" if self.hole else
               "Yellow · product-relative TCP guide     Green · sampled coverage     Red · missed surface")
         tabs=QTabWidget()
@@ -418,9 +421,34 @@ class FlangeScope(QDialog):
             for mask,color in ((covered,"#37cc8e"),(~covered,"#fa5252")):
                 if mask.any():
                     self.plot.add_points(world(data["coverage_surface_mm"][mask]),color=color,point_size=3)
+        def retry(ids):
+            self.retry_selection=set(ids)
+            self.accept()
+        args=ctx.get("cavity_args")
+        if data.get("parts"):
+            from PySide6.QtWidgets import QComboBox
+            choices=QComboBox()
+            for n,(indices,ids) in enumerate(zip(data["parts"],data["part_labels"])):
+                color=("cyan","violet","lime","pink","yellow")[n%5]
+                self.plot.add_mesh(mesh.extract_cells(indices),color=color,opacity=.9)
+                choices.addItem(f"{n+1} · {color} · surfaces {ids}",ids)
+            layout.addWidget(choices)
+            single=QPushButton("Analyse only the chosen component")
+            single.setEnabled(bool(args) and all(len(set(ids)&set(other))==0
+                for n,ids in enumerate(data["part_labels"]) for other in data["part_labels"][:n]))
+            single.clicked.connect(lambda:retry(choices.currentData()))
+            layout.addWidget(single)
         if self.cavity and len(data.get("added_faces",[])):
-            label(f"Orange · proposed connecting patches {data['added_patches']} · review and select before export")
-            self.plot.add_mesh(mesh.extract_cells(data["added_faces"]),color="orange",opacity=.85)
+            label(f"Orange · proposed connecting surfaces {str(data['added_patches'])[:110]}")
+            if args:
+                labels,allowed,selected,_,_,_=args
+                extra=data["added_patches"]
+                include=QPushButton("Include orange surfaces and rerun F6")
+                include.setToolTip(str(extra))
+                include.setEnabled(bool(np.all(np.asarray(allowed)[np.isin(labels,extra)])))
+                include.clicked.connect(lambda:retry(set(selected).union(extra)))
+                layout.addWidget(include)
+            self.plot.add_mesh(mesh.extract_cells(np.flatnonzero(np.isin(args[0],extra)) if args else data["added_faces"]),color="orange",opacity=.85)
         for line in ([path["display_mm"]] if path else map(world,data["guides"])):
             self.plot.add_mesh(pv.lines_from_points(line),color="gold",line_width=3)
         self.plot.reset_camera()

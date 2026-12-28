@@ -140,3 +140,28 @@ class CavityTests(unittest.TestCase):
         link=surface_linker(v,f,mask)
         for p,i in link(0,47):
             self.assertLess(np.linalg.norm(v[f[i]].mean(0)-p),40.)
+
+    def test_review_open_band_and_retry(self):
+        from core.big_hole import connect_selection
+        v,f=cavity(1)
+        labels=np.arange(len(f))//96
+        # An open strip has no enclosing loop: the old band search skips it.
+        f=f[:480].reshape(5,96,3)[:,:80].reshape(-1,3)
+        labels=np.arange(len(f))//80
+        sel=np.isin(labels,[0,4])
+        allowed=labels>=0
+        info={}
+        current=connect_selection(v,f,sel,allowed,labels,lambda:None,review=info)
+        np.testing.assert_array_equal(current,sel)
+        self.assertEqual(info["part_labels"],[[0],[4]])
+        self.assertEqual(info["added_patches"],[1,2,3])
+        again={}
+        repaired=connect_selection(v,f,sel|np.isin(labels,info["added_patches"]),
+                                   allowed,labels,lambda:None,review=again)
+        self.assertFalse(again)
+        self.assertTrue(repaired.all())
+        allowed[labels==2]=False
+        blocked={}
+        connect_selection(v,f,sel,allowed,labels,lambda:None,review=blocked)
+        self.assertEqual(blocked["added_patches"],[])
+        self.assertEqual(len(blocked["parts"]),2)
