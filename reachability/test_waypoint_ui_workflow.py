@@ -11,7 +11,7 @@ import numpy as np
 ROOT=Path(__file__).resolve().parents[1]/"aubo-painting-robot"
 
 def handler(filename,name,**namespace):
-    tree=ast.parse((ROOT/filename).read_text())
+    tree=ast.parse((ROOT/filename).read_text(encoding="utf-8"))
     method=next(n for n in ast.walk(tree) if isinstance(n,ast.FunctionDef) and n.name==name)
     exec(compile(ast.Module(body=[method],type_ignores=[]),filename,"exec"),namespace)
     return namespace[name]
