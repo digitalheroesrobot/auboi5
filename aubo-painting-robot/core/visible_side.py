@@ -240,10 +240,12 @@ def _guide(nodes,phases,tri,labels,normals,selected,view,surface,profile,step,ca
         if g.xyz and np.linalg.norm(nozzle-g.xyz[-1])<1e-8 and n@(-g.directions[-1])>1-1e-10:
             if control:g.controls.append(len(g.xyz)-1)
             return True
-        spray_active = not (allow_swept_normal_transition and phase == "turn")
-        # Spray-off transfers still follow the actual selected CAD mesh and
-        # retain standoff/collision checks; camera visibility is a spray test.
-        if spray_active and not view.point(p,normals[face],cancel):return False
+        # One selected side method is spray-on for its complete path,
+        # including CAD-checked turns between vertical passes. If a turn
+        # cannot maintain a valid visible spray direction, reject the route
+        # rather than inserting an in-method spray-off interval.
+        spray_active = True
+        if not view.point(p,normals[face],cancel):return False
         _,_,gap=surface.closest_point(nozzle)
         if gap<d-1e-6 or surface.collides(nozzle,-n):return False
         if spray_active and not surface.visible(nozzle,np.asarray([p]))[0]:return False
