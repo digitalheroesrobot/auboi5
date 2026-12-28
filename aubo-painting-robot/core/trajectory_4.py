@@ -40,8 +40,8 @@ def save_failure_bundle(root, destination=None):
 def at4_source_records(records):
     """Keep side-route provenance and corridor across the subprocess boundary."""
     fields=("nozzle_point_product","quaternion_product_xyzw","surface_point_product",
-        "surface_point_source","_hole_route","_repeat_count","spray_on","face_index","_electrostatic_footprint",
-        "_atx_target_speed_mm_s","_atx_end_x_m","_atx_window_s","_atx_painting_time_s",
+        "surface_point_source","_hole_route","_painting_method","_repeat_count","spray_on","face_index","_electrostatic_footprint",
+        "_atx_special_kind","_atx_target_speed_mm_s","_atx_end_x_m","_atx_window_s","_atx_painting_time_s",
         "_atx_single_station")
     side_fields=("group_id","stroke_id","_atx_side_source_group","_atx_side_baseline_world_x_m",
                  "_atx_side_corridor_mm","_atx_calculated_speed",
@@ -52,8 +52,8 @@ def at4_source_records(records):
                  "_atx_side_robot_first","_atx_side_conveyor_clock","_atx_side_source_time_s","_atx_side_robot_first_seed_rad")
     if any("_atx_side_source_group" in r for r in records):
         fields+=side_fields
-    if any(r.get("_atx_special_kind")=="flange" for r in records):
-        fields+=("_atx_special_kind","_atx_calculated_speed")
+    if any(r.get("_atx_special_kind") is not None for r in records):
+        fields+=("_atx_calculated_speed",)
     if any(r.get("_atx_curvature_surface") is True for r in records):
         fields+=("_atx_curvature_surface","_atx_calculated_speed")
     return [{k:r[k] for k in fields if k in r} for r in records]
