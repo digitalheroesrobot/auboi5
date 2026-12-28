@@ -89,6 +89,7 @@ class SpecialPatterns(unittest.TestCase):
             result=build_standard_target_preview(v,f,labels,np.ones(len(f),bool),[1],PROFILE,5.,
                 threading.Event(),surface_groups={1:4},methods={1:"hole"},hole_entry_views={1:entry_view})
         route=result["special_paths"][0]
+        self.assertTrue(route["spray_on"].all())
         self.assertEqual(result["special_control_count"],len(route["control_indices"]))
         self.assertTrue(route["geometry_only"])
         self.assertTrue(route["gun_checked"])
@@ -213,7 +214,7 @@ class SpecialPatterns(unittest.TestCase):
         np.testing.assert_allclose(np.linalg.norm(ring-center,axis=1),route["radius_mm"],atol=1e-8)
         np.testing.assert_allclose(ring[0],ring[-1],atol=1e-8)
         np.testing.assert_allclose(xyz[phases=="recenter"][0],center,atol=1e-8)
-        np.testing.assert_array_equal(route["spray_on"],phases=="ring")
+        self.assertTrue(route["spray_on"].all())
         self.assertGreater(route["radius_mm"],110.)
         self.assertTrue(_interpolate_checks(route,surf,threading.Event())[0])
 
@@ -223,11 +224,10 @@ class SpecialPatterns(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"shallower than 25"):
             hole_guide(v,f,l,np.ones(len(f),bool),1,*_mesh_geometry(v,f),PROFILE,5.,surf,threading.Event())
 
-    def test_collision_in_spray_off_motion_rejects_whole_route(self):
+    def test_collision_in_always_on_motion_rejects_whole_route(self):
         v,f,l=bore_mesh()
-        # Real mesh includes block across bore center at 10 mm: entry
-        # cannot reach the exact depth from either end of a 180 mm bore
-        # if another block is put near the opposite end.
+        # Real mesh includes block across bore center at 10 mm: the complete
+        # always-on route must still reject a physically blocked insertion.
         blocks=[]
         for z in (10.,170.):
             n=len(v)+len(blocks)*4
