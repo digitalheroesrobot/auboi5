@@ -69,7 +69,7 @@ def generate_sparse_controls(vertices,faces,labels,allowed,selected,profile,spac
         methods={p:("visible_side" if m=="side_surface" else m) for p,m in methods.items()}
     from core.atx_special_guides import generate as generate_special
     special_poses,guides,groups,design_methods=generate_special(vertices,faces,labels,allowed,selected,
-        profile,spacing,surface_groups,methods,hole_entry_views,stop,progress_callback,side_view=side_view,side_conveyor=side_conveyor,side_pattern=side_pattern)
+        profile,spacing,surface_groups,methods,hole_entry_views,stop,progress_callback,side_view=side_view,side_conveyor=side_conveyor,side_pattern=side_pattern,tilt_deg=tilt_deg)
     consumed={p for g in guides for p in g["surface_ids"]}
     regular=[p for p in selected if p in groups and p not in consumed]
     geometry={"strokes":[],"rejected":{},"coverage":{"patches":{}}}
