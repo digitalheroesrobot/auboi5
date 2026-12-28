@@ -818,7 +818,7 @@ def _certify_at_speed(node,start,targets,result,method=None,*,optimize=True):
                                 distance,np.zeros(len(reference)),limits,speed,hole=False,strict_bore=False)
                             node.get_logger().info("[FIXED X DYNAMICS] Exterior exact TCP/axis continuity certified at requested cruise")
                             return candidate,candidate[3],None
-                        except (PlanRejected,TimeoutError) as exc:
+                        except (PlanRejected,TimeoutError,ValueError,RuntimeError,np.linalg.LinAlgError) as exc:
                             node.get_logger().info(f"[FIXED X DYNAMICS] Exterior axial continuity rejected: {exc}")
                     hole_check=hole_sample_validator(reference,np.zeros(len(reference))) if hole else None
                     check_surface=surface_sample_validator(node,targets,constraints,model,distance,hole_check)
