@@ -68,3 +68,62 @@ def exact_branch(model,reference,seeds,stop):
     if (not np.isfinite(q).all() or not np.allclose(p,reference[:,:3],rtol=0,atol=1e-8)
             or not np.allclose(r,rot,rtol=0,atol=1e-7)):return None
     return q
+
+
+def fixed_axis_candidates(model, source, seed, velocity, acceleration, window, cap,
+                          roll_limit_deg, stop):
+    """Search constant tool rolls on a planar pass, preserving every TCP and axis.
+
+    Transform nozzle targets back to wrist targets before analytic continuation.
+    Joint six cannot be treated as free roll for an offset nozzle. Return only
+    proposals; the caller must still certify geometry, motion and the live scene.
+    """
+    from copy import copy
+    from Aubo_Axial_Analytic import dimensions
+    from Compute_Backend import batch_fk_cpu
+    from D1_Vertical import paths
+
+    if (len(model.chain)!=7 or not 0 <= roll_limit_deg <= 180 or
+            not 4 <= len(source) <= 2048 or not np.isfinite(source).all()):
+        return
+    offset,mount,index,axis=model.chain[-1]
+    if (index is not None or axis is not None or not np.isfinite(offset).all()
+            or not np.allclose(mount.T@mount,np.eye(3),rtol=0,atol=1e-9)
+            or not np.isclose(np.linalg.det(mount),1.,rtol=0,atol=1e-9)):
+        return
+    wrist=copy(model)
+    wrist.chain=list(model.chain[:-1])+[(np.zeros(3),np.eye(3),None,None)]
+    if dimensions(wrist) is None:return
+    xyz=source[:,:3]
+    original=Rotation.from_quat(source[:,3:]).as_matrix()
+    if not np.allclose(original,original[0],atol=1e-8,rtol=0):return
+    lengths=np.linalg.norm(np.diff(xyz,axis=0),axis=1)
+    if np.any(lengths<1e-9):return
+    # Slow branch-discovery clock only. All proposals below use the ATX slot.
+    probe=np.arange(len(source),dtype=float)*10.
+    count=int(np.ceil(roll_limit_deg/10.))
+    rolls=np.linspace(-roll_limit_deg,roll_limit_deg,2*count+1)
+    ranked=[]
+    for roll in sorted(rolls,key=abs):
+        stop()
+        target=original@Rotation.from_euler("z",roll,degrees=True).as_matrix()
+        wr=target@mount.T
+        wp=xyz-wr@offset
+        for _,margin,q in paths(wrist,wp,wr,probe,(velocity,acceleration),stop):
+            p,r,*_=batch_fk_cpu(model,q,stop)
+            if (not np.allclose(p,xyz,atol=1e-8,rtol=0)
+                    or not np.allclose(r,target,atol=1e-7,rtol=0)):continue
+            if any(np.allclose(q,item[1],atol=1e-7,rtol=0) for item in ranked):continue
+            t=propose_clock(q,xyz,velocity,acceleration,window,cap,stop)
+            if t is None or np.any(np.diff(t)<=0):continue
+            curve=CubicSpline(t,q,bc_type="clamped")
+            # Cubic acceleration reaches its absolute peak at an interval end.
+            ratio=max(float(np.max(abs(curve(t,1))/velocity)),
+                      float(np.sqrt(np.max(abs(curve(t,2))/acceleration))),
+                      float(np.max(lengths/np.diff(t))/cap))
+            if not np.isfinite(ratio):continue
+            score=(ratio>1.,float(np.linalg.norm(q[0]-seed[0])),ratio,-margin)
+            ranked.append((score,q,np.c_[xyz,Rotation.from_matrix(target).as_quat()],t))
+    for _,q,poses,t in sorted(ranked,key=lambda item:item[0])[:8]:
+        stop()
+        yield q,poses,t

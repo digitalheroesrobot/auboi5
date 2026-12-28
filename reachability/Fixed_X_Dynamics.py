@@ -649,6 +649,23 @@ def _certify_at_speed(node,start,targets,result,method=None,*,optimize=True):
                             return candidate,candidate[3],None
                         except PlanRejected as exc:
                             node.get_logger().info(f"[AT2] Flange clock rejected: {exc}")
+                # For an angled gun, changing wrist roll alone displaces the TCP.
+                # Recover the complete source frame at each trial roll instead.
+                if (aubo_context() is not None and
+                        all(node.fixed_x_route_methods.get(i)=="FLANGE_FACE" for i in rows)):
+                    from Flange_Clock import fixed_axis_candidates
+                    source=np.array([[t.x,t.y,t.z,t.qx,t.qy,t.qz,t.qw] for t in targets],float)
+                    distances=np.array([np.linalg.norm(constraints[i].tool_offset_m) for i in rows])
+                    for q,poses,clock in fixed_axis_candidates(model,source,seeds,v,a,*slot,
+                            node.args.orientation_limit_deg,node.check_stop):
+                        try:
+                            candidate=_live_smoothed_candidate(node,start,targets,ref,q,poses,distances,
+                                np.zeros(len(q)),limits,speed,hole=False,strict_bore=False,exterior_clock=clock)
+                        except PlanRejected as exc:
+                            node.get_logger().info(f"[AT2] Fixed-axis flange branch rejected: {exc}")
+                            continue
+                        node.get_logger().info(f"[AT2] Fixed-axis flange certified, {len(q)} source knots in {slot[0]:.6f}s")
+                        return candidate,candidate[3],None
         exact=recover_exact_side(node,start,targets,seeds,limits)
         if exact is not None:return exact,exact[3],None
         reference=np.asarray(section["poses"],float)
