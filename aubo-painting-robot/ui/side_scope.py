@@ -2,7 +2,7 @@
 import numpy as np
 import pyvista as pv
 from pyvistaqt import QtInteractor
-from PySide6.QtWidgets import QDialog,QVBoxLayout,QLabel,QPushButton,QComboBox,QDoubleSpinBox,QHBoxLayout
+from PySide6.QtWidgets import QDialog,QVBoxLayout,QLabel,QPushButton,QComboBox,QDoubleSpinBox,QHBoxLayout,QFileDialog,QMessageBox
 from core.standard_waypoints import preview_world_points
 from ui.standard_waypoints_dialog import _apply_camera
 
@@ -53,14 +53,64 @@ class SideScope(QDialog):
             self.nozzle_y.valueChanged.connect(lambda _:self.draw(self.layers.currentIndex()))
         else:
             self.details.setText("Stage 2 · "+data["distance_error"])
+        self.multi=data.get("multi")
+        self.multi_index=self.layers.count()
+        if self.multi:
+            self.layers.addItem("2 · Multiple directions · 97% target · 3D")
+            self.settings_box=QComboBox()
+            self.settings_box.addItem("All settings · union of selected samples")
+            for j,item in enumerate(self.multi["settings"],1):
+                dx,dy,dz=item["spray"]
+                label="Reverse" if item["reverse"] else "Same side"
+                self.settings_box.addItem(f"{j} · {label} · Y {item['y_mm']:.3f} mm · World spray "
+                    f"({dx:.3f}, {dy:.3f}, {dz:.3f}) · added {item['area_mm2']:.1f} mm²")
+            layout.addWidget(self.settings_box)
+            self.settings_box.currentIndexChanged.connect(lambda _:self.draw(self.multi_index))
+            save=QPushButton("Save local inspection data · includes CAD (.npz)")
+            save.clicked.connect(self.save_inspection)
+            layout.addWidget(save)
         self.plot=QtInteractor(self)
         layout.addWidget(self.plot.interactor,1)
         button=QPushButton("Close")
         button.clicked.connect(self.reject)
         layout.addWidget(button)
         self.layers.currentIndexChanged.connect(self.draw)
-        if self.window_data:self.layers.setCurrentIndex(3)
+        if self.multi:self.layers.setCurrentIndex(self.multi_index)
+        elif self.window_data:self.layers.setCurrentIndex(3)
         else:self.draw(0)
+
+    def save_inspection(self):
+        path,_=QFileDialog.getSaveFileName(self,"Local CAD and sample inspection","F_side_inspection.npz","NPZ (*.npz)")
+        if not path:return
+        if not path.lower().endswith(".npz"):path+=".npz"
+        try:
+            import json
+            with open(path,"xb") as out:
+                np.savez_compressed(out,vertices_mm=self.ctx["vertices"],faces=self.ctx["faces"],
+                    product=self.ctx["product"],owner=self.multi["owner"],
+                    settings_json=json.dumps(self.multi["settings"]),side_sign=self.data["side_sign"],
+                    **{k:self.data[k] for k in ("points_mm","face_ids","visible","classes","weights_mm2","eligible")})
+        except OSError as exc:
+            QMessageBox.warning(self,"Inspection save failed",str(exc))
+
+    def multi_layer(self):
+        owner=self.multi["owner"]
+        total=self.data["weights_mm2"].sum()
+        area=self.multi["area_mm2"]
+        status=("Same side ≥97%" if self.multi["same_passed"] else
+                "≥97% only with reverse directions" if self.multi["passed"] else "Below 97%")
+        reverse=np.array([s["reverse"] for s in self.multi["settings"]]+[False])[owner]
+        self.details.setText(f"{status} · Same side {self.multi['same_percent']:.3f}% · Combined {area:,.1f} / {total:,.1f} mm² selected ({self.multi['percent']:.3f}%)"
+            f" · Remaining {total-area:,.1f} mm² · {len(self.multi['settings'])} settings\n"
+            "Green = same side · Cyan = reverse direction · Red = unresolved · Grey = other settings. "
+            "80–150 mm axial distance, ≤60° incidence and clear ray only. No gun clearance, IK or coating validation.")
+        pick=self.settings_box.currentIndex()-1
+        show=(owner>=0)&((pick<0)|(owner==pick))
+        for mask,color in ((owner<0,"#ff5555"),((owner>=0)&(owner!=pick)&(pick>=0),"#768595"),
+                           (show&~reverse,"#31da87"),(show&reverse,"#44caff")):
+            if mask.any():self.plot.add_points(self.xyz[mask],color=color,point_size=4)
+        _apply_camera(self.plot,self.ctx["camera"])
+        self.plot.reset_camera()
 
     def reset_y(self):
         self.nozzle_y.setValue(self.window_data["best_y_mm"])
@@ -109,11 +159,14 @@ class SideScope(QDialog):
         self._last_layer=index
         plot.clear()
         plot.set_background("#162330")
+        combined=bool(self.multi) and index==self.multi_index
+        if self.multi:self.settings_box.setVisible(combined)
         if self.window_data:
             self.details.setVisible(index>=3)
             for widget in (self.nozzle_y,self.controls,self.best_button):
-                widget.setVisible(index>=3)
-        if index>=3:
+                widget.setVisible(index>=3 and not combined)
+        if combined:self.multi_layer()
+        elif index>=3:
             self.distance_layer(index==4)
         elif index==2:
             xyz=self.visible_xyz

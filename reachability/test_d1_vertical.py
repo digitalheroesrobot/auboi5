@@ -333,3 +333,52 @@ class Tests(unittest.TestCase):
         self.assertEqual(r["distance"]["common"],(250,320))
         self.assertAlmostEqual(r["weights_mm2"][r["eligible"]].sum(),12000.)
         self.assertFalse(r["executable"])
+
+    def test_multi_plane_keeps_hidden_area_in_denominator(self):
+        import threading
+        from core.side_scope import analyse
+        from test_visible_side import panel,VIEW
+        from test_standard_special_patterns import PROFILE
+        v,f=panel()
+        v=np.r_[v,v+[0,30,0]]
+        f=np.r_[f,f+4]
+        r=analyse(v,f,[1]*4,[True]*4,[1],{1:"visible_side"},PROFILE,VIEW,threading.Event(),lambda _:None)
+        m=r["multi"]
+        self.assertFalse(m["passed"])
+        self.assertLess(m["percent"],97.)
+        self.assertAlmostEqual(sum(x["area_mm2"] for x in m["settings"]),m["area_mm2"])
+        self.assertAlmostEqual(m["percent"],100*m["area_mm2"]/24000)
+        self.assertFalse(r["executable"])
+
+    def test_multi_plane_disjoint_depths(self):
+        import threading
+        from core.side_scope import analyse
+        from test_visible_side import panel,VIEW
+        from test_standard_special_patterns import PROFILE
+        v,f=panel()
+        v=np.r_[v,v+[180,95,0]]
+        f=np.r_[f,f+4]
+        r=analyse(v,f,[1]*4,[True]*4,[1],{1:"visible_side"},PROFILE,VIEW,threading.Event(),lambda _:None)
+        m=r["multi"]
+        self.assertTrue(m["passed"])
+        self.assertAlmostEqual(m["percent"],100.)
+        self.assertEqual(len(m["settings"]),2)
+        for j,item in enumerate(m["settings"]):
+            y=r["points_mm"][m["owner"]==j,1]
+            d=(y-item["y_mm"])/item["spray"][1]
+            self.assertTrue(np.all((d>=80-1e-6)&(d<=150+1e-6)))
+
+    def test_reverse_approach_is_reported_separately(self):
+        import threading
+        from core.side_scope import analyse
+        from test_visible_side import panel,VIEW
+        from test_standard_special_patterns import PROFILE
+        v,f=panel()
+        v=np.r_[v,v+[180.,0.,0.]]
+        f=np.r_[f,f[:,::-1]+4]
+        r=analyse(v,f,[1]*4,[True]*4,[1],{1:"visible_side"},PROFILE,VIEW,threading.Event(),lambda _:None)
+        m=r["multi"]
+        self.assertFalse(m["same_passed"])
+        self.assertAlmostEqual(m["same_percent"],50.)
+        self.assertTrue(m["passed"])
+        self.assertTrue(any(s["reverse"] for s in m["settings"]))

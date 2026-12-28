@@ -39,7 +39,7 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,view,event,pr
     frame=np.eye(4) if product is None else np.asarray(product,float)
     y_axis=frame[1,:3]
     direction=float(camera.direction@y_axis)
-    if abs(direction)<.1 or not visible.any():
+    if abs(direction)<.1:
         result["distance_error"]="Choose a visible side facing World +Y or −Y."
         return result
     sign=-np.sign(direction)
@@ -56,6 +56,7 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,view,event,pr
         result["distance"]=distance_window(y[eligible],w[eligible],sign)
     else:
         result["distance_error"]="No visible samples pass the World Y sight line and 60° angle checks."
+    result["multi"]=multi_plane(p,normals,y,w,sign,frame,camera.surface,stop,progress)
     return result
 
 
@@ -87,3 +88,65 @@ def distance_window(y,weights,sign):
     return dict(common=common,best_y_mm=float(sign*best),
                 span=tuple(sorted((sign*start.min(),sign*end.max()))),
                 missing_mm=max(0.,float(low-high)))
+
+
+def clear_rays(surface,points,outward,stop):
+    """Check the entire 150 mm approach segment against all CAD triangles."""
+    hit=surface.locator.IntersectWithLine
+    args=(surface.tol,surface.t,surface.hit,surface.pcoord,surface.sub,surface.cell)
+    eps=4*surface.tol
+    valid=np.empty(len(points),bool)
+    for k in range(0,len(points),1024):
+        stop()
+        block=points[k:k+1024]
+        for j,(origin,end) in enumerate(zip(block+FAR_MM*outward,block-eps*outward)):
+            valid[k+j]=(not hit(origin,end,*args) or
+                        float(surface.t)*(FAR_MM+eps)>=FAR_MM-eps)
+    return valid
+
+
+def multi_plane(points,normals,y,w,sign,frame,surface,stop,progress):
+    """Count each sample once. Separate reverse directions from same-side reach."""
+    total=float(w.sum())
+    owner=np.full(len(w),-1,int)
+    settings=[]
+    rotation=frame[:3,:3]
+    # Start with the axial direction, then progressively more oblique rings.
+    same_area=0.
+    for tilt,count in ((0,1),(40,8),(65,12),(80,16),(52,16),(85,24),
+                       (105,16),(120,24),(145,24)):
+        a=np.deg2rad(tilt)
+        rays=[np.array([np.sin(a)*np.cos(b),sign*np.cos(a),np.sin(a)*np.sin(b)])
+              for b in np.arange(count)*2*np.pi/count]
+        while rays:
+            stop()
+            pending=np.flatnonzero(owner<0)
+            if w[pending].sum()<=.03*total:break
+            # Estimate priority only. Every accepted sample gets an exact ray.
+            sample=pending[::max(1,len(pending)//1024)]
+            scores=(normals[sample]@rotation.T@np.asarray(rays).T>=.5-1e-9).T@w[sample]
+            world=rays.pop(int(scores.argmax()))
+            outward=world@rotation
+            ids=pending[(normals[pending]@outward)>=.5-1e-9]
+            if not len(ids):continue
+            ids=ids[clear_rays(surface,points[ids],outward,stop)]
+            # A fixed Y plane provides a closed interval in axial distance.
+            factor=abs(world[1])
+            while len(ids):
+                stop()
+                origin=distance_window(y[ids]/factor,w[ids],np.sign(world[1]))["best_y_mm"]*factor
+                gap=(origin-y[ids])/world[1]
+                inside=(gap>=NEAR_MM-1e-6)&(gap<=FAR_MM+1e-6)
+                if not inside.any():raise ValueError("Unstable nozzle interval")
+                chosen=ids[inside]
+                owner[chosen]=len(settings)
+                settings.append(dict(y_mm=float(origin),spray=(-world).tolist(),reverse=tilt>90,
+                                     area_mm2=float(w[chosen].sum())))
+                ids=ids[~inside]
+        area=float(w[owner>=0].sum())
+        if tilt<90:same_area=area
+        progress(f"[F 2] {len(settings)} plane/direction settings · {100*area/total:.3f}% selected area")
+        if area>=.97*total:break
+    return dict(owner=owner,settings=settings,area_mm2=area,percent=100*area/total,
+                passed=bool(area>=.97*total),same_percent=100*same_area/total,
+                same_passed=bool(same_area>=.97*total))
