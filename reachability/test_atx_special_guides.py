@@ -92,7 +92,7 @@ class ATXSpecialGuides(unittest.TestCase):
         v,f,l=flange_mesh()
         geometry=[]
         poses,_=generate_sparse_controls(v,f,l,l>=0,[1,2],PROFILE,5.,
-            surface_groups={1:4,2:4},methods={1:"flange",2:"flange_side"},tilt_deg=45.,
+            surface_groups={1:4,2:5},methods={1:"flange",2:"flange_side"},tilt_deg=45.,
             stop=lambda:None,progress_callback=lambda _:None,geometry_callback=geometry.append)
         guides=geometry[0]["special_guides"]
         self.assertEqual(len(guides),1)
