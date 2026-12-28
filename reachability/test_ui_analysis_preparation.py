@@ -106,6 +106,17 @@ class PreparationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"must remain SPRAY ON"):
             prepare_fixed_x_records(records,"mm")
 
+        # A mode boundary may be OFF implicitly, never as an explicit CSV row.
+        records = [
+            dict(group_id=12,stroke_id=11,spray_on=True,_painting_method="hole",
+                 _hole_route=True,surface_point_source="HOLE_INSERTION_PLANE",**pose(0.)),
+            dict(group_id=13,stroke_id=-13,spray_on=False,**pose(0.)),
+            dict(group_id=13,stroke_id=12,spray_on=True,_painting_method="flange",
+                 surface_point_source="FLANGE_FRONT_SURFACE",**pose(5.)),
+        ]
+        with self.assertRaisesRegex(ValueError,"between Hole/Flange methods"):
+            prepare_fixed_x_records(records,"mm")
+
     def test_imported_off_markers_remain_side_only_legacy_behavior(self):
         pose = lambda z: dict(nozzle_point_product=np.array([0.,0.,z]),
                               quaternion_product_xyzw=np.array([0.,0.,0.,1.]))
