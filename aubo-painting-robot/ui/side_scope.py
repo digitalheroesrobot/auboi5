@@ -368,8 +368,10 @@ class FlangeScope(QDialog):
             widget.setWordWrap(True)
             layout.addWidget(widget)
         if self.cavity:
+            coverage=(f"Sampled coverage {data['sampled_coverage_percent']:.3f}%"
+                      if "visit_count" in data else "Coverage unchecked")
             label(f"{data['classification']} · {data['depth_mm']:.1f} mm deep · {data['standoff_mm']:.1f} mm standoff"
-                  f" · Sampled coverage {data['sampled_coverage_percent']:.3f}% · {data.get('excess_samples',0)} high-exposure samples · Film thickness unverified")
+                  f" · {coverage} · {data.get('excess_samples',0)} high-exposure samples · Film thickness unverified")
         elif self.hole:
             label(f"{data['robot_name']} · {len(data['holes'])} bore(s) · 25 mm insertion · 10° orbit"
                   " · Gun clearance checked on guides · Coating coverage not evaluated")
@@ -399,7 +401,8 @@ class FlangeScope(QDialog):
             label(data["at4"]["paint_summary"])
         else:
             label("Export blocked · "+str(data.get("reason",report.get("scene","No validated path"))))
-        label("Yellow · product-relative TCP guide · insertion, orbit and withdrawal" if self.hole else
+        label("Yellow · candidate guide · Red · unverified targets" if self.cavity and "visit_count" not in data else
+              "Yellow · product-relative TCP guide · insertion, orbit and withdrawal" if self.hole else
               "Yellow · product-relative TCP guide     Green · sampled coverage     Red · missed surface")
         tabs=QTabWidget()
         layout.addWidget(tabs,1)
@@ -415,6 +418,9 @@ class FlangeScope(QDialog):
             for mask,color in ((covered,"#37cc8e"),(~covered,"#fa5252")):
                 if mask.any():
                     self.plot.add_points(world(data["coverage_surface_mm"][mask]),color=color,point_size=3)
+        if self.cavity and len(data.get("added_faces",[])):
+            label(f"Orange · proposed connecting patches {data['added_patches']} · review and select before export")
+            self.plot.add_mesh(mesh.extract_cells(data["added_faces"]),color="orange",opacity=.85)
         for line in ([path["display_mm"]] if path else map(world,data["guides"])):
             self.plot.add_mesh(pv.lines_from_points(line),color="gold",line_width=3)
         self.plot.reset_camera()

@@ -112,3 +112,31 @@ class CavityTests(unittest.TestCase):
         self.assertEqual(len(phases),1)
         case.path["spray_on"][1]=False
         with self.assertRaises(ValueError):case.export()
+
+    def test_missing_throat_and_disjoint_shells(self):
+        from core.big_hole import connect_selection
+        v,f=cavity(1)
+        labels=np.arange(len(f))
+        allowed=np.ones(len(f),bool)
+        selected=allowed.copy()
+        selected[96:192]=False
+        fixed=connect_selection(v,f,selected,allowed,labels,lambda:None)
+        self.assertTrue(fixed.all())
+        self.assertFalse(selected.all())
+        with self.assertRaisesRegex(ValueError,"Unapproved"):
+            connect_selection(v,f,selected,selected,labels,lambda:None)
+        with self.assertRaisesRegex(ValueError,"separate patches"):
+            connect_selection(np.vstack((v,v+[300,0,0])),np.vstack((f,f+len(v))),
+                              np.tile(allowed,2),np.tile(allowed,2),np.tile(labels,2),lambda:None)
+
+    def test_open_port_without_flat_bottom(self):
+        from core.big_hole import surface_linker
+        v,f=cavity(1)
+        f=f[:480]
+        mask=np.ones(len(f),bool)
+        g=inspect(v,f,mask,VIEW,PROFILE)
+        self.assertEqual(g["kind"],"ported cavity")
+        self.assertFalse(g["bottom"].any())
+        link=surface_linker(v,f,mask)
+        for p,i in link(0,47):
+            self.assertLess(np.linalg.norm(v[f[i]].mean(0)-p),40.)

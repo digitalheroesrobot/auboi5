@@ -16,6 +16,59 @@ def unit(a):
     return a/length
 
 
+def connect_selection(v,f,selected,allowed,labels,stop):
+    """Find enclosed CAD bands between selected patches. Never stitch across air."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    _,index=np.unique(v[f].reshape(-1,3),axis=0,return_inverse=True)
+    edges=defaultdict(list)
+    for i,row in enumerate(index.reshape(-1,3)):
+        if i%2048==0:stop()
+        for a,b in zip(row,(row[1],row[2],row[0])):
+            edges[min(a,b),max(a,b)].append(i)
+    pairs=np.array([faces for faces in edges.values() if len(faces)==2],int).reshape(-1,2)
+    a,b=pairs.T
+    def components(mask):
+        keep=mask[a]==mask[b]
+        matrix=coo_matrix((np.ones(keep.sum()),(a[keep],b[keep])),shape=(len(f),len(f)))
+        return connected_components(matrix,directed=False,return_labels=True)[1]
+    mask=selected.copy()
+    initial=components(mask)
+    if len(np.unique(initial[mask]))==1:return mask
+    exposed={initial[i] for uses in edges.values() if len(uses)!=2 for i in uses}
+    neighbours=defaultdict(set)
+    for i,j in pairs[mask[a]!=mask[b]]:
+        if mask[i]:i,j=j,i
+        neighbours[initial[i]].add(initial[j])
+    points=v[f[mask]].reshape(-1,3)
+    center=points.mean(0)
+    _,_,basis=np.linalg.svd(points-center,full_matrices=False)
+    limits=(points-center)@basis.T
+    span=np.ptp(limits,axis=0)
+    # Exclude the exterior shell and unrelated islands. Ambiguous alternatives
+    # are never chosen by size or proximity alone.
+    bands=[]
+    missing=set()
+    for part,adjacent in neighbours.items():
+        if len(adjacent)<2 or part in exposed:continue
+        band=initial==part
+        xyz=(v[f[band]].reshape(-1,3)-center)@basis.T
+        if np.any(xyz<limits.min(0)-.05*span-1e-6) or np.any(xyz>limits.max(0)+.05*span+1e-6):
+            continue
+        if not allowed[band].all():
+            missing.update(labels[band & ~allowed].tolist())
+            continue
+        bands.append((band,adjacent))
+    for band,adjacent in bands:
+        if any(len(adjacent & other)>1 for _,other in bands if other is not adjacent):
+            raise ValueError("Ambiguous cavity gap. Select the connecting surfaces explicitly.")
+        mask|=band
+    if len(np.unique(components(mask)[mask]))!=1:
+        detail=f" Unapproved gap patches {sorted(missing)[:20]}." if missing else ""
+        raise ValueError(f"{len(np.unique(initial[selected]))} separate patches. Select the throat between the front rim and inner walls, or deselect the exterior rim."+detail)
+    return mask
+
+
 def inspect(v,f,mask,view,profile):
     """Weld STL seams and consistently wind the selected interior toward its mouth."""
     ids=np.flatnonzero(mask)
@@ -45,7 +98,7 @@ def inspect(v,f,mask,view,profile):
                 sign[j]=sign[i]*k
                 stack.append(j)
             elif sign[j]!=sign[i]*k:raise ValueError("Inconsistent cavity topology")
-    if not sign[ids].all():raise ValueError("Select one connected interior")
+    if not sign[ids].all():raise ValueError("Cavity patches have no shared CAD edge after throat inspection")
     loops=list(_chains(boundary,1e-6))
     if not loops or any(np.linalg.norm(c[0][0]-c[-1][1])>1e-6 for c in loops):
         raise ValueError("No closed cavity entrance")
@@ -68,7 +121,13 @@ def inspect(v,f,mask,view,profile):
     bends=[1-normals[i]@normals[j] for i in ids for j,_ in adj[i] if wall[i] and wall[j]]
     clearance=width-float(profile["gun_body_diameter_mm"])
     conventional=("deep hole" if np.ptp(depth)>width else "small hole")
-    if len(loops)!=1 or not bottom.any() or clearance<2*profile["standoff_mm"]:
+    ported=(len(loops)>1 and wall.any() and (bottom.any() or np.std(radius)>.03*radius.mean())
+            and depth.max()>0 and depth.min()>=-.15*depth.max()
+            and all(np.mean([(a-center)@axis for a,b,i in loop])>.1*depth.max()
+                    for loop in loops if loop is not rim))
+    if ported and clearance>0 and np.ptp(depth)>1e-6:
+        kind="ported cavity"
+    elif len(loops)!=1 or not bottom.any() or clearance<2*profile["standoff_mm"]:
         kind=conventional if len(loops)<=2 and np.std(radius)<.1*radius.mean() else "unsupported opening"
     elif (depth.min() < -.15*depth.max() or not wall.any() or
           np.average(alignment[wall],weights=n[wall])>.6):
@@ -106,6 +165,38 @@ def sections(v,f,mask,axis,pitch,stop,*,rim=False,field=None):
         yield list(_chains(lines,1e-6))
 
 
+def surface_linker(v,f,mask):
+    """Route transfers along shared edges of actual selected triangles around ports."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import dijkstra
+    ids=np.flatnonzero(mask)
+    vertices,index=np.unique(v[f[ids]].reshape(-1,3),axis=0,return_inverse=True)
+    centers=v[f].mean(1)
+    owner={}
+    crossings={}
+    for i,row in zip(ids,index.reshape(-1,3)):
+        for a,b in zip(row,np.roll(row,1)):
+            edge=min(a,b),max(a,b)
+            if edge in owner:
+                j=owner[edge]
+                crossings[i,j]=crossings[j,i]=(vertices[a]+vertices[b])/2
+            owner[edge]=i
+    a,b=np.array(list(crossings)).T
+    cost=np.linalg.norm(centers[a]-centers[b],axis=1)
+    graph=coo_matrix((cost,(a,b)),shape=(len(f),len(f))).tocsr()
+    def link(start,end):
+        if start==end:return []
+        _,pred=dijkstra(graph,indices=start,return_predecessors=True)
+        path=[]
+        while end!=start:
+            prev=pred[end]
+            if prev<0:raise ValueError("No mesh route around cavity port")
+            path.append((crossings[prev,end],prev))
+            end=prev
+        return path[::-1]
+    return link
+
+
 def guide(v,f,g,surface,d,pitch,spacing,stop,tilt=1.25):
     """Depth contours (including open patches) then a bottom raster."""
     if not g["kind"].endswith("cavity"):
@@ -137,6 +228,7 @@ def guide(v,f,g,surface,d,pitch,spacing,stop,tilt=1.25):
     # At nonuniform depth, cut constant fractions of the distance to
     # the local wall-floor seam so the final contour stays connected.
     seam=np.unique(g["seam"],axis=0)
+    if not len(seam) and g["kind"]=="ported cavity":seam=v[f[g["wall"]]].reshape(-1,3)
     if not len(seam):raise ValueError("Missing wall/bottom junction")
     plane=g["basis"][:2].T
     edge_tree=cKDTree(seam@plane)
@@ -144,7 +236,10 @@ def guide(v,f,g,surface,d,pitch,spacing,stop,tilt=1.25):
     local_depth=(seam[nearest]-g["center"])@axis
     field=((v-g["center"])@axis)*local_depth.max()/np.maximum(local_depth,.1*g["depth"])
     for mask,normal in ((g["wall"],axis),(g["bottom"],across)):
-        for row,chains in enumerate(sections(v,f,mask,normal,pitch,stop,rim=mask is g["wall"],field=field if mask is g["wall"] else None)):
+        if not mask.any():continue
+        contour=mask is g["wall"]
+        depth_field=field if contour and g["kind"]!="ported cavity" else None
+        for row,chains in enumerate(sections(v,f,mask,normal,pitch,stop,rim=contour,field=depth_field)):
             while chains:
                 last=points[-1][0]
                 def proximity(c):
@@ -159,6 +254,7 @@ def guide(v,f,g,surface,d,pitch,spacing,stop,tilt=1.25):
     # Interpolate every connector, including wall-to-bottom. Reproject onto
     # the actual interior and smooth aim before applying the TCP offset.
     targets=[]
+    link=surface_linker(v,f,g["wall"]|g["bottom"]) if g["kind"]=="ported cavity" else None
     for p,i in points:
         if targets:
             a=targets[-1][0]
@@ -166,6 +262,15 @@ def guide(v,f,g,surface,d,pitch,spacing,stop,tilt=1.25):
             if gap<1e-7:continue
             if gap>step*1.01:
                 if gap/step+len(targets)>30000:raise ValueError("Excessive cavity transfer")
+                if link is not None:
+                    stop()
+                    for end,face in link(targets[-1][1],i)+[(p,i)]:
+                        count=int(np.ceil(np.linalg.norm(end-a)/step))
+                        if count+len(targets)>30000:raise ValueError("Cavity connector exceeds F6 budget")
+                        targets.extend((q,face) for q in np.linspace(a,end,count+1)[1:])
+                        a=end
+                    targets[-1]=(p,i)
+                    continue
                 for q in np.linspace(a,p,int(np.ceil(gap/step))+1)[1:-1]:
                     out=unit(g["normals"][targets[-1][1]]+g["normals"][i]-axis)
                     hit=surface.first_hit(q+d*out,q-d*out)
@@ -206,7 +311,7 @@ def guide(v,f,g,surface,d,pitch,spacing,stop,tilt=1.25):
             inward-=axis*(axis@inward)
             normal=normal-axis-2.0*max(0,1-gap/(1.2*d))*inward/max(1.,np.linalg.norm(inward))
         else:
-            if abs((p-g["center"])@axis)<.01:
+            if abs((p-g["center"])@axis)<.01 and abs(normal@axis)<.65:
                 edge=p+axis*min(.08*pitch,.03*g["depth"])
                 hit=surface.first_hit(edge+normal*d,edge-normal*d)
                 if hit is None or not g["wall"][hit[1]]:raise ValueError("Rim ray outside cavity")
@@ -216,7 +321,7 @@ def guide(v,f,g,surface,d,pitch,spacing,stop,tilt=1.25):
             normal=normal-tilt*axis
             if unit(normal)@g["normals"][i]<.62:
                 normal=normal+.4*g["normals"][i]
-        if tree.query(p)[0]<.45*d:
+        if len(floor_ids) and tree.query(p)[0]<.45*d:
             # Aim into the corner along the local wall/floor bisector.
             wall=g["normals"][wall_ids[wall_tree.query(p)[1]]]
             floor=g["normals"][floor_ids[floor_tree.query(p)[1]]]
@@ -230,7 +335,24 @@ def guide(v,f,g,surface,d,pitch,spacing,stop,tilt=1.25):
         tcp=p+d*out
         hit=surface.first_hit(tcp,tcp-2*d*out)
         if hit is None or not (g["wall"][hit[1]] or g["bottom"][hit[1]]):
-            raise ValueError(f"Cavity connector has no visible interior target at {p.round(2)}")
+            # Try directions toward the aperture without relaxing incidence,
+            # full-mesh visibility or subsequent gun and spline checks.
+            normal=g["normals"][i]
+            for direction in (unit(g["center"]-p),-axis,normal):
+                for fraction in (.25,.5,.75,1.):
+                    candidate=(1-fraction)*out+fraction*direction
+                    if np.linalg.norm(candidate)<1e-9:continue
+                    candidate=unit(candidate)
+                    if candidate@normal<.5:continue
+                    test=surface.first_hit(p+d*candidate,p-.01*candidate)
+                    if test is not None and np.linalg.norm(test[0]-p)<1e-5 and candidate@g["normals"][test[1]]>=.5:
+                        hit,out=test,candidate
+                        break
+                else:continue
+                break
+            else:
+                obstruction="no hit" if hit is None else f"blocked by CAD triangle {hit[1]}"
+                raise ValueError(f"Cannot aim at cavity XYZ {p.round(2)} mm · {obstruction}. Check the lip or entry view.")
         tcp=hit[0]+d*out
         if route.xyz and np.linalg.norm(tcp-route.xyz[-1])<1e-8:continue
         route.add(tcp,-out,True,"bottom" if g["bottom"][i] else "wall",True)
@@ -342,6 +464,10 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,spacing,event
     pitch=2*d*np.tan(np.deg2rad(angle/2))*(1-overlap/100)
     mask=np.isin(labels,list(selected))
     if set(np.unique(labels[mask]))!=set(selected) or not mask.any() or not np.all(allowed[mask]):raise ValueError("Select complete approved interior patches")
+    original=mask
+    mask=connect_selection(vertices,faces,mask,np.asarray(allowed,bool),np.asarray(labels),stop)
+    added=np.flatnonzero(mask & ~original)
+    if len(added):progress(f"[Big Hole] Included {len(added)} approved throat triangles for inspection")
     g=inspect(vertices,faces,mask,view,profile)
     progress(f"[Big Hole] {g['kind']} · depth {g['depth']:.2f} mm")
     if not g["kind"].endswith("cavity"):
@@ -353,7 +479,8 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,spacing,event
                 robot_base=robot_base,robot_name=robot_name,classification=g["kind"],depth_mm=g["depth"],
                 standoff_mm=d,coverage_surface_mm=points,coverage_face_ids=ids,coverage_weights_mm2=w,
                 coverage_owner_index=np.full(len(ids),-1),sampled_coverage_percent=0.,guides=[])
-    result["junction"]=cKDTree(g["seam"]).query(points)[0]<=pitch/2
+    result.update(added_faces=added,added_patches=np.unique(np.asarray(labels)[added]).tolist() if len(added) else [])
+    result["junction"]=(cKDTree(g["seam"]).query(points)[0]<=pitch/2 if len(g["seam"]) else np.zeros(len(ids),bool))
     def coverage(xyz,axes):
         verify_coverage(result,g,surface,profile,xyz,axes,stop)
     surface.cavity_coverage=coverage
@@ -376,6 +503,9 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,spacing,event
             if gun_test(candidate,np.eye(4),surface,stop).any():raise ValueError("Cavity guide intersects gun")
             coverage(xyz,frames[:,:,2])
             progress("[Big Hole] All sampled targets covered · checking F6 motion")
+            if len(added):
+                result["reason"]="Confirm the highlighted throat patches by selecting them and rerunning Big Hole."
+                return result
             _inspect(result,[route],vertices,faces,profile,(),product,robot_base,vertical_config,
                             robot_name,event,stop,progress,d,cavity_surface=surface)
             if "at4" in result or (result.get("six") or {}).get("scene")=="UNAVAILABLE":
