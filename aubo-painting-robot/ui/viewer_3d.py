@@ -2680,6 +2680,18 @@ class ProductViewer(QWidget):
             endpoint_directions.extend((points[1]-points[0],points[-1]-points[-2]))
             endpoint_radii.extend((start_radius,end_radius))
 
+        # A stroke/group boundary inside the same painting method is still
+        # SPRAY ON. Draw its connecting segment instead of leaving a visual
+        # gap or suggesting a spray-off transfer.
+        from core.painting_modes import same_painting_method
+        for i in range(1, len(records)):
+            if (segment_ids[i] != segment_ids[i - 1]
+                    and same_painting_method(records[i - 1], records[i])):
+                connector = route_positions[i - 1:i + 1]
+                line_chunks.append(connector)
+                line_cells.append(np.r_[2, np.arange(offset, offset + 2, dtype=np.int64)])
+                offset += 2
+
         if line_chunks:
             path=pv.PolyData(np.concatenate(line_chunks))
             path.lines=np.concatenate(line_cells)
