@@ -181,11 +181,12 @@ class Guide:
             phases=list(self.phases), **extra)
 
 
-def flange_guide(fit, patch, d, footprint, pitch, spacing, event, *, side_tilt_deg=90., seam_phase=0., kind="flange"):
+def flange_guide(fit, patch, d, footprint, pitch, spacing, event, *, side_tilt_deg=90., seam_phase=0., kind="flange", include_side=False):
     """Complete concentric rings joined by rotating, smooth offset transitions.
 
-    Face and rim are separate operations. Transitions join passes on the
-    same surface only; no face-to-rim painting connector is generated.
+    A combined Flange method may include both the front and outer rim in one
+    continuously sprayed path. Its front-to-rim transition is generated here
+    from the shared fitted flange geometry, not guessed between two guides.
     """
     center, n, basis = fit["center"], fit["axis"], fit["basis"]
     R, low, thick = fit["radius"], fit["inner"], fit["thickness"]
@@ -193,7 +194,7 @@ def flange_guide(fit, patch, d, footprint, pitch, spacing, event, *, side_tilt_d
     if max(R-low,thick)/pitch>MAX_KNOTS:raise ValueError("Flange pass budget exceeded.")
     if kind not in FLANGE_METHODS:raise ValueError("Invalid flange guide kind.")
     levels = circular_pass_levels(low, R, .9*footprint, pitch) if kind=="flange" else []
-    side_levels = circular_pass_levels(0., thick, .9*footprint, pitch) if kind=="flange_side" else []
+    side_levels = circular_pass_levels(0., thick, .9*footprint, pitch) if kind=="flange_side" or include_side else []
     g = Guide(kind, patch, fit["patches"])
     theta = float(seam_phase)
     previous = None
