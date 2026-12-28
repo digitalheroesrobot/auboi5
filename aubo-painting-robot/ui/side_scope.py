@@ -301,7 +301,7 @@ class SideScope(QDialog):
             except (OSError,ValueError,RuntimeError) as exc:
                 if hasattr(self,"replay_stage_label"):
                     self.replay_stage_label.setText(
-                        "AT2 · PASS\\nAT3 · PASS\\nAT4 · PASS\\n"
+                        "AT2 · PASS\nAT3 · PASS\nAT4 · PASS\n"
                         "RViz Replay files · EXPORT FAILED — "+str(exc))
                 QMessageBox.warning(self,"AT4 export failed",str(exc))
 
