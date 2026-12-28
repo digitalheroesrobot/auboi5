@@ -39,11 +39,55 @@ def recover(vertical, cycle, speed, frame, base, model, limits, stop, progress):
     a,b = cycle["reference_s"]
     original = (cycle["schedule"][0]["start_s"]+cycle["schedule"][-1]["end_s"])/2
     centres = [original, (a+b)/2, (a+b)/2-.04*(b-a), (a+b)/2+.04*(b-a)]
+    args = vertical, speed, frame, base, model, limits, stop, progress
+    angles = (180,160,200,140,220,120,240,100,260)
+    yield from _search(*args, cycle, centres, angles, 5, 1.12)
+
+    # Exhaust the fast path first. Less padding can keep the moving wrist
+    # reachable during retiming. Every candidate still needs full spline bounds.
+    progress("[F] Refining roll and phase durations on the original strokes")
+    fine = (170,190,180,160,200,150,210,130,230,110,250)
+    yield from _search(*args, cycle, centres, fine, 12, 1.025)
+    for alternative in _orders(cycle, vertical.get("max_speed",350.)-speed):
+        stop()
+        progress("[F] Retrying product-locked strokes: "+alternative["order_change"])
+        yield from _search(*args, alternative, centres, fine, 12, 1.025)
+
+
+def _orders(cycle, cap):
+    """Preserve all product-relative ray witnesses. Transfers earn no coverage."""
+    items = cycle["schedule"]
+    if cycle["relative_speed"] != 0 or len(items)<2 or cap<=0:
+        return
+    # Traversing the whole route backwards preserves each link duration.
+    reverse = [dict(item, up=not item["up"],
+                    transfer_s=items[i+1]["transfer_s"] if i+1<len(items) else 0.)
+               for i,item in reversed(list(enumerate(items)))]
+    yield dict(cycle, schedule=reverse, order_change="reverse")
+
+    # Open the route at its longest transfer and connect the old endpoints.
+    cut = max(range(1,len(items)),key=lambda i:items[i]["transfer_s"])
+    def endpoint(item, start):
+        row = item["section"]
+        z = row["low" if item["up"] == start else "high"]
+        return np.array([item["offset_x"],row["y"],z]), Rotation.from_quat(row["quat"])
+    p,r = endpoint(items[-1],False)
+    q,s = endpoint(items[0],True)
+    gap = 1.875*max(np.linalg.norm(p-q)/min(250.,cap),(r.inv()*s).magnitude()/2.)
+    if gap>0:
+        shifted = items[cut:]+items[:cut]
+        shifted[0] = dict(shifted[0],transfer_s=0.)
+        shifted[len(items)-cut] = dict(items[0],transfer_s=gap)
+        yield dict(cycle, schedule=shifted, order_change="rotate")
+
+
+def _search(vertical, speed, frame, base, model, limits, stop, progress,
+            cycle, centres, angles, attempts, padding):
     for centre in dict.fromkeys(centres):
         progress(f"[F] Searching conveyor passage centred at {centre:.3f} s")
-        for angle in (180,160,200,140,220,120,240,100,260):
+        for angle in angles:
             plan = rebuild(cycle,centre,1.)
-            for _ in range(5):
+            for _ in range(attempts):
                 stop()
                 if plan is None:
                     break
@@ -74,7 +118,7 @@ def recover(vertical, cycle, speed, frame, base, model, limits, stop, progress):
                         break
                 if best is None:
                     break
-                plan = rebuild(plan,centre,np.maximum(1.,1.12*best))
+                plan = rebuild(plan,centre,np.maximum(1.,padding*best))
 
 
 def schedules(vertical, plans, speed, frame, base, workspace, stop, progress):

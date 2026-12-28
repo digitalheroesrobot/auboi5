@@ -68,6 +68,9 @@ class SearchTests(unittest.TestCase):
         self.assertFalse(list(recover(vertical,plan,30.,np.eye(4),np.eye(4),self.model,self.limits,stop,print)))
 
     def test_recover_with_rotated_base_and_calibrated_gun(self):
+        self._check_rotated_base()
+
+    def _check_rotated_base(self):
         base=np.eye(4)
         base[:3,:3]=Rotation.from_euler('z',.6).as_matrix()
         base[:3,3]=[.5,.2,.3]
@@ -98,3 +101,40 @@ class SearchTests(unittest.TestCase):
             raise RuntimeError("scene unavailable")
         with self.assertRaisesRegex(RuntimeError,"scene unavailable"):
             next(verified(*args,unavailable))
+
+    def test_alternative_orders_preserve_strokes_and_rebuild_links(self):
+        from core.side_reschedule import _orders
+        row=dict(axis=[0,0,1],low=20.,high=100.,y=100.,quat=[0,0,0,1],seconds=1.)
+        vertical=dict(rows=[dict(left=0.,xmax=0.)],base_rotation=np.eye(3))
+        items=[dict(section=row,offset_x=x,transfer_s=gap,up=True)
+               for x,gap in [(0.,0.),(30.,1.),(60.,2.)]]
+        cycle=dict(relative_speed=0.,reference_s=(0.,10.),percent=92.,world_x0=0.,schedule=items)
+        reverse,shifted=list(_orders(cycle,250.))
+        self.assertEqual([i["transfer_s"] for i in reverse["schedule"]],[0.,2.,1.])
+        self.assertTrue(all(not i["up"] for i in reverse["schedule"]))
+        self.assertEqual([i["offset_x"] for i in shifted["schedule"]],[60.,0.,30.])
+        self.assertAlmostEqual(shifted["schedule"][1]["transfer_s"],.75)
+        for option in (reverse,shifted):
+            plan=rebuild(option,5.,1.)
+            path=trajectory(vertical,plan,30.,np.eye(4),stop)
+            self.assertTrue(path["spray_on"].all())
+            self.assertTrue(np.all(np.diff(path["time_s"])>0))
+            self.assertEqual(sorted(i["offset_x"] for i in plan["schedule"]),[0.,30.,60.])
+        self.assertEqual(items[2]["transfer_s"],2.)
+        self.assertFalse(list(_orders(dict(cycle,relative_speed=1.),250.)))
+
+    def test_refine_after_coarse_roll_search_fails(self):
+        from unittest.mock import patch
+        from core import side_reschedule as sr
+        original=sr.aimed_frames
+        angles=[]
+        def aim(model,xyz,frames,angle):
+            angles.append(angle)
+            return original(model,xyz,frames,angle)
+        def filtered(*args,**kwargs):
+            if angles[-1] == 170:
+                yield from ranked(*args,**kwargs)
+        with patch.object(sr,"aimed_frames",aim),patch.object(sr,"ranked",filtered):
+            self._check_rotated_base()
+        self.assertIn(180,angles)
+        self.assertEqual(angles[-1],170)
