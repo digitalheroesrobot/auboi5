@@ -1556,10 +1556,11 @@ class MainWindow(QMainWindow):
             "validate smooth joint motion and export one timed analysis CSV.")
         self.analyse_trajectory_4_button.clicked.connect(self._analyse_trajectory_4)
         csv_layout.addWidget(self.analyse_trajectory_4_button)
-        self.analyse_trajectory_5_button = QPushButton("AT5 — ANALYSE SPRAY-OFF TRANSFERS")
+        self.analyse_trajectory_5_button = QPushButton("AT5 — METHOD-CHANGE TRANSFERS (SPRAY OFF)")
         self.analyse_trajectory_5_button.setMinimumHeight(40)
         self.analyse_trajectory_5_button.setToolTip(
-            "Import compensated AT4 pairs, plan fixed-time transfers and validate against the moving product.")
+            "Use only between different painting methods. Never use AT5 between strokes/groups of the same method: "
+            "hole, flange and side routes stay SPRAY ON for their entire trajectory.")
         self.analyse_trajectory_5_button.clicked.connect(self._analyse_trajectory_5)
         csv_layout.addWidget(self.analyse_trajectory_5_button)
 
@@ -2352,7 +2353,7 @@ class MainWindow(QMainWindow):
         self.merge_at4_button.clicked.connect(self._merge_at4_trajectories)
         self.merge_at4_button.hide()
         action_layout.addWidget(self.merge_at4_button)
-        self.at5_import_button = QPushButton("AT5 — ANALYSE SPRAY-OFF TRANSFERS")
+        self.at5_import_button = QPushButton("AT5 — METHOD-CHANGE TRANSFERS (SPRAY OFF)")
         self.at5_import_button.setObjectName("SecondaryButton")
         self.at5_import_button.setMinimumHeight(40)
         self.at5_import_button.clicked.connect(self._analyse_trajectory_5)
@@ -5729,8 +5730,11 @@ class MainWindow(QMainWindow):
             faces=np.asarray(self.current_mesh.faces,int).copy()
         except Exception as exc:
             QMessageBox.warning(self,"AT5",str(exc));return
-        if QMessageBox.question(self,"AT5 — Conveyor-aware spray-off transfers",
-                "Confirm these AT4 exports belong to the selected robot, product CAD and orientation. "
+        if QMessageBox.question(self,"AT5 — Conveyor-aware method-change transfers",
+                "Confirm each consecutive AT4 group is a DIFFERENT painting method. AT5 inserts spray-off "
+                "only at these method boundaries; do not select separate strokes/groups from one method. "
+                "Every individual hole, flange or side method trajectory must remain SPRAY ON from start to finish. "
+                "Also confirm these AT4 exports belong to the selected robot, product CAD and orientation. "
                 "AT5 preserves painting samples and fixed World X timing, reconstructs painting under the AT4 "
                 f"simulation envelope ({'configured AUBO limits' if getattr(self, 'aubo_simulation', False) else '25 rad/s²'}) and checks actual live painting limits separately. "
                 f"Transfers use {'configured AUBO acceleration limits' if getattr(self, 'aubo_simulation', False) else 'a 20 rad/s² simulation acceleration envelope'}; actual live limits are checked "
