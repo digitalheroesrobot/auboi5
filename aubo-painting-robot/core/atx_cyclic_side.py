@@ -159,6 +159,9 @@ def confirmed_run(catalogue,guide,poses,window,*,choice=None):
             or catalogue.get("status")!="ATX_POSE_FEASIBILITY_ONLY"
             or catalogue.get("executable") is not False):
         return None
+    if guide["pattern"]["mode"]=="auto_side":
+        from core.side_scope import require_planning
+        require_planning()
     label="D" if guide["pattern"]["mode"] in ("robot_sync","powder_sync","auto_side") else "C"
     d1=label=="D"
     if guide["pattern"]["mode"]=="powder_sync":label="E"

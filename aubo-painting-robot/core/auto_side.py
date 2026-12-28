@@ -92,6 +92,8 @@ class Rejected(ValueError):
 def validate_side(result,geometry,poses,vertices,faces,labels,allowed,profile,spacing,
                   product,robot,motion,tilt,directory,robot_name,event,log):
     """Use the existing simulation workers, without editing interactive records."""
+    from core.side_scope import require_planning
+    require_planning()
     from core.atx_cyclic_side import confirmed_run
     from core.atx_catalogue import context_signature
     from core.atx_route_draft import sparse_group_records,finish_sparse_groups

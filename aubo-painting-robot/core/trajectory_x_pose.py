@@ -58,6 +58,9 @@ def standard_controls(geometry,surface_groups):
 def generate_sparse_controls(vertices,faces,labels,allowed,selected,profile,spacing,*,
                              surface_groups,methods,tilt_deg,stop,progress_callback,
                              geometry_callback=lambda _:None,legacy=False,side_vertical=None,hole_entry_views=None,side_view=None,side_conveyor=None,side_pattern="vertical"):
+    if side_pattern=="auto_side" and any(m in ("visible_side","side_surface") for m in methods.values()):
+        from core.side_scope import require_planning
+        require_planning()
     if legacy:
         return _legacy_sparse_controls(vertices,faces,labels,allowed,selected,profile,spacing,
             surface_groups=surface_groups,methods=methods,tilt_deg=tilt_deg,stop=stop,
@@ -251,6 +254,9 @@ def generate_and_scan(vertices,faces,labels,allowed,selected,profile,spacing,pro
     def stop():
         if cancel_event.is_set(): raise RuntimeError("ATX cancelled")
     if robot_name not in ("robot1","robot2","robot3"): raise ValueError("Unsupported ATX robot")
+    if side_pattern=="auto_side" and any(m in ("visible_side","side_surface") for m in methods.values()):
+        from core.side_scope import require_planning
+        require_planning()
     standard_geometry=[]
     auto_cache={}
     def controls(*args,**kwargs):

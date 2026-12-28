@@ -1,5 +1,6 @@
 """Synthetic six-axis chain and moving scene. No ROS or physical robot."""
 import unittest
+from unittest.mock import patch
 import numpy as np
 from scipy.spatial.transform import Rotation
 from Axial_IK import AxialIK
@@ -67,6 +68,7 @@ class Tests(unittest.TestCase):
     def test_powder_panel_to_full_atx_run(self):
         self.panel_run("powder_sync")
 
+    @patch("core.side_scope.STAGE_ONE_ONLY",False)
     def test_auto_side_panel_to_full_atx_run(self):
         self.panel_run("auto_side")
 
@@ -197,6 +199,7 @@ class Tests(unittest.TestCase):
         self.assertTrue(expected.any() and not expected.all())
         np.testing.assert_array_equal(visible_batch(surface,origin,targets,lambda:None),expected)
 
+    @patch("core.side_scope.STAGE_ONE_ONLY",False)
     def test_auto_retry_reuses_bank_and_validates_only_side(self):
         import threading
         from types import SimpleNamespace
@@ -274,3 +277,30 @@ class Tests(unittest.TestCase):
         self.assertEqual(run()["best_pass_count"],len(poses))
         poses[32]["nozzle_mm"][0]+=6
         with self.assertRaises(ValueError):run()
+
+    def test_stage_one_scope(self):
+        import threading
+        from core.standard_target_preview import build_standard_target_preview
+        from test_visible_side import panel,VIEW
+        from test_standard_special_patterns import PROFILE
+        v,f=panel()
+        v=np.r_[v,v+[0.,30.,0.],v+[140.,0.,0.]]
+        f=np.r_[f,f+4,f+8]
+        labels=np.repeat([1,2,3],2)
+        with patch("core.side_conveyor_sync.generate",side_effect=AssertionError):
+            r=build_standard_target_preview(v,f,labels,labels>0,[1,2,3],PROFILE,5.,
+                threading.Event(),surface_groups={1:1,2:2,3:3},
+                methods={1:"visible_side",2:"visible_side",3:"hole"},side_view=VIEW,
+                standard_side_pattern="auto_side",connect_side_paths=True)
+        self.assertEqual(r["status"],"F_SIDE_SCOPE_ONLY")
+        self.assertNotIn("nozzle_mm",r)
+        self.assertFalse(r["executable"])
+        np.testing.assert_allclose(r["area_mm2"],[12000,0,12000],atol=1e-5)
+        self.assertTrue(np.all(r["face_ids"]<4))
+
+    def test_stage_one_rejects_atx_before_scan(self):
+        from core.trajectory_x_pose import generate_sparse_controls
+        with self.assertRaisesRegex(ValueError,"Stage 1"):
+            generate_sparse_controls(None,None,None,None,[1],{},5.,surface_groups={1:1},
+                methods={1:"side_surface"},tilt_deg=45.,stop=lambda:None,
+                progress_callback=lambda _:None,side_pattern="auto_side")

@@ -68,6 +68,9 @@ def load_catalogue(path,vertices,faces,labels,allowed,profile,spacing,product,ro
         result=json.load(f,parse_constant=lambda s:invalid("Non-finite ATX JSON value: "+s))
     _require(isinstance(result,dict) and result.get("status") in ("ATX_POSE_FEASIBILITY_ONLY","ATX_HOLE_IK_PROVISIONAL")
         and result.get("executable") is False,"Not an independent ATX pose catalogue")
+    if result.get("side_pattern")=="auto_side":
+        from core.side_scope import require_planning
+        require_planning()
     _require(robot_name in ("robot1","robot2","robot3"),"Unsupported ATX robot")
     if os.environ.get("AUBO_PAINTING_MODE")=="1":
         from core.aubo_atx import identity, FAMILY, validate_profile

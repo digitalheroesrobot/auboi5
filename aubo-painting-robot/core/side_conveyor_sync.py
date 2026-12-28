@@ -433,6 +433,9 @@ def generate(result,regional,v,f,p,fi,weights,mask,axis,vertical,outward,
     powder=mode in ("powder_sync","auto_side")
     robot_mode=mode=="robot_sync" or powder
     auto=mode=="auto_side"
+    if auto:
+        from core.side_scope import require_planning
+        require_planning()
     study=[]
     deposits={}
     branches={}

@@ -7121,6 +7121,10 @@ class MainWindow(QMainWindow):
                 side_view=dialog.selected_side_view()
                 side_pattern=dialog.side_pattern.currentData()
                 if side_view is not None:camera=dialog.selected_camera()
+                from core.side_scope import STAGE_ONE_ONLY
+                if STAGE_ONE_ONLY and side_pattern=="auto_side" and side_view is not None:
+                    return self._start_side_scope(vertices,faces,labels,target_allowed,selected,methods,
+                                                  product,camera,side_view)
                 self._persist_geometry_group_edits(dialog.geometry_group_edits())
             else:
                 selected=[];surface_groups={};methods={};hole_entry_views={};side_view=None;side_pattern="vertical"
@@ -7775,6 +7779,10 @@ class MainWindow(QMainWindow):
             hole_entry_views=dialog.selected_hole_entry_views()
             side_view=dialog.selected_side_view()
             if side_view is not None:camera=dialog.selected_camera()
+            from core.side_scope import STAGE_ONE_ONLY
+            if STAGE_ONE_ONLY and dialog.side_pattern.currentData()=="auto_side" and side_view is not None:
+                return self._start_side_scope(vertices*factor,faces,labels,allowed,selected,methods,
+                                              product,camera,side_view)
             profile=dict(self._get_current_spray_parameters()["sprayer_profile"])
             footprint=_calculate_spray_footprint(profile,float(profile["standoff_mm"]))
             profile["spray_cone_angle_deg"]=float(footprint["included_angle_deg"])
@@ -7824,6 +7832,30 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             self._standard_waypoints_failed(str(exc))
 
+    def _start_side_scope(self,vertices,faces,labels,allowed,selected,methods,product,camera,view):
+        from core.side_scope import analyse
+        from ui.standard_waypoints_dialog import StandardProgressDialog
+        profile=dict(self._get_current_spray_parameters()["sprayer_profile"])
+        self._standard_target_context=dict(mesh=self.current_mesh,robot=self.selected_robot,
+            vertices=vertices,faces=faces,product=product,camera=camera)
+        self._standard_cancel_event=threading.Event()
+        self._start_operation_ui("F AUTO SIDE · STAGE 1")
+        self.viewer.setEnabled(False)
+        self.stop_standard_waypoints_button.setEnabled(True)
+        self.stop_standard_waypoints_button.show()
+        self._standard_progress_log=""
+        self._standard_progress_dialog=StandardProgressDialog(self._cancel_standard_waypoints,self)
+        self._standard_progress_dialog.setWindowTitle("F · Side surface analysis only")
+        self._standard_progress_dialog.show()
+        worker=OperationWorker(analyse,vertices,faces,labels,allowed,selected,methods,profile,view,
+                               self._standard_cancel_event,lambda line:self._worker.progress.emit(line))
+        worker.progress.connect(self._standard_progress_dialog.update_progress)
+        worker.succeeded.connect(self._standard_target_preview_completed)
+        worker.failed.connect(self._standard_waypoints_failed)
+        worker.finished.connect(self._on_worker_thread_finished)
+        self._worker=worker
+        worker.start()
+
     def _standard_target_preview_completed(self,result):
         event=self._standard_cancel_event
         context=self._standard_target_context
@@ -7838,6 +7870,11 @@ class MainWindow(QMainWindow):
                     or self.active_stage!=STAGE_SPRAY_TRAJECTORY
                     or not np.allclose(context["product"],self._product_world_transform_m())):
                 raise ValueError("Product or robot changed during target generation; run again.")
+            if result.get("status")=="F_SIDE_SCOPE_ONLY":
+                from ui.side_scope import SideScope
+                SideScope(context,result,self).exec()
+                self.status_bar.showMessage("F · Stage 1 only · No waypoints generated",15000)
+                return
             # Keep the full target set separately; it is never a motion route.
             self._last_standard_target_preview=(context,result)
             self._refresh_standard_waypoint_report_button()
