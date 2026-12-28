@@ -75,6 +75,7 @@ class ReplayTest(unittest.TestCase):
             from threading import Event
             output["_export_payload"]=build_at4_export_payload(output)
             class Surface:
+                f6_mesh_warning="Unpaired CAD edges" if self.path.get("hole_guide") else None
                 def first_hit(self,p,end):return p+(end-p)*110/150.001,0
                 def closest_point(self,p):return None,None,110.
                 def collides(self,p,axis):return False
@@ -90,6 +91,7 @@ class ReplayTest(unittest.TestCase):
             self.assertEqual(file.read_text().splitlines()[0],",".join(AT4_WAYPOINT_COLUMNS))
             self.assertEqual(companion,Path(str(file)+".joints.json"))
             self.assertFalse(json.loads(companion.read_text())[0]["executable"])
+            self.assertEqual(json.loads(companion.read_text())[0].get("f6_mesh_warning"),Surface.f6_mesh_warning)
             def load(speed=30.):
                 return load_track(file,"robot1",self.spec,speed,self.base,self.bases,product=np.eye(4))
             track=load()

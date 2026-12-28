@@ -38,6 +38,7 @@ def check_open_orbit(result,route,vertices,faces,profile,product,base,config,nam
     padding=gap+HOLE_COLLISION_STEP_MM/2+arm*np.deg2rad(HOLE_COLLISION_ANGLE_DEG)*.51+.05
     surface=VTKSurface(vertices,faces,profile,1.,solid_gun=True,envelope_padding_mm=padding)
     surface.open_orbit=True
+    surface.f6_mesh_warning=result.get("mesh_warning")
     curve=guide_curve([route],kind="big_hole")
     _,xyz,frames=sample(curve,np.eye(4),curve[0]/config[1])
     candidate=dict(display_mm=xyz,world_quat_xyzw=Rotation.from_matrix(frames).as_quat(),
@@ -55,9 +56,6 @@ def check_open_orbit(result,route,vertices,faces,profile,product,base,config,nam
     try:
         _inspect(result,[route],vertices,faces,profile,(),product,base,config,name,
                  event,stop,progress,profile["standoff_mm"],cavity_surface=surface)
-        if not result["paired_edges"] and "at4" in result:
-            result.pop("at4")
-            result["reason"]="Simulation completed. Repair unpaired CAD edges before replay export."
     except (ValueError,RuntimeError,OSError,ImportError) as exc:
         stop()
         result.pop("at4",None)

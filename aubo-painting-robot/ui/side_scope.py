@@ -359,7 +359,7 @@ class FlangeScope(QDialog):
         if self.hole:self.export_name="F_hole_AT4.csv"
         self.setWindowTitle("F6 · Hole · Simulation only" if self.hole else "F6 · Circular flange · Simulation only")
         if self.cavity:
-            self.export_name="F_big_hole_AT4.csv"
+            self.export_name="F_big_hole_RViz_only.csv" if data.get("mesh_warning") else "F_big_hole_AT4.csv"
             self.setWindowTitle("F6 · Big Hole · Surface Offset · Simulation only" if "inset_mm" in data else "F6 · Big Hole · Simulation only")
         self.resize(1050,760)
         layout=QVBoxLayout(self)
@@ -422,6 +422,8 @@ class FlangeScope(QDialog):
                   "(flange plane distance, no surface hit)")
         if passed:
             label(data["at4"]["paint_summary"])
+            if data.get("mesh_warning"):
+                label("RViz replay ready · supplied triangles only · no hardware execution")
         else:
             label("Export blocked · "+str(data.get("reason",report.get("scene","No validated path"))))
         label("Each colour identifies one connected selection." if data.get("parts") else

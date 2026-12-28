@@ -68,7 +68,17 @@ def prepare(path,report,spec,station,base,bases,product,motion,maximum,vertices,
     output=run_at4([group],np.asarray(vertices)*.001,faces,transform,settings,directory,
                    stop_event=event,progress_callback=progress,robot_name=station)
     stop()
-    csv,joints,_=output["_export_payload"]
+    csv,joints,analysis=output["_export_payload"]
+    warning=getattr(surface,"f6_mesh_warning",None)
+    if warning:
+        import json
+        groups=json.loads(joints)
+        if len(groups)!=1 or groups[0].get("executable") is not False or groups[0].get("execution_preflight_required") is not True:
+            raise ValueError("F6 requires a single simulation-only replay group")
+        groups[0]["f6_mesh_warning"]=warning
+        joints=json.dumps(groups,allow_nan=False,indent=2).encode("utf-8")
+        # Re-import exactly the bytes that the save dialog will publish.
+        output["_export_payload"]=(csv,joints,analysis)
     with TemporaryDirectory() as tmp:
         file=Path(tmp)/"side.csv"
         file.write_bytes(csv)

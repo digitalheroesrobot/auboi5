@@ -10,7 +10,7 @@ The clock uses exact line and arc lengths. A 10° outward tilt turns smoothly at
 
 ## ATX entrance simulation
 
-Standard Waypoints previews the entrance orbit. ATX checks paired CAD edges and full gun clearance for both blind and through openings. Unpaired edges permit simulation against the supplied triangles with a warning. Replay export stays blocked until the mesh is repaired. Reduced insets remain preview-only. The floor remains part of the collision geometry.
+Standard Waypoints previews the entrance orbit. ATX checks paired CAD edges and full gun clearance for both blind and through openings. Unpaired edges permit simulation against the supplied triangles with a warning. After full simulation checks and re-import, RViz export remains available as F_big_hole_RViz_only.csv with the mesh warning in the joint JSON. Missing geometry cannot be checked. Hardware execution is not approved. Reduced insets remain preview-only. The floor remains part of the collision geometry.
 
 For this motion-only orbit the existing F6 Hole replay path checks nearest CAD distance (20 mm minimum), the expanded gun, continuous IK, conveyor timing, dynamics, moving-scene collision and AT4 re-import. The controller is not commanded. Spray distance and coating coverage are unverified. Standard Waypoints retains the entrance preview.
 

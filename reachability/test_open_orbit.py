@@ -59,7 +59,7 @@ class OpenOrbit(unittest.TestCase):
         self.assertTrue(((hits[:,:2]>0)&(hits[:,:2]<[127,87])).all())
         self.assertTrue(motion.call_args.args[1][0]["spray_on"].all())
 
-    def test_missing_triangle_allows_analysis_only(self,_):
+    def test_missing_triangle_preserves_simulation_replay(self,_):
         v,f,labels=port()
         with patch("core.flange_auto._inspect") as inspect:
             def simulated_pass(report,*args,**kwargs):
@@ -70,8 +70,10 @@ class OpenOrbit(unittest.TestCase):
         self.assertFalse(result["preview_only"])
         self.assertIn("mesh_warning",result)
         self.assertEqual(result["tilt_deg"],10.)
-        self.assertIn("export",result["reason"])
-        self.assertNotIn("at4",result)
+        self.assertTrue(result["at4"]["mock"])
+        self.assertNotIn("reason",result)
+        self.assertFalse(result["executable"])
+        self.assertEqual(inspect.call_args.kwargs["cavity_surface"].f6_mesh_warning,result["mesh_warning"])
 
     def test_open_mesh_still_checks_gun(self,_):
         v,f,labels=port()
