@@ -11,7 +11,7 @@ from core.standard_waypoints import preview_world_points
 class SideScope(QDialog):
     def __init__(self,ctx,data,parent):
         super().__init__(parent)
-        self.setWindowTitle("F AUTO SIDE · Automatic inspection · Stages 1–3")
+        self.setWindowTitle("F AUTO SIDE · Automatic inspection · Stages 1–4")
         self.resize(1120,780)
         layout=QVBoxLayout(self)
         self.ctx=ctx
@@ -48,6 +48,17 @@ class SideScope(QDialog):
             message=QLabel("Stage 3 · "+data["vertical_error"])
             message.setWordWrap(True)
             layout.addWidget(message)
+        passage=data.get("passage")
+        if passage:
+            over=passage["status"]=="OVER_BUDGET"
+            status="Time deficit" if over else "Schedule still required"
+            text=(f"Stage 4 · {status} · {len(passage['settings'])} settings · {passage['percent']:.3f}% geometric union"
+                  f" · {passage['seconds']:.2f} s strokes vs {passage['span_s']:.2f} s axial span")
+            msg=QLabel(text)
+            msg.setStyleSheet("font-size: 16px; font-weight: bold;"+("color:#ed9447" if over else ""))
+            layout.addWidget(msg)
+        elif data.get("passage_error"):
+            layout.addWidget(QLabel("Stage 4 · "+data["passage_error"]))
         layout.addWidget(QLabel(("Green = vertical IK passed · Orange = no passing vertical test at this X" if vertical
                                else "Green = distance and angle met")+
                                " · Red = unresolved geometry · Grey = excluded rear"))
@@ -59,6 +70,23 @@ class SideScope(QDialog):
         layout.addWidget(tabs,1)
         self.plot=QtInteractor(self)
         tabs.addTab(self.plot.interactor,"Automatic result")
+        if passage:
+            summary=QPlainTextEdit()
+            summary.setReadOnly(True)
+            lines=[f"Stage 4 · {passage['status']} · analysis only",
+                   f"Conveyor {passage['speed_mm_s']:.2f} mm/s · global window {vertical['window_s']:.2f} s",
+                   f"All settings {len(vertical['rows'])} · {passage['original_s']:.2f} s · axial span {passage['all_span_s']:.2f} s",
+                   f"Reduced set {len(passage['settings'])} · {passage['seconds']:.2f} s · axial span {passage['span_s']:.2f} s",
+                   f"Geometry only {passage['percent']:.3f}% · 97% search · "+("minimum time within solver tolerance" if passage["optimal"] else "best found")]
+            if passage["upper_percent"] is not None:
+                lines.append(f"Full-stroke area upper bound within all-settings axial span: {passage['upper_percent']:.3f}%")
+            lines.extend(["One full pass per setting. No transitions, spray width, synchronized hits or collision checks.",
+                          "The axial span measures first to last axis contact. It is not a controller schedule.",
+                          "Setting ID   Stroke (s)   First … last axis contact (s from window start)"])
+            for item in sorted(passage["settings"],key=lambda d:d["first_s"]):
+                lines.append(f"{item['index']+1:6}       {item['seconds']:.3f}       {item['first_s']:.3f} … {item['last_s']:.3f}")
+            summary.setPlainText("\n".join(lines))
+            tabs.addTab(summary,"Stage 4 · Time budget")
         if vertical:
             detail=QPlainTextEdit()
             detail.setReadOnly(True)
@@ -72,10 +100,10 @@ class SideScope(QDialog):
             tabs.addTab(detail,"Stage 3 · Vertical IK")
         report=QPlainTextEdit()
         report.setReadOnly(True)
-        lines=["World Y (mm)     Spray unit vector (X, Y, Z)      Additional area (mm²)"]
-        for item in auto["settings"]:
+        lines=["ID    World Y (mm)     Spray unit vector (X, Y, Z)      Additional area (mm²)"]
+        for j,item in enumerate(auto["settings"],1):
             dx,dy,dz=item["spray"]
-            lines.append(f"{item['y_mm']:12.3f}     ({dx: .4f}, {dy: .4f}, {dz: .4f})     {item['area_mm2']:12.2f}")
+            lines.append(f"{j:4}  {item['y_mm']:12.3f}     ({dx: .4f}, {dy: .4f}, {dz: .4f})     {item['area_mm2']:12.2f}")
         report.setPlainText("\n".join(lines))
         tabs.addTab(report,"Calculated values")
         self.depth_plot=QtInteractor(self)
@@ -112,6 +140,7 @@ class SideScope(QDialog):
             with open(path,"xb") as out:
                 np.savez_compressed(out,vertices_mm=self.ctx["vertices"],faces=self.ctx["faces"],
                     product=self.ctx["product"],owner=np.where(auto["covered"],self.data["multi"]["owner"],-1),
+                    passage_json=json.dumps(self.data.get("passage"),default=lambda a:a.tolist()),
                     vertical_json=json.dumps(self.data.get("vertical"),default=lambda a:a.tolist()),
                     excluded=auto["excluded"],settings_json=json.dumps(auto["settings"]),side_sign=self.data["side_sign"],
                     **{k:self.data[k] for k in ("points_mm","face_ids","visible","classes","weights_mm2","eligible")})

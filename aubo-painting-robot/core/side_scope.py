@@ -1,8 +1,8 @@
-"""F stages 1–3. Sample selected side CAD only, without generating nozzle poses."""
+"""F stages 1–4. Sample selected side CAD only, without generating nozzle poses."""
 import numpy as np
 
 INSPECTION_ONLY=True
-LOCKED="F AUTO SIDE is limited to Stage 1 through Stage 3. Trajectory generation and validation are disabled."
+LOCKED="F AUTO SIDE is limited to Stage 1 through Stage 4. Trajectory generation and validation are disabled."
 
 
 def require_planning():
@@ -80,6 +80,19 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,view,event,pr
                 stop()
                 result["vertical_error"]=str(exc)
                 progress("[F 3] Unavailable · "+str(exc))
+    if "vertical" in result:
+        if result["vertical"]["percent"]<97:
+            result["passage_error"]="Stage 3 below 97% of target. Combination paused."
+        else:
+            from core.side_passage import passage
+            try:
+                result["excluded"]=result["auto"]["excluded"]
+                result["passage"]=passage(result,v,f,frame,camera.surface,stop,progress)
+                progress("[F 4] "+result["passage"]["status"])
+            except (ValueError,RuntimeError,ImportError) as exc:
+                stop()
+                result["passage_error"]=str(exc)
+                progress("[F 4] Unavailable · "+str(exc))
     return result
 
 

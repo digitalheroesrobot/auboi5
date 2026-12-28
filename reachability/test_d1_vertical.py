@@ -447,3 +447,42 @@ class Tests(unittest.TestCase):
                       PROFILE,VIEW,threading.Event(),lambda _:None,robot_base=robot,vertical_config=({},150,350))
             self.assertEqual(run.call_count,1)
             self.assertIn("below 97%",r["vertical_error"])
+
+    def test_stage_four_time_budget(self):
+        from core.side_passage import budget
+        rows=[dict(index=i,seconds=1.) for i in range(3)]
+        masks=[np.array([0,1]),np.array([1,2]),np.array([0,1])]
+        windows=np.tile([8.,9.],(3,1))
+        r=budget(rows,masks,windows,np.ones(3),3.,30.,lambda:None)
+        self.assertEqual(r["status"],"OVER_BUDGET")
+        self.assertAlmostEqual(r["seconds"],2.)
+        self.assertEqual(r["percent"],100.)
+        if r["upper_percent"] is not None:self.assertAlmostEqual(r["upper_percent"],200/3)
+        self.assertFalse(r["executable"])
+        windows[:,1]=12.
+        r=budget(rows,masks,windows,np.ones(3),3.,30.,lambda:None)
+        self.assertEqual(r["status"],"NEEDS_SCHEDULING")
+        self.assertFalse(r["executable"])
+
+    def test_stage_four_replay(self):
+        from core.fast_paint_coverage import VTKSurface
+        from core.side_passage import passage
+        from test_visible_side import panel
+        v,f=panel()
+        samples=np.array([[-30.,0.,70.],[30.,0.,30.]])
+        row=dict(index=0,xmin=-30.,xmax=30.,low=20.,high=80.,left=30.,right=270.,
+                 y=-110.,axis=[0.,1.,0.],seconds=.8)
+        vertical=dict(rows=[row],percent=100.,area=2.,mask=[True,True],x=150.,window_s=10.)
+        data=dict(vertical=vertical,weights_mm2=np.ones(2),excluded=np.zeros(2,bool),
+                  points_mm=samples,face_ids=np.array([1,0]))
+        def run():
+            return passage(data,v,f,np.eye(4),VTKSurface(v,f,{},1.),lambda:None,lambda _:None)
+        result=run()
+        self.assertAlmostEqual(result["speed_mm_s"],30.)
+        self.assertAlmostEqual(result["span_s"],2.)
+        self.assertFalse(result["executable"])
+        vertical["percent"]=96.
+        self.assertEqual(run()["status"],"STAGE_3_BELOW_TARGET")
+        vertical["percent"]=100.
+        row["y"]=-160.
+        with self.assertRaises(ValueError):run()
