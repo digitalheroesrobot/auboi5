@@ -685,26 +685,48 @@ def design_special_guides(v,f,labels,allowed,selected,methods,groups,profile,spa
                 entry_view=(hole_entry_views or {}).get(patch))
             progress_event(progress,"geometry",f"Hole {patch}: verified orbit diameter {route['diameter_mm']:.2f} mm; {route['radius_candidates_checked']} radius candidates.")
         else:
-            fit=(recognize_flange_face if kind=="flange" else recognize_flange_side)(v,f,labels,allowed,patch,cross,norms)
+            paired_rims=set()
+            if kind=="flange":
+                # If the selected outer rim belongs to this selected front and
+                # shares its normalized Flange group, design both surfaces as
+                # one rounded-offset path. Do not ask a generic endpoint
+                # connector to invent the 90-degree front/rim transition.
+                try:
+                    whole_fit=recognize_flange(v,f,labels,allowed,patch,cross,norms)
+                except ValueError:
+                    whole_fit=None
+                if whole_fit is not None:
+                    paired_rims={q for q in whole_fit["side_patches"]
+                        if q in selected and methods.get(q)=="flange_side"
+                        and int(groups.get(q,-1))==int(groups[patch])}
+                if paired_rims:
+                    fit=dict(whole_fit,patches={patch,*paired_rims},side_patches=set(paired_rims))
+                else:
+                    fit=recognize_flange_face(v,f,labels,allowed,patch,cross,norms)
+            else:
+                fit=recognize_flange_side(v,f,labels,allowed,patch,cross,norms)
             if consumed & fit["patches"]:raise ValueError("Overlapping flange-side selections.")
+            allowed_methods={"flange","flange_side"} if paired_rims else {kind}
             for q in fit["patches"]:
-                if q in methods and methods[q]!=kind:
+                if q in methods and methods[q] not in allowed_methods:
                     raise ValueError(f"Flange rim {q} has a conflicting explicit painting method.")
                 groups[q]=groups[patch]
-            if kind=="flange_side":
+            if kind=="flange_side" or paired_rims:
                 # Full angular and axial side occupancy; no fabricated rim.
                 for z in np.linspace(.05,.95,5)*fit["thickness"]:
-                    c=fit["center"]-z*fit["axis"]
+                    center=fit["center"]-z*fit["axis"]
                     for t in np.linspace(0,2*math.pi,145)[:-1]:
                         _check(event)
                         u=fit["basis"]@np.array([math.cos(t),math.sin(t)])
-                        hit=surface.first_hit(c+u*(fit["radius"]+1),c+u*(fit["radius"]*.95))
+                        hit=surface.first_hit(center+u*(fit["radius"]+1),center+u*(fit["radius"]*.95))
                         if hit is None or labels[int(hit[1])] not in fit["side_patches"]:
                             raise ValueError(f"Flange Side Surface {patch}: outer rim is not continuous at sampled depth.")
-            spray_check=make_spray_check(v,f,labels,allowed,fit["patches"],profile,surface,kind)
+            spray_check=make_spray_check(v,f,labels,allowed,fit["patches"],profile,surface,"flange" if paired_rims else kind)
             route=None
-            for tilt in ((90.,) if kind=="flange" else (90.,85.,80.,75.,65.,55.,45.)):
-                candidate=flange_guide(fit,patch,d,footprint,pitch,spacing,event,side_tilt_deg=tilt,kind=kind)
+            tilts=((90.,85.,80.,75.,65.,55.,45.) if kind=="flange_side" or paired_rims else (90.,))
+            for tilt in tilts:
+                candidate=flange_guide(fit,patch,d,footprint,pitch,spacing,event,
+                    side_tilt_deg=tilt,kind=kind,include_side=bool(paired_rims))
                 ok,num=_interpolate_checks(candidate,surface,event,spatial=min(spacing,2.5),spray_check=spray_check)
                 if ok:
                     route=candidate
@@ -713,7 +735,13 @@ def design_special_guides(v,f,labels,allowed,selected,methods,groups,profile,spa
                 raise ValueError(f"{kind} {patch}: no complete guide passes sampled gun collision and spray clearance checks.")
             route["gun_samples"]=num
             route["_flange_fit"]=fit
-            progress_event(progress,"geometry",f"{kind} {patch}: independent guide, {route['face_passes']} face and {route['side_passes']} side passes.")
+            if paired_rims:
+                route["connected_stroke_count"]=1+len(paired_rims)
+                progress_event(progress,"geometry",
+                    f"Flange {patch}: one continuous front/rim guide, {route['face_passes']} face and {route['side_passes']} rim passes.")
+            else:
+                progress_event(progress,"geometry",
+                    f"{kind} {patch}: independent guide, {route['face_passes']} face and {route['side_passes']} side passes.")
         routes.append(route)
         consumed.update(route["surface_ids"])
     return routes,consumed,groups,surface
