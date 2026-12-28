@@ -1275,11 +1275,13 @@ def prepare(groups, model, limits, settings, stop, log=lambda _:None, *, footpri
             side_clock=None;side_cap=None
             if exterior_adaptive:
                 from Flange_Clock import flange_rows
+                from Hole_Clock import automatic
+                auto_hole=manual_hole and automatic(source) and aubo_context() is not None
                 if (len(sections)!=1 or corridor is not None or baseline_first or section.get("internal_bore",False)
-                        or not (flange_rows(source) or all(r.get("_atx_curvature_surface") is True and r.get("_atx_calculated_speed") is True
+                        or not (auto_hole or flange_rows(source) or all(r.get("_atx_curvature_surface") is True and r.get("_atx_calculated_speed") is True
                             and r.get("surface_point_source")=="PICKED_SURFACE" and not r.get("_hole_route")
                             and r.get("_atx_side_source_group") is None for r in source))):
-                    raise PlanRejected("Adaptive exterior requires one explicitly tagged calculated exterior stroke")
+                    raise PlanRejected("Adaptive timing requires one explicitly tagged exterior or automatic Hole stroke")
                 try:
                     side_clock=np.asarray(side_timing["side_source_times_s"],float)
                     side_cap=float(side_timing["side_speed_limit_mm_s"])/1000.
@@ -1289,7 +1291,7 @@ def prepare(groups, model, limits, settings, stop, log=lambda _:None, *, footpri
                         raise ValueError("Adaptive exterior clock, target or configured speed cap changed")
                 except (KeyError,TypeError,ValueError) as exc:
                     raise PlanRejected(f"Invalid adaptive AT2 exterior clock: {exc}") from exc
-                log(f"[AT4 EXTERIOR TIMING] Group {g['group_id']}: adaptive source clock, {duration:.6f}s, unchanged X window; cap {side_cap*1000:.1f} mm/s")
+                log(f"[AT4 ADAPTIVE TIMING] Group {g['group_id']}: adaptive source clock, {duration:.6f}s, unchanged X window; cap {side_cap*1000:.1f} mm/s")
             if side_adaptive:
                 if (corridor is None or section.get("internal_bore",False) or any(
                         r.get("_hole_route") or r.get("surface_point_source") in ("INTERNAL_BORE_SURFACE","HOLE_INSERTION_PLANE")

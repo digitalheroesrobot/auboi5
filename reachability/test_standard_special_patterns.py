@@ -91,6 +91,8 @@ class SpecialPatterns(unittest.TestCase):
         route=result["special_paths"][0]
         self.assertTrue(route["spray_on"].all())
         self.assertTrue(result["spray_on"].all())
+        self.assertTrue(np.all(np.linalg.norm(np.diff(route["nozzle_mm"],axis=0),axis=1)>1e-6))
+        self.assertNotIn("orient",route["phases"])
         self.assertEqual(result["special_control_count"],len(route["control_indices"]))
         self.assertTrue(route["geometry_only"])
         self.assertTrue(route["gun_checked"])

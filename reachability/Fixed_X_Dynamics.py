@@ -189,6 +189,12 @@ def certify(node,start,section,limits,speed,sample_validator=None,lead_sample_va
     robot3_side=not internal and not hole and _robot3_side(model,node,section.get("source_rows",[]))
     side_window=None if internal or hole else _side_adaptive_window(node,section.get("source_rows",[]))
     exterior_window=None if internal or hole else _exterior_adaptive_window(model,node,section.get("source_rows",[]),speed)
+    if hole and exterior_clock is not None:
+        from Hole_Clock import slot
+        verified=slot(node,section["source_rows"],speed)
+        if verified is None or sample_validator is None:
+            raise PlanRejected("Missing automatic Hole timing or source corridor")
+        exterior_window=verified[:2]
     maximum_speed=speed*1.05 if internal else None
     surface_distance=bore_surface_distance(section)
     short_surface=(not internal and not hole and _adaptive_enabled(node)
@@ -624,6 +630,24 @@ def _certify_at_speed(node,start,targets,result,method=None,*,optimize=True):
         model,v,a,j=limits
         constraints=node.alternative_constraints
         side_window=_side_adaptive_window(node,[t.row_index for t in targets])
+        rows=[t.row_index for t in targets]
+        if getattr(node,"fixed_x_auto_hole",None):
+            from Hole_Clock import candidates,slot
+            assignment=slot(node,rows,speed)
+            if assignment is not None:
+                source=np.asarray([[t.x,t.y,t.z,t.qx,t.qy,t.qz,t.qw] for t in targets])
+                zero=np.zeros(len(rows))
+                for q,poses,clock in candidates(model,source,v,a,*assignment,
+                                                node.args.orientation_limit_deg,node.check_stop):
+                    try:
+                        candidate=_live_smoothed_candidate(node,start,targets,source,q,poses,
+                            zero,zero,limits,speed,hole=True,strict_bore=False,exterior_clock=clock)
+                    except PlanRejected as exc:
+                        node.get_logger().info(f"[AT2 HOLE] Branch rejected: {exc}")
+                        continue
+                    node.get_logger().info(f"[AT2 HOLE] Certified {len(q)} knots in {assignment[0]:.6f}s")
+                    return candidate,candidate[3],None
+                original_error+="; no automatic Hole branch certified in fixed slot; consider a wider ATX interval"
         try:
             seeds=source_seeds(model,section["segments"][-1]["positions"],section["poses"],
                                node.check_stop,lambda msg:node.get_logger().info(f"[FIXED X DYNAMICS] {msg}"))

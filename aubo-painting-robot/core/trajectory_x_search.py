@@ -307,6 +307,10 @@ def search(records, product_transform, source_unit, reachability_dir, *,
                     group_kwargs.update(fixed_x_min_paint_speed_mm_s=low,fixed_x_paint_speed_mm_s=high)
                     if adaptive and confirmed_only and np.isclose(low,high,atol=1e-9,rtol=0):
                         from Flange_Clock import flange_rows
+                        from Hole_Clock import automatic
+                        if automatic(rows):
+                            group_kwargs["exterior_adaptive_cap_mm_s"]=min(350.,float(kwargs.get("fixed_x_paint_speed_mm_s") or 350.))
+                            log("[AT2] Automatic Hole: fixed duration, adaptive local speed under configured cap.")
                         if flange_rows(rows):
                             group_kwargs["exterior_adaptive_cap_mm_s"]=min(350.,float(kwargs.get("fixed_x_paint_speed_mm_s") or 350.))
                             log("[AT2] Flange face: fixed ATX duration, adaptive speed available within configured cap.")
@@ -525,7 +529,7 @@ def search(records, product_transform, source_unit, reachability_dir, *,
                         if any((s.get("timing") or {}).get("profile")=="SIDE_ADAPTIVE_WINDOW_C2" for s in plan["sections"]):
                             log(f"[AT2] Certified adaptive side profile; nominal ATX average {certified_speed:.3f} mm/s; selected X unchanged.")
                         elif any((s.get("timing") or {}).get("profile")=="EXTERIOR_ADAPTIVE_WINDOW_C2" for s in plan["sections"]):
-                            log(f"[AT2] Certified adaptive exterior profile; nominal ATX average {certified_speed:.3f} mm/s; selected X and duration unchanged.")
+                            log(f"[AT2] Certified adaptive fixed-window profile; nominal ATX average {certified_speed:.3f} mm/s; selected X and duration unchanged.")
                         else:
                             log(f"[AT2] Certified ATX cruise {certified_speed:.3f} mm/s (preferred {high:.3f}); selected X unchanged.")
                     except (ValueError,TypeError,KeyError) as exc:

@@ -343,10 +343,12 @@ def analyze_interactive_trajectory(
         input_rows = []
         recorded_distances = []
         hole_count = 0
-        flange=False
+        flange=auto_hole=False
         if fixed_x_filter and exterior_adaptive_cap_mm_s is not None:
             from Flange_Clock import flange_rows
+            from Hole_Clock import automatic
             flange=flange_rows(records)
+            auto_hole=automatic(records)
         surface_fields = ("surface_tool_x_m", "surface_tool_y_m", "surface_tool_z_m", "surface_point_source", "route_method")
         for index, record in enumerate(records):
             point = np.asarray(record.get("nozzle_point_product"), dtype=np.float64)
@@ -396,7 +398,9 @@ def analyze_interactive_trajectory(
                 window = record.get("_atx_window_s")
                 if window is not None and np.isfinite(float(window)) and float(window)>0:
                     surface_metadata["side_window_s"] = f"{float(window):.12f}"
-            if (curvature or flange) and record.get("_atx_calculated_speed") is True and exterior_adaptive_cap_mm_s is not None:
+            if auto_hole and hole:
+                surface_metadata["auto_hole_phase"]=record["_atx_special_phase"]
+            if (curvature or flange or (auto_hole and hole)) and record.get("_atx_calculated_speed") is True and exterior_adaptive_cap_mm_s is not None:
                 duration=float(record["_atx_painting_time_s"])
                 window=float(record["_atx_window_s"])
                 cap=float(exterior_adaptive_cap_mm_s)
@@ -441,6 +445,8 @@ def analyze_interactive_trajectory(
         fields.extend(surface_fields)
         if any("side_window_s" in row for row in input_rows):
             fields.append("side_window_s")
+        if auto_hole:
+            fields.append("auto_hole_phase")
         if any("exterior_window_s" in row for row in input_rows):
             fields.extend(("exterior_window_s","exterior_cap_mm_s"))
         if progress_callback is not None and working_distance_mm is not None and recorded_distances:

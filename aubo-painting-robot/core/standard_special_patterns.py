@@ -525,15 +525,23 @@ def _hole_orbit(patch, entry, inward, basis, r, spacing, event, available_depth)
     g=Guide("hole",patch,{patch})
     for z in _steps(HOLE_DEPTH_MM,HOLE_IN_STEP_MM):
         g.add(entry+z*inward,inward,True,"insert",True)
-    g.add(center,dirs[0],True,"orient",True)
-    g.add(center+r*radial[0],dirs[0],True,"extend",True)
+    # Incline during radial travel. The centre and seam already belong to
+    # insertion and orbit, so never emit either endpoint a second time.
+    steps=max(8,int(math.ceil(r/min(2.5,spacing))))
+    def spoke(k,phase):
+        u=k/steps
+        direction=math.cos(tilt*u)*inward+math.sin(tilt*u)*radial[0]
+        g.add(center+r*u*radial[0],direction,True,phase,k in (0,steps//2))
+    for k in range(1,steps):
+        spoke(k,"extend")
     sparse=max(12,int(math.ceil(2*math.pi*r/max(20.,6*spacing))))
     controls=set(np.linspace(0,n,sparse+1).round().astype(int))
     for k,(u,a) in enumerate(zip(radial,dirs)):
         _check(event)
         g.add(center+r*u,a,True,"ring",k in controls)
-    g.add(center,dirs[-1],True,"recenter",True)
-    g.add(center,inward,True,"orient",True)
+    for k in reversed(range(steps)):
+        spoke(k,"recenter")
+    g.add((center+entry)/2,inward,True,"exit_mid",True)
     for z in HOLE_DEPTH_MM-_steps(HOLE_DEPTH_MM,HOLE_OUT_STEP_MM):
         if z!=HOLE_DEPTH_MM:g.add(entry+z*inward,inward,True,"withdraw",True)
     return g.result(radius_mm=float(r),axis=inward,center_mm=center,
@@ -594,7 +602,7 @@ def hole_preview_guide(v,f,labels,allowed,patch,cross,norms,profile,spacing,even
         return _interpolate_checks(route,surface,event,spatial=HOLE_COLLISION_STEP_MM,
                                    angle_deg=HOLE_COLLISION_ANGLE_DEG)
     center_route=_hole_orbit(patch,entry,inward,bore["basis"],0.,spacing,event,available_depth)
-    keep=np.asarray(center_route["phases"])!="ring"
+    keep=np.isin(center_route["phases"],("insert","exit_mid","withdraw"))
     center_route={**center_route,**{k:np.asarray(center_route[k])[keep] for k in ("nozzle_mm","direction","spray_on")}}
     ok,_=check(center_route)
     if not ok:
