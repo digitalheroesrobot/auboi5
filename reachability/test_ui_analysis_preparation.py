@@ -27,7 +27,7 @@ class PreparationTests(unittest.TestCase):
         self.assertEqual(signature, context_signature(*context))
         progress.assert_called_once()
 
-    def test_fixed_x_preparation_retains_repeat_and_off_checks(self):
+    def test_fixed_x_preparation_retains_repeat_and_rejects_unrecognized_off_rows(self):
         records = [dict(group_id=1,stroke_id=0,nozzle_point_product=np.array([0.,0.,i]),
                         quaternion_product_xyzw=np.array([0.,0.,0.,1.]),_repeat_count=1)
                    for i in (0.,5.)]
@@ -41,6 +41,29 @@ class PreparationTests(unittest.TestCase):
         records[0]["spray_on"]=False
         with self.assertRaisesRegex(ValueError,"OFF"):
             prepare_fixed_x_records(records,"mm")
+
+    def test_imported_off_markers_become_implicit_group_transfers(self):
+        pose = lambda z: dict(nozzle_point_product=np.array([0.,0.,z]),
+                              quaternion_product_xyzw=np.array([0.,0.,0.,1.]))
+        records = [
+            dict(group_id=1,stroke_id=0,spray_on=True,_repeat_count=1,**pose(0.)),
+            dict(group_id=1,stroke_id=0,spray_on=True,_repeat_count=1,**pose(5.)),
+            # Imported CSV OFF marker: held at the last paint pose, assigned
+            # the following group ID and a negative internal stroke ID.
+            dict(group_id=2,stroke_id=-2,spray_on=False,_repeat_count=1,**pose(5.)),
+            dict(group_id=2,stroke_id=1,spray_on=True,_repeat_count=1,**pose(10.)),
+            dict(group_id=2,stroke_id=1,spray_on=True,_repeat_count=1,**pose(15.)),
+        ]
+        original = copy.deepcopy(records)
+        prepared, review, repeat, digest = prepare_fixed_x_records(records,"mm")
+        self.assertEqual(len(prepared),4)
+        self.assertTrue(all(row["spray_on"] for row in prepared))
+        self.assertEqual([row["group_id"] for row in prepared],[1,1,2,2])
+        self.assertEqual([row["stroke_id"] for row in prepared],[0,0,1,1])
+        self.assertEqual(review,{})
+        self.assertFalse(repeat)
+        self.assertEqual(digest,route_signature(original))
+        self.assertEqual(len(records),5)  # Preparation never mutates the UI route.
 
     def test_stale_preparation_does_not_dispatch(self):
         box = Mock(); resume = handler("app/main_window.py","_resume_fixed_x_preparation",QMessageBox=box)
