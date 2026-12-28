@@ -54,7 +54,8 @@ def _unit(value):
 
 
 def route_samples(records, spatial_mm, angle_deg=5.0, budget=100000):
-    """Sample within spray groups only; never paint a transfer connector."""
+    """Sample continuously inside one method, including all stroke/group joins."""
+    from core.painting_modes import painting_method_key
     poses = []
     previous = None
     for r in records:
@@ -66,8 +67,8 @@ def route_samples(records, spatial_mm, angle_deg=5.0, budget=100000):
         if p.shape != (3,) or not np.all(np.isfinite(p)):
             raise ValueError("Invalid waypoint position.")
         d = _unit(r["direction"])
-        group = (r["stroke_id"], r["group_id"])
-        if previous is None or previous[0] != group:
+        method = painting_method_key(r)
+        if previous is None or previous[0] != method:
             poses.append((p, d))
         else:
             _, p0, d0 = previous
@@ -86,12 +87,13 @@ def route_samples(records, spatial_mm, angle_deg=5.0, budget=100000):
                 poses.append((p0+(p-p0)*f, _unit(direction)))
         if len(poses) > budget:
             raise ValueError("Trajectory exceeds the Fast Analysis pose budget.")
-        previous = group, p, d
+        previous = method, p, d
     return poses
 
 
 def coverage_pose_samples(records, spatial_mm, profile, standoff_mm, budget=100000):
-    """Sample each spray run using its approved process distance."""
+    """Sample one continuous SPRAY-ON run per method using its process distance."""
+    from core.painting_modes import painting_method_key
     from core.standard_adaptive_standoff import stroke_distance
     poses=[]
     run=[]
@@ -111,9 +113,9 @@ def coverage_pose_samples(records, spatial_mm, profile, standoff_mm, budget=1000
             distance=stroke_distance(dict(pattern="surface_offset_repair",
                 exterior_standoff_mm=r["_exterior_standoff_mm"]),
                 dict(profile,standoff_mm=standoff_mm))
-        identity=(r["group_id"],r["stroke_id"])
+        identity=painting_method_key(r)
         if previous is not None and identity==previous[0] and abs(distance-previous[1])>1e-8:
-            raise ValueError("Inconsistent exterior repair distance within a spray stroke.")
+            raise ValueError("Inconsistent exterior repair distance within one painting method.")
         if previous is not None and identity!=previous[0]:
             flush()
         previous=(identity,distance)
