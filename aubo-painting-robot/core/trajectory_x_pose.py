@@ -135,6 +135,14 @@ def generate_sparse_controls(vertices,faces,labels,allowed,selected,profile,spac
     # all their patches to one stable group ID before converting controls.
     internal_patches={int(stroke["patch_id"]) for stroke in geometry.get("strokes",[])
                       if stroke.get("internal")}
+    exterior_patches={int(stroke["patch_id"]) for stroke in geometry.get("strokes",[])
+                      if not stroke.get("internal")}
+    mixed_internal_patches=internal_patches & exterior_patches
+    if mixed_internal_patches:
+        raise ValueError(
+            "ATX selected surfaces mix internal-bore and exterior strokes. "
+            "Separate the Hole method from exterior painting before generating the route."
+        )
     if internal_patches:
         if "hole" in special_method_group_ids:
             raise ValueError(
