@@ -2899,6 +2899,7 @@ class MainWindow(QMainWindow):
             self.result_manager.save_json(self.current_stl_path,1,"geometry_analysis.json",report)
         except Exception as exc:
             self.status_bar.showMessage(f"WARNING: GROUP EDIT SAVE FAILED: {exc}")
+        self._save_painting_areas()
         if refresh_view:
             self.viewer.update_painting_catalogue(self._effective_geometry_groups())
 
@@ -3170,7 +3171,8 @@ class MainWindow(QMainWindow):
                 self._save_painting_areas()
         self._refresh_patch_progress()
         if self.current_stage2_result is None:
-            # Selection before Stage 2 does not bypass its classification.
+            # Preserve face review decisions even before Stage 2 is executed.
+            self._save_painting_areas()
             return
 
         self._persist_patch_inspection()
@@ -3317,31 +3319,127 @@ class MainWindow(QMainWindow):
         return path,fingerprint
 
     def _save_painting_areas(self):
+        """Atomically persist all operator decisions for this exact product mesh."""
         try:
             path,fingerprint=self._painting_area_storage()
             path.parent.mkdir(parents=True,exist_ok=True)
-            temporary=path.with_suffix(".tmp")
-            temporary.write_text(json.dumps({"schema_version":2,"mesh_sha256":fingerprint,
+            report=(self.current_stage1_result or {}).get("report",{})
+            overrides=report.get("painting_group_overrides",{})
+            surface_type_overrides={
+                str(pid):{"surface_type":edit["surface_type"]}
+                for pid,edit in overrides.items()
+                if isinstance(edit,dict) and edit.get("surface_type")
+            }
+            patch_inspection={
+                str(pid):{
+                    "inspected":bool(state.get("inspected",False)),
+                    "decision":state.get("decision",DECISION_REQUIRES_INSPECTION),
+                }
+                for pid,state in self.patch_inspection.items()
+                if isinstance(state,dict)
+            }
+            payload={
+                "schema_version":3,
+                "mesh_sha256":fingerprint,
                 "assignments":self.painting_area_assignments,
+                "patch_inspection":patch_inspection,
+                "painting_group_overrides":surface_type_overrides,
                 "f6_plan":getattr(self,"_f6_plan",None),
-                "f6_history":getattr(self,"_f6_history",[])},allow_nan=False),encoding="utf-8")
+                "f6_history":getattr(self,"_f6_history",[]),
+            }
+            temporary=path.with_suffix(".tmp")
+            temporary.write_text(json.dumps(payload,allow_nan=False),encoding="utf-8")
             temporary.replace(path)
+            return True
         except Exception as exc:
             self.status_bar.showMessage(f"PAINTING AREA SAVE FAILED: {exc}",15000)
+            return False
 
     def _restore_painting_areas(self):
+        """Restore only a snapshot whose mesh, face labels, and units still match."""
         try:
             path,fingerprint=self._painting_area_storage()
-            if path.exists():
-                data=json.loads(path.read_text(encoding="utf-8"))
-                if data.get("mesh_sha256")==fingerprint:
-                    from core.painting_geometry import assigned_robots
-                    self._f6_plan = data.get("f6_plan")
-                    self._f6_history = data.get("f6_history",[])
-                    self.painting_area_assignments={int(p):assigned_robots(r) for p,r in data["assignments"].items()
-                        if int(p) in self.patch_inspection and assigned_robots(r)}
+            if not path.exists():
+                return True
+            data=json.loads(path.read_text(encoding="utf-8"))
+            if data.get("mesh_sha256")!=fingerprint:
+                self.status_bar.showMessage(
+                    "SAVED PAINTING AREAS NOT RESTORED: PRODUCT GEOMETRY OR UNIT CHANGED",12000
+                )
+                return False
+
+            from core.painting_geometry import assigned_robots
+            from core.f6_surfaces import SURFACES
+
+            report=(self.current_stage1_result or {}).setdefault("report",{})
+            current_overrides=report.setdefault("painting_group_overrides",{})
+            overrides_restored=False
+            saved_overrides=data.get("painting_group_overrides",{})
+            if isinstance(saved_overrides,dict):
+                for raw_pid,edit in saved_overrides.items():
+                    try:
+                        pid=int(raw_pid)
+                    except (TypeError,ValueError):
+                        continue
+                    if pid not in self.patch_inspection or not isinstance(edit,dict):
+                        continue
+                    surface_type=edit.get("surface_type")
+                    if surface_type in SURFACES:
+                        current_overrides[str(pid)]={"surface_type":surface_type}
+                        overrides_restored=True
+            self.current_report=report
+
+            inspection_restored=False
+            saved_inspection=data.get("patch_inspection",{})
+            if isinstance(saved_inspection,dict):
+                for raw_pid,state in saved_inspection.items():
+                    try:
+                        pid=int(raw_pid)
+                    except (TypeError,ValueError):
+                        continue
+                    if pid not in self.patch_inspection or not isinstance(state,dict):
+                        continue
+                    decision=state.get("decision")
+                    inspected=state.get("inspected")
+                    if decision not in DECISION_TO_FACE_STATUS or type(inspected) is not bool:
+                        continue
+                    self.patch_inspection[pid]={
+                        "inspected":inspected,
+                        "decision":decision,
+                    }
+                    inspection_restored=True
+
+            restored_assignments={}
+            saved_assignments=data.get("assignments",{})
+            if isinstance(saved_assignments,dict):
+                for raw_pid,members in saved_assignments.items():
+                    try:
+                        pid=int(raw_pid)
+                    except (TypeError,ValueError):
+                        continue
+                    robots=assigned_robots(members)
+                    if pid in self.patch_inspection and robots:
+                        restored_assignments[pid]=robots
+            self.painting_area_assignments=restored_assignments
+            self._f6_plan=data.get("f6_plan")
+            self._f6_history=data.get("f6_history",[])
+
+            if overrides_restored or inspection_restored:
+                self._build_patch_rows()
+                self._refresh_patch_progress()
+            return True
         except Exception as exc:
             self.status_bar.showMessage(f"PAINTING AREA RESTORE FAILED: {exc}",15000)
+            return False
+
+    def _checkpoint_surface_assignment_state(self):
+        """Save the current product's complete surface state before leaving this page."""
+        if (self.current_mesh is None or self.current_stage1_result is None
+                or self.current_stl_path is None):
+            return True
+        if self.current_stage2_result is not None:
+            return self._persist_patch_inspection()
+        return self._save_painting_areas()
 
     def _refresh_area_display(self):
         from core.painting_geometry import assigned_robots, robot_area_color, painting_area_counts
@@ -3726,12 +3824,14 @@ class MainWindow(QMainWindow):
             self.current_stage2_result[
                 "manual_inspection_json_path"
             ] = str(output_path)
+            return self._save_painting_areas()
 
         except Exception as exc:
             traceback.print_exc()
             self.status_bar.showMessage(
                 f"WARNING: PATCH INSPECTION SAVE FAILED: {exc}"
             )
+            return False
 
     # ========================================================
     # UNIT STATE
@@ -4839,6 +4939,14 @@ class MainWindow(QMainWindow):
         elif self.active_stage == STAGE_GEOMETRY_INSPECTION:
 
             if self.stage_completed[STAGE_GEOMETRY_INSPECTION]:
+                if not self._checkpoint_surface_assignment_state():
+                    QMessageBox.warning(
+                        self,
+                        "Save Painting Area State",
+                        "The current surface selections could not be saved. "
+                        "The page was not changed; check the save error in the status bar.",
+                    )
+                    return
                 self._select_workflow_stage(STAGE_SURFACE_IDENTIFICATION)
                 if self.active_stage == STAGE_SURFACE_IDENTIFICATION and self.current_stage2_result is None:
                     self.run_surface_identification()

@@ -188,6 +188,94 @@ class TestPaintingGeometry(unittest.TestCase):
         toggle(window,2)
         window._show_full_product_view.assert_called_once()
 
+    def test_assignment_state_roundtrip_restores_robot_owners_review_and_surface_types(self):
+        import ast
+        import json
+        import tempfile
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        path=Path(__file__).with_name("main_window.py")
+        if not path.exists():path=Path(__file__).resolve().parents[1]/"aubo-painting-robot/app/main_window.py"
+        tree=ast.parse(path.read_text(encoding="utf-8"))
+        names={"_painting_area_storage","_save_painting_areas","_restore_painting_areas"}
+        methods=[n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name in names]
+        ns={"Path":Path,"json":json,"DECISION_TO_FACE_STATUS":{
+            "paint":0,"no_paint":1,"requires_inspection":2},
+            "DECISION_REQUIRES_INSPECTION":"requires_inspection"}
+        exec(compile(ast.Module(body=methods,type_ignores=[]),str(path),"exec"),ns)
+        vertices,faces=square()
+        with tempfile.TemporaryDirectory() as folder:
+            target=Path(folder)/"results"/"part"/"stage2"/"painting_area_assignments.json"
+            manager=SimpleNamespace(result_path=lambda *args,**kwargs:target)
+            window=SimpleNamespace(
+                current_mesh=SimpleNamespace(vertices=vertices.copy(),faces=faces.copy()),
+                current_stage1_result={"patch_labels":np.array([1,2]),"report":{
+                    "painting_group_overrides":{"1":{"surface_type":"flange"}}}},
+                current_report=None,current_stl_path=Path(folder)/"part.step",coordinate_unit="mm",
+                result_manager=manager,painting_area_assignments={1:("robot1","robot3")},
+                patch_inspection={1:{"inspected":True,"decision":"paint"},
+                                  2:{"inspected":False,"decision":"requires_inspection"}},
+                _f6_plan=None,_f6_history=[],status_bar=Mock(),
+                _build_patch_rows=Mock(),_refresh_patch_progress=Mock())
+            self.assertTrue(ns["_save_painting_areas"](window))
+            saved=json.loads(target.read_text(encoding="utf-8"))
+            self.assertEqual(saved["schema_version"],3)
+            self.assertEqual(saved["painting_group_overrides"],{"1":{"surface_type":"flange"}})
+            self.assertEqual(saved["patch_inspection"]["2"],
+                             {"inspected":False,"decision":"requires_inspection"})
+
+            window.painting_area_assignments={}
+            window.patch_inspection={1:{"inspected":True,"decision":"no_paint"},
+                                     2:{"inspected":True,"decision":"paint"}}
+            window.current_stage1_result["report"]["painting_group_overrides"]={}
+            self.assertTrue(ns["_restore_painting_areas"](window))
+            self.assertEqual(window.painting_area_assignments,{1:("robot1","robot3")})
+            self.assertEqual(window.patch_inspection[1],{"inspected":True,"decision":"paint"})
+            self.assertEqual(window.patch_inspection[2],{"inspected":False,"decision":"requires_inspection"})
+            self.assertEqual(window.current_stage1_result["report"]["painting_group_overrides"],
+                             {"1":{"surface_type":"flange"}})
+            window._build_patch_rows.assert_called_once_with()
+            window._refresh_patch_progress.assert_called_once_with()
+
+            # A changed mesh must never inherit an old product's assignments.
+            window.painting_area_assignments={}
+            window.patch_inspection={1:{"inspected":False,"decision":"requires_inspection"}}
+            window.current_mesh.vertices[0,0]+=1.0
+            self.assertFalse(ns["_restore_painting_areas"](window))
+            self.assertEqual(window.painting_area_assignments,{})
+            self.assertEqual(window.patch_inspection[1],
+                             {"inspected":False,"decision":"requires_inspection"})
+
+    def test_assign_painting_area_action_checkpoints_before_navigation(self):
+        import ast
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        path=Path(__file__).with_name("main_window.py")
+        if not path.exists():path=Path(__file__).resolve().parents[1]/"aubo-painting-robot/app/main_window.py"
+        tree=ast.parse(path.read_text(encoding="utf-8"))
+        action=next(n for n in ast.walk(tree)
+                    if isinstance(n,ast.FunctionDef) and n.name=="_handle_active_stage_action")
+        calls=[n for n in ast.walk(action) if isinstance(n,ast.Call)
+               and isinstance(n.func,ast.Attribute)]
+        checkpoint=next(n for n in calls if n.func.attr=="_checkpoint_surface_assignment_state")
+        navigation=next(n for n in calls if n.func.attr=="_select_workflow_stage"
+                        and n.args and isinstance(n.args[0],ast.Name)
+                        and n.args[0].id=="STAGE_SURFACE_IDENTIFICATION")
+        self.assertLess(checkpoint.lineno,navigation.lineno)
+        method=next(n for n in ast.walk(tree)
+                    if isinstance(n,ast.FunctionDef) and n.name=="_checkpoint_surface_assignment_state")
+        ns={}
+        exec(compile(ast.Module(body=[method],type_ignores=[]),str(path),"exec"),ns)
+        window=SimpleNamespace(current_mesh=object(),current_stage1_result={},current_stl_path="part.step",
+            current_stage2_result=None,_save_painting_areas=Mock(return_value=True),
+            _persist_patch_inspection=Mock(return_value=True))
+        self.assertTrue(ns["_checkpoint_surface_assignment_state"](window))
+        window._save_painting_areas.assert_called_once_with()
+        window._persist_patch_inspection.assert_not_called()
+        window.current_stage2_result={}
+        self.assertTrue(ns["_checkpoint_surface_assignment_state"](window))
+        window._persist_patch_inspection.assert_called_once_with()
+
     def test_assignment_mesh_fingerprint_changes_with_geometry_or_units(self):
         from core.painting_geometry import painting_area_fingerprint
         v,f=square()
