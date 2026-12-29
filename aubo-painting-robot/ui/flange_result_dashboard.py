@@ -72,15 +72,30 @@ class CoveragePieChart(QWidget):
         total = self.painted_area + self.missed_area
         painter.setPen(Qt.NoPen)
         if total <= 1e-9:
+            percent = 0.0
             painter.setBrush(QColor("#52616b"))
             painter.drawPie(rect, 0, 360 * 16)
-            return
-        painter.setBrush(QColor("#e45b63"))
-        painter.drawPie(rect, 0, 360 * 16)
-        painted_span = int(360.0 * 16.0 * self.painted_area / total)
-        if painted_span > 0:
-            painter.setBrush(QColor("#22c98a"))
-            painter.drawPie(rect, 90 * 16, -painted_span)
+        else:
+            percent = 100.0 * self.painted_area / total
+            painter.setBrush(QColor("#e45b63"))
+            painter.drawPie(rect, 0, 360 * 16)
+            painted_span = int(360.0 * 16.0 * self.painted_area / total)
+            if painted_span > 0:
+                painter.setBrush(QColor("#22c98a"))
+                painter.drawPie(rect, 90 * 16, -painted_span)
+
+        # Put the painted-area percentage directly inside the pie.
+        if abs(percent - 100.0) < 1e-6:
+            percent_label = "100%"
+        elif abs(percent) < 1e-6:
+            percent_label = "0%"
+        else:
+            percent_label = f"{percent:.1f}%"
+        painter.setFont(QFont("DejaVu Sans", 22, QFont.Bold))
+        painter.setPen(QColor("#06202b"))
+        painter.drawText(rect.translated(1.5, 2.0), Qt.AlignCenter, percent_label)
+        painter.setPen(QColor("#ffffff"))
+        painter.drawText(rect, Qt.AlignCenter, percent_label)
 
 
 class SegmentSpeedGraph(QWidget):
