@@ -128,6 +128,8 @@ class Regions:
         return self.contains(points,ids)
 
     def check(self,path,frame,surface,stop,*,dense=False):
+        if not dense and "time_s" in path:
+            self.preview_context=(frame,surface,stop)
         from core.fast_paint_coverage import cone_hit_indices
         p=(path["display_mm"]-1000*frame[:3,3])@frame[:3,:3]
         a=Rotation.from_quat(path["world_quat_xyzw"]).as_matrix()[:,:,2]@frame[:3,:3]
@@ -172,8 +174,21 @@ class Regions:
         verified=None
         if at4 is not None:
             verified=float(w[at4["region_hits"] & self.ok].sum())
-        return dict(method=self.kind,group=GROUP[self.kind],stations_mm=self.positions,
-                    selected_mm2=total,paintable_mm2=passed,unresolved_mm2=total-passed,
+        preview=None
+        path=result.get("trajectory")
+        if path is not None and hasattr(self,"preview_context"):
+            previous=self.reject
+            try:
+                preview=self.check(path,*self.preview_context,dense=True)
+            except ValueError:
+                # A rejected candidate has no verified footprint.
+                pass
+            finally:
+                self.reject=previous
+        total=getattr(self,"selection",{}).get("original_mm2",total)
+        return dict(weights_mm2=w,candidate_hits=preview,**getattr(self,"selection",{}),
+                    method=self.kind,group=GROUP[self.kind],stations_mm=self.positions,
+                    assessed_mm2=w.sum(),selected_mm2=total,paintable_mm2=passed,unresolved_mm2=total-passed,
                     paintability_percent=100*passed/total,verified_mm2=verified,
                     remaining_mm2=None if verified is None else total-verified,
                     coverage_percent=None if verified is None else 100*verified/total,
@@ -191,6 +206,10 @@ def run(analyser,kind,view,vertices,faces,labels,allowed,selected,methods,profil
     target=allowed.astype(bool)&np.isin(labels,list(selected))
     if set(labels[target])!=set(selected) or not target.any():
         raise ValueError("F6 needs approved surfaces")
+    original=np.flatnonzero(target)
+    tri=v[f[original]]
+    area=.5*np.linalg.norm(np.cross(tri[:,1]-tri[:,0],tri[:,2]-tri[:,0]),axis=1).sum()
+    progress(f"[F6] {robot_name} · selected {area:,.1f} mm²")
     if kind=="large_opening":
         target=interior(v,f,target,allowed,view,stop)
         if target is None or not target.any():
@@ -203,6 +222,9 @@ def run(analyser,kind,view,vertices,faces,labels,allowed,selected,methods,profil
 
     region=Regions(kind,report,ok,v,f,xs,profile)
     progress(f"[F6] {ok.sum()}/{len(ok)} passing samples · {len(region.components)} connected face regions")
+    region.selection=dict(original_faces=original,original_mm2=float(area),robot=robot_name,
+                          conveyor=vertical_config[0]["workspace_conveyor_speed_mm_s"])
+    progress(f"[F6] Robot point checks · {report['weights_mm2'][ok].sum():,.1f} mm² of {area:,.1f} mm² selected")
     region.requested=float(vertical_config[1])
     token=current.set(region)
     try:

@@ -10,36 +10,34 @@ from core.standard_waypoints import preview_world_points
 
 def show_regions(parent,ctx,data):
     from core.f6_regions import metrics
-    from scipy.spatial.transform import Rotation
     dlg=QDialog(parent)
-    dlg.setWindowTitle("F6 · Selected robot · Sampled coverage and motion")
-    dlg.resize(1060,820)
-    layout=QVBoxLayout(dlg)
+    dlg.setWindowTitle("F6 · Robot regions")
+    dlg.resize(1280,840)
+    layout=review_layout(dlg,ctx,data)
     text=QPlainTextEdit(metrics(data))
     text.setReadOnly(True)
-    layout.addWidget(text,2)
-    layout.addWidget(QLabel("Grey · unresolved     Cyan · point pass     Green · AT4 footprint     Gold · path     White · spray"))
-    plot=QtInteractor(dlg)
-    layout.addWidget(plot.interactor,5)
+    layout.addWidget(text)
     try:
-        plot.set_background("#091522")
-        a=data["phase2"]
-        xyz=preview_world_points(a["points_mm"],ctx["product"])
-        hits=data.get("at4",{}).get("region_hits",np.zeros(len(xyz),bool))
-        for mask,color in ((~a["passed"],"grey"),(a["passed"]&~hits,"cyan"),(hits,"springgreen")):
-            if mask.any():plot.add_points(xyz[mask],color=color,point_size=5)
-        path=data.get("trajectory")
-        if path is not None:
-            p=path["display_mm"]
-            axes=Rotation.from_quat(path["world_quat_xyzw"]).as_matrix()[:,:,2]
-            step=max(1,len(p)//60)
-            plot.add_mesh(pv.lines_from_points(p),color="gold",line_width=3)
-            plot.add_arrows(p[::step],axes[::step],mag=16,color="white")
-        plot.reset_camera()
         dlg.exec()
     finally:
-        plot.close()
         dlg.deleteLater()
+
+
+def review_layout(dialog,ctx,data):
+    from PySide6.QtWidgets import QWidget
+    from ui.flange_result_dashboard import FlangeResultDashboard
+    root=QVBoxLayout(dialog)
+    if "phase2" not in data:
+        return root
+    tabs=QTabWidget()
+    root.addWidget(tabs)
+    dashboard=FlangeResultDashboard(ctx,data,tabs)
+    tabs.addTab(dashboard,"F6 · Surface progression")
+    details=QWidget()
+    tabs.addTab(details,"Method details and actions")
+    dialog.finished.connect(lambda *_:dashboard.plot.close())
+    dialog.resize(1440,940)
+    return QVBoxLayout(details)
 
 
 def region_summary(parent,layout,ctx,data):
@@ -48,7 +46,17 @@ def region_summary(parent,layout,ctx,data):
     pct=a["coverage_percent"]
     coverage="unchecked" if pct is None else f"{pct:.2f}%"
     button=QPushButton(f"Robot regions · {a['paintability_percent']:.2f}% paintable · AT4 coverage {coverage} · View areas, TCP speeds and failures")
-    button.clicked.connect(lambda:show_regions(parent,ctx,data))
+    from core.f6_regions import metrics
+    def inspect():
+        dlg=QDialog(parent)
+        dlg.setWindowTitle("F6 · Coverage and diagnostics")
+        dlg.resize(960,600)
+        text=QPlainTextEdit(metrics(data))
+        text.setReadOnly(True)
+        QVBoxLayout(dlg).addWidget(text)
+        dlg.exec()
+        dlg.deleteLater()
+    button.clicked.connect(inspect)
     layout.addWidget(button)
 
 
@@ -57,7 +65,7 @@ class SideScope(QDialog):
         super().__init__(parent)
         self.setWindowTitle("F6 · Curved Surface · Automatic inspection · Through 6-9")
         self.resize(1120,780)
-        layout=QVBoxLayout(self)
+        layout=review_layout(self,ctx,data)
         self.ctx=ctx
         self.data=data
         region_summary(self,layout,ctx,data)
@@ -425,7 +433,7 @@ class FlangeScope(QDialog):
             self._init_flange_dashboard()
             return
         self.resize(1050,760)
-        layout=QVBoxLayout(self)
+        layout=review_layout(self,ctx,data)
         region_summary(self,layout,ctx,data)
         def label(message):
             widget=QLabel(message)

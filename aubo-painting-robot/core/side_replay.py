@@ -114,6 +114,8 @@ def prepare(path,report,spec,station,base,bases,product,motion,maximum,vertices,
         if not hits.any():raise ValueError("No confirmed AT4 footprint samples")
         if current.get().kind=="large_opening" and not hits[current.get().ok].all():
             raise ValueError("AT4 opening pass leaves assessed wall or floor samples uncovered")
+        output["region_display"]=dict(display_mm=checked["display_mm"],world_quat_xyzw=checked["world_quat_xyzw"],
+                                      time_s=g.time,origin_x_mm=1000*g.world_x)
         output["region_hits"]=hits
         output["region_world"]=(g.time,1000*(g.target_xyz@base[:3,:3].T+base[:3,3]))
     output["paint_summary"]=paint_summary(g.time,world)
