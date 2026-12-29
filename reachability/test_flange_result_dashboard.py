@@ -5,7 +5,9 @@ import tempfile
 from pathlib import Path
 import numpy as np
 
-from ui.flange_result_dashboard import trajectory_segment_profile, trajectory_segment_speeds, quaternion_z_axes
+from ui.flange_result_dashboard import (trajectory_segment_profile, trajectory_segment_speeds,
+                                         quaternion_z_axes, flange_stage_statuses,
+                                         FlangeResultDashboard)
 from core.flange_auto import save_inspection
 
 
@@ -86,6 +88,79 @@ class FlangeResultDashboardDataTests(unittest.TestCase):
                 self.assertEqual(saved_summary["attempts"], data["attempts"])
                 self.assertEqual(saved_summary["motion"], data["motion"])
                 self.assertEqual(saved_summary["paint_summary"], "validated")
+
+    def test_all_four_dashboard_stages_show_pass(self):
+        data = {
+            "six": {
+                "at2_passed": True,
+                "at3_samples": 5,
+                "stages": {
+                    "6-1": True, "6-2": True, "6-3": True, "6-4": True,
+                    "6-5": True, "6-6": True, "6-7": True, "6-8": True, "6-9": True,
+                },
+            },
+            "at4": {"paint_summary": "validated"},
+            "trajectory": {"time_s": np.array([0., 1., 2.]),
+                           "spray_on": np.ones(3, dtype=bool)},
+        }
+        states = {name: state for name, state, _detail in flange_stage_statuses(data)}
+        self.assertEqual(states, {
+            "AT2": "PASS", "AT3": "PASS", "AT4 + RViz": "PASS", "SPRAY ON": "PASS"
+        })
+
+    def test_failed_at2_marks_later_stages_not_reached(self):
+        data = {
+            "six": {
+                "at2_passed": False,
+                "at3_samples": 0,
+                "stages": {"6-1": True, "6-3": True, "6-4": True,
+                           "6-5": False, "6-6": None, "6-7": None,
+                           "6-2": None, "6-9": None, "6-8": True},
+            },
+            "trajectory": {"time_s": np.array([0., 1.]),
+                           "spray_on": np.ones(2, dtype=bool)},
+        }
+        states = {name: state for name, state, _detail in flange_stage_statuses(data)}
+        self.assertEqual(states["AT2"], "FAIL")
+        self.assertEqual(states["AT3"], "NOT_REACHED")
+        self.assertEqual(states["AT4 + RViz"], "NOT_REACHED")
+        self.assertEqual(states["SPRAY ON"], "PASS")
+
+    def test_at3_collision_and_spray_gap_are_red_failures(self):
+        data = {
+            "six": {
+                "at2_passed": True,
+                "at3_samples": 0,
+                "scene": "COLLISION",
+                "collision_cause": "wall",
+                "stages": {"6-1": True, "6-2": False, "6-3": True, "6-4": True,
+                           "6-5": True, "6-6": True, "6-7": True,
+                           "6-8": False, "6-9": None},
+            },
+            "trajectory": {"time_s": np.array([0., 1., 2.]),
+                           "spray_on": np.array([True, False, True], dtype=bool)},
+        }
+        states = {name: state for name, state, _detail in flange_stage_statuses(data)}
+        self.assertEqual(states["AT2"], "PASS")
+        self.assertEqual(states["AT3"], "FAIL")
+        self.assertEqual(states["AT4 + RViz"], "NOT_REACHED")
+        self.assertEqual(states["SPRAY ON"], "FAIL")
+
+    def test_at4_replay_validation_failure_is_red(self):
+        data = {
+            "six": {"at2_passed": True, "at3_samples": 3,
+                    "replay_error": "payload import failed",
+                    "stages": {"6-1": True, "6-2": True, "6-3": True, "6-4": True,
+                               "6-5": True, "6-6": True, "6-7": True,
+                               "6-8": True, "6-9": False}},
+            "trajectory": {"time_s": np.array([0., 1.]),
+                           "spray_on": np.ones(2, dtype=bool)},
+        }
+        states = {name: state for name, state, _detail in flange_stage_statuses(data)}
+        self.assertEqual(states["AT4 + RViz"], "FAIL")
+
+    def test_direction_glyph_renderer_is_present(self):
+        self.assertTrue(callable(getattr(FlangeResultDashboard, "_add_direction_glyphs", None)))
 
     def test_tool_positive_z_axis_is_used_for_spray_posture(self):
         # 180 degrees about X: tool +Z points toward world -Z / the surface.
