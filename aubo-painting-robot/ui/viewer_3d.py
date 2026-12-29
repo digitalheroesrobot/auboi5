@@ -3381,7 +3381,7 @@ class ProductViewer(QWidget):
                     if face < 0 or face >= len(excluded) or excluded[face]:
                         raise ValueError(
                             f"Group {record['group_id']}, waypoint {number}: "
-                            "targets an unclassified or excluded face.")
+                            "targets a face without a valid surface assignment or an excluded face.")
                 snapshot.append(dict(
                     position_mm=np.asarray(record["nozzle_point_product"],dtype=float)*factor,
                     direction=np.asarray(record["spray_direction_product"],dtype=float).copy(),
@@ -5079,8 +5079,8 @@ class ProductViewer(QWidget):
         self.face_status_labels = None
         self.face_surface_types = None
         if excluded_face_mask is None:
-            # Fail closed: Stage 3 must never silently treat an unclassified
-            # product as fully paintable.
+            # Fail closed: Stage 3 must never silently treat missing surface
+            # analysis data as a fully paintable product.
             self._interactive_spray_excluded_face_mask = np.ones(
                 len(self.current_mesh.faces), dtype=bool
             )

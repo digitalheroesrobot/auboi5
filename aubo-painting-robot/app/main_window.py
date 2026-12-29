@@ -2690,15 +2690,16 @@ class MainWindow(QMainWindow):
             )
             suggested=by_id.get(patch_id)
             if suggested:
-                label,color=TYPES.get(suggested["type"],TYPES["review"])
+                label,color=TYPES.get(suggested["type"],TYPES["side_surface"])
                 select_button.setToolTip(f"{label} — {suggested['reason']} | Surface {patch_id}")
                 # Always show the recognized type, even when its method needs review.
                 marker=QLabel(f"●  {label}")
                 marker.setStyleSheet(f"color: {color}; font-size: 13px; font-weight: 600;")
                 marker.setToolTip(suggested["reason"])
             else:
-                marker=QLabel("●  Unclassified surface")
-                marker.setStyleSheet("color: #AFC3D0; font-size: 13px;")
+                label,color=TYPES["side_surface"]
+                marker=QLabel(f"●  {label}")
+                marker.setStyleSheet(f"color: {color}; font-size: 13px; font-weight: 600;")
             outer.addWidget(marker)
             owner_badge=QLabel("Unassigned")
             owner_badge.hide()
@@ -2772,7 +2773,7 @@ class MainWindow(QMainWindow):
             edit_row.setHorizontalSpacing(6)
             edit_row.setVerticalSpacing(3)
             if suggested:
-                from core.f6_surfaces import SURFACES, HINTS
+                from core.f6_surfaces import SURFACES, HINTS, DEFAULT_SURFACE
                 group_label=QLabel("Group")
                 group_label.setToolTip("Painting Group ID")
                 row_layout.addWidget(group_label)
@@ -2792,7 +2793,7 @@ class MainWindow(QMainWindow):
                         method_editor.addItem(label,method)
                         method_editor.setItemData(method_editor.count()-1,HINTS[method],Qt.ToolTipRole)
                     method_editor.setPlaceholderText("Select type")
-                    method_editor.setCurrentIndex(method_editor.findData(suggested.get("surface_type")))
+                    method_editor.setCurrentIndex(method_editor.findData(suggested.get("surface_type") or DEFAULT_SURFACE))
                 method_editor.setToolTip("Choose the F6 surface type for this face.")
                 method_editor.setMinimumWidth(0)
                 method_editor.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Fixed)

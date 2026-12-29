@@ -3,14 +3,16 @@
 SURFACES = {
     "large_opening": "Large Opening",
     "hole": "Circular Bore",
-    "visible_side": "Curved Surface",
     "flange": "Flange",
+    "visible_side": "Curved Surface",
 }
+
+DEFAULT_SURFACE = "visible_side"
 
 HINTS = {
     "large_opening": "Select one flat face around the opening. Click near the intended rim.",
     "hole": "Select each bore wall from its entrance. The view is saved for each bore.",
-    "visible_side": "Select the side faces. The installed robot position determines the painting side.",
+    "visible_side": "Select curved surface patches. The installed robot position determines the painting side.",
     "flange": "Select flange fronts, one back face or two opposing back faces.",
 }
 

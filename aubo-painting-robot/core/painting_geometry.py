@@ -4,43 +4,85 @@ import numpy as np
 from core.standard_spray_patterns import circular_pattern
 from core.internal_bore import detect_bore
 
-from core.f6_surfaces import SURFACES
+from core.f6_surfaces import DEFAULT_SURFACE, SURFACES
 
-# Stable colors shared by the viewer and summary, independent of patch id.
-TYPES={"hole":("Hole / bore", "#F59E42"), "circle":("Circle / round surface", "#3B9CFF"),
-       "side_surface":("Vertical side surface", "#2AC5A0"), "surface":("Automatic surface", "#B59AF5"),
-       "review":("Unclassified", "#F4D35E"), "invalid":("Invalid geometry", "#E65C63")}
+# Internal catalogue types map one-to-one to the four Geometry Inspection choices.
+# "invalid" is retained only for malformed CAD, not as a surface classification.
+TYPES={
+    "surface":("Large Opening", "#B59AF5"),
+    "hole":("Circular Bore", "#F59E42"),
+    "circle":("Flange", "#3B9CFF"),
+    "side_surface":("Curved Surface", "#2AC5A0"),
+    "invalid":("Invalid geometry", "#E65C63"),
+}
 
-
-F6_TYPES = {"hole":"hole", "flange":"circle", "visible_side":"side_surface", "large_opening":"surface"}
-INSPECTION_TYPES = {key:(SURFACES[kind], TYPES[key][1]) for kind,key in F6_TYPES.items()}
-INSPECTION_TYPES.update(review=TYPES["review"], invalid=TYPES["invalid"])
+# F6 surface choice -> internal catalogue type.
+F6_TYPES = {
+    "large_opening":"surface",
+    "hole":"hole",
+    "flange":"circle",
+    "visible_side":"side_surface",
+}
+# Internal catalogue type -> Geometry Inspection label and color.
+INSPECTION_TYPES = {
+    internal_type:(SURFACES[surface_type], TYPES[internal_type][1])
+    for surface_type,internal_type in F6_TYPES.items()
+}
+INSPECTION_TYPES["invalid"] = TYPES["invalid"]
 
 
 def inspection_catalogue(report, world_vertical=None, *, sprayer_diameter_mm=None):
-    """Keep CAD recognition intact. Only project its suggestions onto F6 for inspection."""
+    """Project every valid patch onto exactly one of the four F6 surface choices."""
     edits = report.get("painting_group_overrides", {})
-    result = effective_painting_catalogue(report.get("painting_geometry", {}), world_vertical,
-                                         edits, sprayer_diameter_mm=sprayer_diameter_mm)
-    aliases = {"internal_circular":"hole", "internal_helical":"hole", "circular":"flange",
-               "flange_side":"visible_side", "side_surface":"visible_side"}
+    result = effective_painting_catalogue(
+        report.get("painting_geometry", {}),
+        world_vertical,
+        edits,
+        sprayer_diameter_mm=sprayer_diameter_mm,
+    )
+    aliases = {
+        "internal_circular":"hole",
+        "internal_helical":"hole",
+        "circular":"flange",
+        "circle":"flange",
+        "flange_side":"flange",
+        "flange":"flange",
+        "side_surface":DEFAULT_SURFACE,
+        "surface":DEFAULT_SURFACE,
+        "auto":DEFAULT_SURFACE,
+        "contour":DEFAULT_SURFACE,
+    }
     records = result["patches"]
     by_id = {r["patch_id"]:r for r in records}
-    for r in records:
-        if r["type"] == "invalid" or r.get("attached_to") is not None:
+    for record in records:
+        if record["type"] == "invalid" or record.get("attached_to") is not None:
             continue
-        explicit = edits.get(str(r["patch_id"]), {}).get("surface_type")
-        method = r.get("recommended_method")
-        kind = explicit or aliases.get(method, method)
-        r["surface_type"] = kind if kind in SURFACES else None
-        r["type"] = F6_TYPES.get(kind, "review")
+
+        explicit = edits.get(str(record["patch_id"]), {}).get("surface_type")
+        method = record.get("recommended_method")
+        explicit_kind = explicit if explicit in SURFACES else aliases.get(explicit)
+        kind = explicit_kind or aliases.get(method, method)
+        if kind not in SURFACES:
+            kind = DEFAULT_SURFACE
+
+        record["surface_type"] = kind
+        record["type"] = F6_TYPES[kind]
         if explicit in SURFACES:
-            r["reason"] = "Selected in Geometry Inspection: " + SURFACES[kind]
-    for r in records:
-        if r.get("attached_to") is not None:
-            parent = by_id[r["attached_to"]]
-            r.update(type=parent["type"], surface_type=parent.get("surface_type"))
-    result["counts"] = dict(Counter(r["type"] for r in records))
+            record["reason"] = "Selected in Geometry Inspection: " + SURFACES[kind]
+        elif kind == DEFAULT_SURFACE and method not in (DEFAULT_SURFACE, "side_surface"):
+            record["reason"] = (
+                record.get("reason", "No definitive special geometry detected")
+                + "; defaulted to Curved Surface"
+            )
+
+    for record in records:
+        if record.get("attached_to") is not None:
+            parent = by_id[record["attached_to"]]
+            record.update(
+                type=parent["type"],
+                surface_type=parent.get("surface_type"),
+            )
+    result["counts"] = dict(Counter(record["type"] for record in records))
     return result
 
 
@@ -52,22 +94,21 @@ def _vertical(value):
 
 
 def _surface_method(normal,coherence,vertical):
-    # Use a conservative orientation rule; the actual side planner uses
-    # cross(normal, vertical) and independently validates each target.
-    if coherence>=.25 and abs(np.dot(normal,vertical))<=.5:
-        return "side_surface","side_surface"
-    return "surface","auto"
+    """All non-special valid patches use the generic Curved Surface planner."""
+    return "side_surface", DEFAULT_SURFACE
 
 
 def _automatic_method_fallback(record):
-    """Supply a generic planner for unresolved valid geometry, never for invalid CAD."""
-    if record.get("type")=="invalid":
+    """Normalize unresolved valid geometry to Curved Surface, never invalid CAD."""
+    if record.get("type") == "invalid":
         return record
-    if record.get("recommended_method") is None:
-        if record.get("type")=="review":
-            record["type"]="surface"
-        record["recommended_method"]="auto"
-        record["reason"]=record.get("reason","Unclassified geometry")+"; Automatic method fallback"
+    method = record.get("recommended_method")
+    if method in (None, "auto", "contour", "side_surface", "surface"):
+        record.update(type="side_surface", recommended_method=DEFAULT_SURFACE)
+        reason = record.get("reason") or "No definitive special geometry detected"
+        if "defaulted to Curved Surface" not in reason:
+            reason += "; defaulted to Curved Surface"
+        record["reason"] = reason
     return record
 
 
@@ -89,7 +130,7 @@ def classify_painting_geometry(vertices_mm,faces,labels,patches,world_vertical=(
     for ids in np.split(order,splits):
         if not len(ids):continue
         pid=int(labels[ids[0]]);p=report.get(pid,{})
-        record=dict(patch_id=pid,type='review',recommended_method=None,face_count=int(len(ids)),reason='Uncertain geometry')
+        record=dict(patch_id=pid,type='side_surface',recommended_method=DEFAULT_SURFACE,face_count=int(len(ids)),reason='Default Curved Surface')
         if pid<0 or p.get('classification')=='invalid' or not np.all(np.isfinite(norms[ids])) or np.any(norms[ids]<=tol**2):
             record.update(type='invalid',reason='Invalid or degenerate triangle in patch')
         elif p.get('classification') in ('planar','curved'):
@@ -105,9 +146,13 @@ def classify_painting_geometry(vertices_mm,faces,labels,patches,world_vertical=(
                 if bore is not None or inward:
                     complete=bool(bore and bore['complete'])
                     diameter=2*float(bore['radius']) if bore else None
-                    method='internal_circular' if complete and diameter>=50. else None
-                    record.update(type='hole',recommended_method=method,diameter_mm=diameter,
-                                  reason='Inward cylinder with complete rims' if method else 'Bore requires review: incomplete rims or below generator diameter floor')
+                    method='internal_circular' if complete and diameter is not None and diameter>=50. else None
+                    if complete:
+                        record.update(type='hole',recommended_method=method,diameter_mm=diameter,
+                                      reason='Verified inward circular bore' if method else 'Bore below the generator diameter floor; use Curved Surface unless grouped with a flange')
+                    else:
+                        record.update(type='side_surface',recommended_method=DEFAULT_SURFACE,diameter_mm=diameter,
+                                      reason='Circular bore not fully verified; default Curved Surface')
                 elif fit.get('status')=='candidate' and fit.get('surface_type')=='cylindrical_surface_orientation_uncertain':
                     record.update(reason='Cylinder normal orientation uncertain')
                 else:
@@ -120,17 +165,18 @@ def classify_painting_geometry(vertices_mm,faces,labels,patches,world_vertical=(
                             radial/=np.maximum(np.linalg.norm(radial,axis=1)[:,None],1e-12)
                             outward=bool(np.all(np.einsum('ij,ij->i',pc/pn[:,None],radial)>=.9))
                         if outward:
-                            record.update(type='circle',recommended_method='circular',reason=circle['kind'])
+                            record.update(type='circle',recommended_method='flange',reason=circle['kind'])
                         else:
-                            record.update(reason='Round wall normal orientation uncertain')
+                            record.update(type='side_surface',recommended_method=DEFAULT_SURFACE,
+                                          reason='Round feature not confirmed as an outward flange; default Curved Surface')
                     else:
                         net=cross[ids].sum(axis=0);coherence=float(np.linalg.norm(net)/norms[ids].sum())
                         normal=net/max(float(np.linalg.norm(net)),1e-30)
                         kind,method=_surface_method(normal,coherence,vertical)
                         record.update(type=kind,recommended_method=method,normal_local=normal.tolist(),normal_coherence=coherence,
-                                      reason='World-vertical side candidate' if kind=='side_surface' else 'General surface pattern')
+                                      reason='Default Curved Surface')
             except (ValueError,np.linalg.LinAlgError,FloatingPointError):
-                record.update(type='review',recommended_method=None,reason='Geometric pattern fit failed')
+                record.update(type='side_surface',recommended_method=DEFAULT_SURFACE,reason='Geometric fit inconclusive; default Curved Surface')
         records.append(record)
     neighbors=geometry_patch_neighbors(v,f,labels)
     attach_small_circular_holes(records,neighbors,sprayer_diameter_mm)
@@ -149,8 +195,8 @@ def recommended_methods(catalogue,world_vertical):
     for r in catalogue.get('patches',[]):
         if r.get('attached_to') is not None:continue
         if r.get('type')=='invalid':continue
-        method=r.get('recommended_method') or 'auto'
-        # Side designation is pose-dependent; circle and hole are intrinsic.
+        method=r.get('recommended_method') or DEFAULT_SURFACE
+        # Special bore/flange recognition is intrinsic; all other surfaces use Curved Surface.
         if r.get('type') in ('surface','side_surface') and 'normal_local' in r:
             _,method=_surface_method(r['normal_local'],r['normal_coherence'],vertical)
         if method is not None:result[int(r['patch_id'])]=method
@@ -158,19 +204,25 @@ def recommended_methods(catalogue,world_vertical):
 
 
 def face_type_colors(labels,catalogue):
-    """One RGB per unchanged original face, including unclassified faces."""
+    """One RGB per unchanged original face, using Curved Surface as the safe fallback."""
     labels=np.asarray(labels,int)
-    colors={int(r['patch_id']):TYPES.get(r['type'],TYPES['review'])[1] for r in catalogue.get('patches',[])}
+    fallback=TYPES['side_surface'][1]
+    colors={int(r['patch_id']):TYPES.get(r['type'],TYPES['side_surface'])[1] for r in catalogue.get('patches',[])}
     unique,inverse=np.unique(labels,return_inverse=True)
     palette=np.empty((len(unique),3),np.uint8)
     for j,k in enumerate(unique):
-        h=colors.get(int(k),TYPES['review'][1]);palette[j]=[int(h[i:i+2],16) for i in (1,3,5)]
+        h=colors.get(int(k),fallback);palette[j]=[int(h[i:i+2],16) for i in (1,3,5)]
     return palette[inverse]
 
 
 # This is selection metadata, never a path/collision validation.
-METHOD_TYPES={'flange':'circle','flange_side':'circle','hole':'hole','internal_circular':'hole','internal_helical':'hole','circular':'circle',
-              'side_surface':'side_surface','visible_side':'side_surface','contour':'surface','auto':'surface'}
+METHOD_TYPES={
+    'flange':'circle','flange_side':'circle','large_opening':'surface',
+    'hole':'hole','internal_circular':'hole','internal_helical':'hole',
+    'circular':'circle','circle':'circle',
+    'side_surface':'side_surface','visible_side':'side_surface',
+    'surface':'side_surface','contour':'side_surface','auto':'side_surface',
+}
 
 
 def geometry_patch_neighbors(vertices,faces,labels):
@@ -240,7 +292,7 @@ def automatic_painting_groups(records,neighbors):
         if seed in assignments or by_id[seed].get('attached_to') is not None:continue
         gid+=1
         assignments[seed]=gid
-        if key(seed)[1] is None:continue  # unresolved patches are individual review groups
+        if key(seed)[1] is None:continue  # invalid patches remain isolated groups
         todo=[seed]
         while todo:
             for other in neighbors.get(todo.pop(),()):
@@ -295,7 +347,7 @@ def effective_painting_catalogue(catalogue, world_vertical=None, overrides=None,
         if 'method' in edit:
             method=edit['method']
             if r['type']!='invalid' and method is None:
-                r.update(type='surface',recommended_method='auto')
+                r.update(type='side_surface',recommended_method=DEFAULT_SURFACE)
             elif method in METHOD_TYPES and r['type']!='invalid':
                 r.update(type=METHOD_TYPES[method],recommended_method=method)
     for r in records:
@@ -312,7 +364,7 @@ def effective_painting_catalogue(catalogue, world_vertical=None, overrides=None,
 def mixed_painting_groups(assignments,methods):
     by_group=defaultdict(set)
     for pid,gid in assignments.items():
-        by_group[int(gid)].add(METHOD_TYPES.get(methods.get(pid), 'review'))
+        by_group[int(gid)].add(METHOD_TYPES.get(methods.get(pid), 'side_surface'))
     return sorted(gid for gid,kinds in by_group.items() if len(kinds)>1)
 
 
