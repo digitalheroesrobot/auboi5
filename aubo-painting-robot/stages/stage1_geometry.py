@@ -240,7 +240,7 @@ def execute_stage1(
         mesh,
         coordinate_unit=detected_unit,
     )
-    from core.painting_geometry import classify_painting_geometry
+    from core.painting_geometry import classify_painting_geometry, filter_painting_catalogue
 
     vertices_mm = np.asarray(mesh.vertices, float) * SUPPORTED_UNITS_TO_MM[detected_unit]
     initial_catalogue = classify_painting_geometry(
@@ -308,11 +308,10 @@ def execute_stage1(
         bends["candidates"] = candidates
         bends["bend_candidate_count"] = len(candidates)
 
-    # Rebuild the catalogue from retained labels so excluded scraps cannot
-    # remain in neighbours, method choices, or downstream robot assignment.
-    report["painting_geometry"] = classify_painting_geometry(
-        vertices_mm, mesh.faces, patch_labels, retained_patches, world_vertical,
-        sprayer_diameter_mm=sprayer_diameter_mm,
+    # Prune the already-classified catalogue. This avoids repeating expensive
+    # hole/flange recognition on every retained patch.
+    report["painting_geometry"] = filter_painting_catalogue(
+        initial_catalogue, excluded_ids
     )
 
     # --------------------------------------------------------
