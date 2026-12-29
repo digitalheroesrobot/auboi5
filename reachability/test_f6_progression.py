@@ -4,44 +4,32 @@ import unittest
 from unittest.mock import MagicMock,patch
 from PySide6.QtWidgets import QApplication,QWidget
 import numpy as np
-from test_f6_regions import region,P,Q,V,F,PROFILE,VTKSurface
 from ui.flange_result_dashboard import FlangeResultDashboard
 
+
 class Views(unittest.TestCase):
-    def test_layers(self):
+    def test_dashboard_uses_the_reimported_at4_path_without_region_tabs(self):
         app=QApplication.instance() or QApplication([])
-        ctx=dict(vertices=V,faces=F,product=np.eye(4))
-        a=region()
-        a.selection=dict(original_faces=np.array([0,1]),original_mm2=7250.,robot="robot2")
-        path=dict(display_mm=P+[0.,0.,50.],world_quat_xyzw=Q,flange_standoff_mm=50.,
-                  origin_x_mm=np.arange(3.),time_s=np.arange(3.))
-        path["display_mm"][1]=[15.,10.,50.]
-        surface=VTKSurface(V,F,PROFILE,1.,solid_gun=True)
-        a.check(path,np.eye(4),surface,lambda:None)
-        for kind in ("visible_side","hole","large_opening","flange"):
-            a.kind=kind
-            data=dict(trajectory=path,six=dict(passed=True,stages={"6-9":True}),
-                      at4=dict(region_hits=np.array([True,False,False]),
-                               region_display=dict(path,display_mm=path["display_mm"]+2)))
-            data["phase2"]=a.summary(data)
-            np.testing.assert_array_equal(data["phase2"]["candidate_hits"],a.ok)
-            for d in (data,dict(phase2=a.summary({}))):
-                plot=MagicMock()
-                plot.interactor=QWidget()
-                with patch("ui.flange_result_dashboard.QtInteractor",return_value=plot):
-                    w=FlangeResultDashboard(ctx,d)
-                    self.assertIn("original selection",w.legend.text())
-                    w.selector.setCurrentIndex(1)
-                    self.assertIn("5,200.0",w.legend.text())
-                    w.selector.setCurrentIndex(2)
-                    self.assertIn("estimate",w.legend.text())
-                    w.selector.setCurrentIndex(3)
-                    if "at4" in d:
-                        self.assertIn("2,000.0",w.legend.text())
-                        np.testing.assert_equal(w.path["display_mm"],path["display_mm"]+2)
-                    else:
-                        self.assertIn("Unchecked",w.legend.text())
-                        self.assertFalse(w.at4_passed)
-                    w.close()
-                    w.deleteLater()
-                    app.processEvents()
+        ctx=dict(vertices=np.array([[0.,0,0],[20,0,0],[0,20,0]]),
+                 faces=np.array([[0,1,2]]),product=np.eye(4))
+        candidate=dict(display_mm=np.array([[0.,0,50],[10,0,50],[20,0,50]]),
+                       world_quat_xyzw=np.tile([0.,0.,0.,1.],(3,1)),
+                       origin_x_mm=np.array([0.,30.,60.]),time_s=np.array([0.,1.,2.]),
+                       spray_mm=np.array([50.,50.,50.]))
+        replay=dict(candidate,display_mm=candidate["display_mm"]+np.array([0.,2.,0.]))
+        data=dict(trajectory=candidate,
+                  six=dict(passed=True,stages={f"6-{i}":True for i in range(1,10)},conveyor_mm_s=30.),
+                  at4=dict(at4_display=replay),
+                  selected_area_mm2=100.,represented_area_mm2=75.,
+                  coverage_surface_mm=np.empty((0,3)),coverage_owner_index=np.empty(0,int))
+        plot=MagicMock()
+        plot.interactor=QWidget()
+        with patch("ui.flange_result_dashboard.QtInteractor",return_value=plot):
+            widget=FlangeResultDashboard(ctx,data)
+            self.assertTrue(widget.at4_passed)
+            np.testing.assert_array_equal(widget.path["display_mm"],replay["display_mm"])
+            self.assertFalse(hasattr(widget,"selector"))
+            self.assertFalse(hasattr(widget,"area"))
+            widget.close()
+            widget.deleteLater()
+            app.processEvents()

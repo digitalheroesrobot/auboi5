@@ -36,11 +36,6 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,view,event,pr
         view=dict(position_mm=v.mean(0),direction=-np.sign(dy)*y_axis,parallel=True,vertical=frame[2,:3])
     camera=CameraView(view,v,VTKSurface(v,f,profile,1.,solid_gun=True))
     p,fi,w,cross,areas=_triangle_samples(v,f,target,2.,event,budget,adaptive=True)
-    from core.f6_regions import current
-    if current.get() is not None:
-        keep=current.get().contains(p,fi)
-        p,fi,w=p[keep],fi[keep],w[keep]
-        if not len(p):raise ValueError("No curved samples inside the assessed mask")
     normals=cross[fi]/(2*areas[fi,None])
     progress("[F 1] Checking visibility against the complete CAD model")
     visible=camera.mask(p,normals,stop)
@@ -132,8 +127,6 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,view,event,pr
                     retries=CollisionRetries()
                     options=chain(options,retries.candidates(result["vertical"],speed,frame,base,
                                                              workspace,stop,progress,camera.surface))
-                    from core.side_cycle import region_trials
-                    options=region_trials(options,current.get(),result,v,f,frame,camera.surface,stop,progress)
                     history=[]
                     best=None
                     for index,(plan,candidate) in enumerate(options):
@@ -150,7 +143,7 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,view,event,pr
                         six=validate(candidate,frame,base,camera.surface,profile,v,f,robot_name,
                                      event,stop,progress,motion=vertical_config[0],finalize=finish)
                         meter.cause=six.get("collision_cause")
-                        if not plan.get("partial_region"):retries.record(plan,candidate,six)
+                        retries.record(plan,candidate,six)
                         history.append(dict(schedule=index+1,seconds=float(plan["seconds"]),
                             strokes=len(plan["schedule"]),roll=plan.get("roll_offset_deg"),
                             order=plan.get("order_change","original"),
@@ -171,9 +164,6 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,view,event,pr
                             result["replay_error"]=six["replay_error"]
                         if "_at4" in six:
                             result["at4"]=six.pop("_at4")
-                            if plan.get("partial_region"):
-                                progress("[F6] Partial region passed AT4 · remaining area unresolved")
-                                break
                             from core.side_speed import refinements,improve
                             from core.f6_retime import optimize
                             from D1_Vertical import limits
@@ -189,11 +179,6 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,view,event,pr
                                 spec,_=load_model(workspace)
                                 model=AxialIK(spec["urdf"],spec["base"],spec["tip"],spec["joints"])
                                 bounds=limits(spec)
-                                if current.get() is not None:
-                                    duration=np.ptp(candidate["time_s"])
-                                    travel=np.linalg.norm(np.diff(candidate["display_mm"],axis=0),axis=1).sum()
-                                    if np.isclose(travel,duration*current.get().requested,rtol=1e-5):
-                                        break
                                 if plan.get("relative_speed")==0:
                                     trials=refinements(result["vertical"],plan,candidate,six,frame,speed,
                                         base,model,bounds,vertical_config[2],stop,progress,camera.surface)

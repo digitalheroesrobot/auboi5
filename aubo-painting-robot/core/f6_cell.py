@@ -76,7 +76,7 @@ def station(ctx, robot, job, folder, event, progress):
             result = analyse_method(ctx, robot, mask, kind, selected, views, event, progress)
             record = measurement(result)
             if not record or record["robot"] != robot or record["method"] != kind:
-                reason = result.get("reason") or result.get("phase2", {}).get("last_rejection")
+                reason = result.get("reason") or (result.get("six") or {}).get("error") or (result.get("six") or {}).get("scene")
                 raise ValueError(f"{kind}: {reason or 'No verified AT4 replay'}")
             records.append(record)
             phases[kind] = result["phase2"]

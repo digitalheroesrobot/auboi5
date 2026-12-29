@@ -4,60 +4,14 @@ import numpy as np
 import pyvista as pv
 from pyvistaqt import QtInteractor
 from PySide6.QtWidgets import (QDialog,QVBoxLayout,QLabel,QPushButton,QFileDialog,
-                               QMessageBox,QTabWidget,QPlainTextEdit)
+                               QMessageBox)
 from core.standard_waypoints import preview_world_points
 
 
-def show_regions(parent,ctx,data):
-    from core.f6_regions import metrics
-    dlg=QDialog(parent)
-    dlg.setWindowTitle("F6 · Robot regions")
-    dlg.resize(1280,840)
-    layout=review_layout(dlg,ctx,data)
-    text=QPlainTextEdit(metrics(data))
-    text.setReadOnly(True)
-    layout.addWidget(text)
-    try:
-        dlg.exec()
-    finally:
-        dlg.deleteLater()
-
-
 def review_layout(dialog,ctx,data):
-    from PySide6.QtWidgets import QWidget
-    from ui.flange_result_dashboard import FlangeResultDashboard
-    root=QVBoxLayout(dialog)
-    if "phase2" not in data:
-        return root
-    tabs=QTabWidget()
-    root.addWidget(tabs)
-    dashboard=FlangeResultDashboard(ctx,data,tabs)
-    tabs.addTab(dashboard,"F6 · Surface progression")
-    details=QWidget()
-    tabs.addTab(details,"Method details and actions")
-    dialog.finished.connect(lambda *_:dashboard.plot.close())
-    dialog.resize(1440,940)
-    return QVBoxLayout(details)
+    """Create the ordinary F6 result layout without a second region-review layer."""
+    return QVBoxLayout(dialog)
 
-
-def region_summary(parent,layout,ctx,data):
-    if "phase2" not in data:return
-    a=data["phase2"]
-    pct=a["coverage_percent"]
-    coverage="unchecked" if pct is None else f"{pct:.2f}%"
-    button=QPushButton(f"Robot regions · {a['paintability_percent']:.2f}% paintable · AT4 coverage {coverage} · View areas, TCP speeds and failures")
-    from core.f6_regions import metrics
-    def inspect():
-        dlg=QDialog(parent)
-        dlg.setWindowTitle("F6 · Coverage and diagnostics")
-        dlg.resize(960,600)
-        text=QPlainTextEdit(metrics(data))
-        text.setReadOnly(True)
-        QVBoxLayout(dlg).addWidget(text)
-        dlg.exec()
-        dlg.deleteLater()
-    button.clicked.connect(inspect)
-    layout.addWidget(button)
 
 
 class SideScope(QDialog):
@@ -68,7 +22,6 @@ class SideScope(QDialog):
         layout=review_layout(self,ctx,data)
         self.ctx=ctx
         self.data=data
-        region_summary(self,layout,ctx,data)
         self.xyz=preview_world_points(data["points_mm"],ctx["product"])
         auto=data["auto"]
         selected=float(data["weights_mm2"].sum())
@@ -118,7 +71,6 @@ class SideScope(QDialog):
         six=data.get("six")
         if path:
             verdict="90% sampled target met" if path["met"] else "Below 90% · partial candidate"
-            if path.get("partial_region"):verdict="Partial robot region · remaining area unresolved"
             if path["bad_spray"].any():verdict="REJECTED · missing spray hit or outside 80–150 mm"
             if path["too_far"].any():verdict="REJECTED · CAD beyond 150 mm"
             if path["too_close"].any():
@@ -398,7 +350,6 @@ class SideScope(QDialog):
             with open(path,"xb") as out:
                 np.savez_compressed(out,vertices_mm=self.ctx["vertices"],faces=self.ctx["faces"],
                     product=self.ctx["product"],owner=np.where(auto["covered"],self.data["multi"]["owner"],-1),
-                    phase2_json=json.dumps(self.data.get("phase2"),default=lambda a:a.tolist()),
                     six_json=json.dumps(self.data.get("six"),default=lambda a:a.tolist()),
                     trajectory_json=json.dumps(self.data.get("trajectory"),default=lambda a:a.tolist()),
                     cycle_json=json.dumps(self.data.get("cycle"),default=lambda a:a.tolist()),
@@ -436,7 +387,6 @@ class FlangeScope(QDialog):
             return
         self.resize(1050,760)
         layout=review_layout(self,ctx,data)
-        region_summary(self,layout,ctx,data)
         def label(message):
             widget=QLabel(message)
             widget.setWordWrap(True)
@@ -638,7 +588,6 @@ class FlangeScope(QDialog):
         layout=QVBoxLayout(self)
         layout.setContentsMargins(8,8,8,8)
         layout.setSpacing(8)
-        region_summary(self,layout,self.ctx,self.data)
         self.dashboard=FlangeResultDashboard(self.ctx,self.data,self)
         self.plot=self.dashboard.plot
         self.replay_stage_label=self.dashboard.replay_stage_label

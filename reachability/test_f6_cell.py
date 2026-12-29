@@ -22,9 +22,9 @@ def simulated(ctx, robot, mask, kind, selected, views, event, progress):
     group = dict(robot_name=robot, group_id=gid, time_s=[0,1], world_x_m=xs,
                  joints=[[float(robot[-1])]*6]*2, velocity=.1, joint_names=list("abcdef"),
                  validation_scope="PAINT_ONLY_SIMULATION", executable=False, execution_preflight_required=True)
-    phase = dict(context="test", verified_mm2=1., robot=robot, method=kind, conveyor=30.,
-                 model="m", signature="s", target_patches=sorted(map(int,selected)), requested=100.)
-    return dict(phase2=phase, at4=dict(region_display=dict(time_s=[0,1], origin_x_mm=np.array(xs)*1000),
+    clock = dict(time_s=[0,1], origin_x_mm=np.array(xs)*1000, conveyor_mm_s=30.,
+                  robot=robot, method=kind, patches=sorted(map(int,selected)), group_id=gid)
+    return dict(at4=dict(track_clock=clock,
                 _export_payload=(csv.encode(),json.dumps([group]).encode(),b"")))
 
 
@@ -83,12 +83,14 @@ class CellTest(unittest.TestCase):
         ctx = dict(self.ctx, labels=np.array([1]), profile={}, spacing=5., plan={"patches":[1]})
         for kind, module in [("flange", flange_auto), ("hole", hole_auto),
                              ("large_opening", big_hole), ("visible_side", side_scope)]:
-            with self.subTest(kind=kind), patch.object(f6_cell,"run") as run:
+            with self.subTest(kind=kind), patch.object(f6_cell,"run_method") as run:
                 f6_cell.analyse_method(ctx,"robot2",np.ones(1,bool),kind,{1},{},Event(),print)
                 args, kw = run.call_args
-                self.assertIs(getattr(args[0],"func",args[0]),module.analyse)
+                self.assertEqual(args[0],kind)
+                self.assertEqual(args[1],{1})
+                self.assertIs(getattr(args[2],"func",args[2]),module.analyse)
                 self.assertEqual(args[8],{1:kind})
-                self.assertIs(kw["cell_plan"],ctx["plan"])
+                self.assertNotIn("cell_plan",kw)
                 self.assertIs(kw["robot_base"],ctx["bases"]["robot2"])
 
     def test_cancel_does_not_publish(self):

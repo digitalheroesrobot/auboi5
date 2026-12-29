@@ -326,13 +326,9 @@ class FlangeResultDashboard(QWidget):
         self.speed_x_positions, self.speeds, self.segment_indices = _indexed_profile(self.path)
         self.at4_passed = bool("at4" in data and self.report.get("passed")
                                and self.stages.get("6-9"))
-        self.area=data.get("phase2")
-        self.layer=0
-        if self.area:
-            self.at4_passed=bool(self.at4_passed and "region_hits" in data["at4"])
-            if self.at4_passed:
-                self.path=data["at4"].get("region_display",self.path)
-                self.speed_x_positions,self.speeds,self.segment_indices=_indexed_profile(self.path)
+        if self.at4_passed:
+            self.path=data["at4"].get("at4_display",self.path)
+            self.speed_x_positions,self.speeds,self.segment_indices=_indexed_profile(self.path)
         self.plot = None
         self.replay_stage_label = None
         self._build()
@@ -488,23 +484,11 @@ class FlangeResultDashboard(QWidget):
         root = QVBoxLayout(self)
         root.setContentsMargins(12, 8, 12, 10)
         root.setSpacing(8)
-        if self.area:
-            from PySide6.QtWidgets import QTabBar
-            self.selector=QTabBar()
-            for name in ("1   Selected surfaces","2   Robot paintable","3   Planned footprint","4   AT4 coverage + trajectory"):
-                self.selector.addTab(name)
-            root.addWidget(self.selector)
-            self.legend=QLabel()
-            self.legend.setWordWrap(True)
-            self.legend.setStyleSheet("color:#94e6ff;font-size:14px;font-weight:600")
-            root.addWidget(self.legend)
-            self.selector.currentChanged.connect(self._switch_layer)
         root.addWidget(self._stage_status_bar())
 
         time_values = np.asarray(self.path.get("time_s", []), dtype=float)
         x_values = np.asarray(self.path.get("origin_x_mm", []), dtype=float)
         conveyor = float(self.data.get("motion", {}).get("workspace_conveyor_speed_mm_s", 0.0))
-        if self.area: conveyor=self.area.get("conveyor",conveyor)
         if self.report.get("conveyor_mm_s"):
             conveyor=float(self.report["conveyor_mm_s"])
         elif len(time_values)>1 and len(x_values)==len(time_values) and time_values[-1]>time_values[0]:
@@ -540,16 +524,10 @@ class FlangeResultDashboard(QWidget):
 
         selected_area = max(0.0, float(self.data.get("selected_area_mm2", 0.0)))
         raw_painted_area = max(0.0, float(self.data.get("represented_area_mm2", 0.0)))
-        if self.area:
-            selected_area=self.area.get("assessed_mm2",self.area["selected_mm2"])
-            raw_painted_area=self.area["verified_mm2"] or 0.
         painted_area = min(selected_area, raw_painted_area) if selected_area > 0 else 0.0
         missed_area = max(0.0, selected_area - painted_area)
         coverage = 100.0 * painted_area / selected_area if selected_area > 1e-9 else 0.0
-        title="Coverage"
-        if "phase2" in self.data:
-            title="AT4 sampled footprint" if self.at4_passed else "AT4 coverage unchecked"
-        coverage_panel, coverage_layout = self._panel(title, "◔")
+        coverage_panel, coverage_layout = self._panel("Coverage", "◔")
         coverage_panel.setMaximumWidth(520)
         coverage_panel.setMinimumHeight(220)
         coverage_body = QHBoxLayout()
@@ -559,7 +537,7 @@ class FlangeResultDashboard(QWidget):
         area_legend = QVBoxLayout()
         area_legend.setSpacing(13)
         for color, name, area, percent in (
-            ("#22c98a", "SIMULATED HIT" if self.area else "PAINTED AREA", painted_area, coverage),
+            ("#22c98a", "PAINTED AREA", painted_area, coverage),
             ("#e45b63", "UNPAINTED AREA", missed_area, 100.0 - coverage),
         ):
             entry = QHBoxLayout()
@@ -572,7 +550,7 @@ class FlangeResultDashboard(QWidget):
             title_label.setStyleSheet(f"color:{color};font-size:11px;font-weight:800;")
             area_label = QLabel(f"{area:,.1f} mm²")
             area_label.setStyleSheet("color:#f2f8fa;font-size:17px;font-weight:800;")
-            percent_label = QLabel(f"{percent:.2f}% of assessed area" if self.area else f"{percent:.2f}% of selected area")
+            percent_label = QLabel(f"{percent:.2f}% of selected area")
             percent_label.setStyleSheet("color:#9fb4be;font-size:10px;")
             details.addWidget(title_label)
             details.addWidget(area_label)
@@ -582,10 +560,6 @@ class FlangeResultDashboard(QWidget):
         area_legend.addStretch(1)
         coverage_body.addLayout(area_legend, 1)
         coverage_layout.addLayout(coverage_body, 1)
-        if "phase2" in self.data and not self.at4_passed:
-            for widget in coverage_panel.findChildren(QWidget):
-                widget.hide()
-            coverage_layout.addWidget(QLabel("AT4 coverage unchecked"))
         top_metrics = QWidget()
         top_metrics_row = QHBoxLayout(top_metrics)
         top_metrics_row.setContentsMargins(0, 0, 0, 0)
@@ -632,8 +606,6 @@ class FlangeResultDashboard(QWidget):
         self.selected_speed_x.setText(f"{x_position:,.4f} m")
         self.selected_speed_value.setText(f"{speed:,.2f} mm/s")
 
-        if self.area:
-            self.selector.setCurrentIndex(3 if self.at4_passed else 2)
         start = int(self.segment_indices[index])
         segment = np.asarray(self.path["display_mm"][start:start + 2], dtype=float)
         self.plot.add_points(segment, name="speed-endpoints", color="#ff45ce",
@@ -670,60 +642,6 @@ class FlangeResultDashboard(QWidget):
             )
             self.plot.add_mesh(arrow, color=color)
 
-    def _switch_layer(self,index):
-        camera=self.plot.camera_position
-        self.layer=index
-        self.plot.clear()
-        self._draw_scene()
-        self.plot.camera_position=camera
-        self.plot.reset_camera_clipping_range()
-
-    def _draw_area(self,mesh,product):
-        a=self.area
-        passed=a["passed"]
-        total=a.get("original_mm2",a["selected_mm2"])
-        robot=a.get("robot",self.ctx.get("robot","Robot"))
-        prefix=f"{robot}   ·   Selected {total:,.1f} mm²"
-        if (self.data.get("trajectory") or {}).get("partial_region"):
-            prefix+="   ·   PARTIAL REGION"
-        if self.layer==0:
-            if "original_faces" in a:
-                self.plot.add_mesh(mesh.extract_cells(a["original_faces"]),color="#208dee")
-            else:
-                self.plot.add_points(preview_world_points(a["points_mm"],product),color="#208dee")
-            self.legend.setText(prefix+"   ·   Blue shows the original selection before filtering")
-            return False
-        total=a.get("assessed_mm2",a["selected_mm2"])
-        prefix=f"{robot}   ·   Assessed {total:,.1f} mm²"
-        if (self.data.get("trajectory") or {}).get("partial_region"):
-            prefix+="   ·   PARTIAL REGION"
-        prefix+=f"   ·   Robot point checks {a['paintable_mm2']:,.1f} mm² ({100*a['paintable_mm2']/total:.2f}%)"
-        xyz=preview_world_points(a["points_mm"],product)
-        def dots(mask,color):
-            if mask.any():
-                self.plot.add_points(xyz[mask],color=color,point_size=5,render_points_as_spheres=True)
-        if self.layer==1:
-            dots(~passed,"#dc5555")
-            dots(passed,"#00a7d5")
-            self.legend.setText(prefix+"   ·   Cyan passed, red unresolved. Independent poses only.")
-            return False
-        final=self.layer==3
-        mask=(self.data["at4"]["region_hits"] if self.at4_passed else None) if final else a.get("candidate_hits")
-        if mask is None:
-            dots(passed,"#00a7d5")
-            label="Unchecked · cyan shows robot point passes only"
-        else:
-            hits=passed & mask
-            dots(passed & ~hits,"#dc5555")
-            dots(hits,"#27c98b")
-            area=a["weights_mm2"][hits].sum()
-            label=f"Green {area:,.1f} mm² ({100*area/a['paintable_mm2'] if a['paintable_mm2'] else 0:.2f}% of robot area) · red missed"
-        show=self.at4_passed if final else bool(self.data.get("trajectory"))
-        title="AT4 simulation" if final else "Planned footprint estimate"
-        self.legend.setText(prefix+"   ·   "+title+"   ·   "+label+
-                            ("   ·   Gold travel, cyan spray" if show else ""))
-        return show
-
     def _draw_scene(self):
         vertices = np.asarray(self.ctx["vertices"], dtype=float)
         faces = np.asarray(self.ctx["faces"], dtype=int)
@@ -732,12 +650,7 @@ class FlangeResultDashboard(QWidget):
         mesh = pv.PolyData(world_vertices, np.c_[np.full(len(faces), 3), faces].ravel())
         self.plot.add_mesh(mesh, color="#aab3ba", opacity=0.34, show_edges=False)
 
-        if self.area and not self._draw_area(mesh,product):
-            self.plot.add_axes()
-            self.plot.view_isometric()
-            self.plot.reset_camera()
-            return
-        samples = np.asarray([] if self.area else self.data.get("coverage_surface_mm", []), dtype=float)
+        samples = np.asarray(self.data.get("coverage_surface_mm", []), dtype=float)
         owners = np.asarray(self.data.get("coverage_owner_index", []), dtype=int)
         if samples.ndim == 2 and samples.shape[1] == 3 and owners.shape == (len(samples),):
             covered = owners >= 0
@@ -748,7 +661,7 @@ class FlangeResultDashboard(QWidget):
                 self.plot.add_points(preview_world_points(samples[~covered], product),
                                      color="#e64b4b", point_size=4, render_points_as_spheres=True)
 
-        path=self.data.get("trajectory") if self.area and self.layer==2 else self.path
+        path=self.path
         points = np.asarray(path.get("display_mm", []), dtype=float)
         if points.ndim != 2 or points.shape[1] != 3 or len(points) < 2:
             self.plot.add_text("Trajectory samples unavailable", position="upper_left",

@@ -90,9 +90,33 @@ class Partition:
 
 
 def measurement(result):
-    """Time is from the re-imported AT4 track, not a candidate or GUI wall time."""
+    """Measure the re-imported AT4 clock without a second robot-reachability pass."""
+    at4 = result.get("at4") or {}
+    clock = at4.get("track_clock")
+    if isinstance(clock, dict):
+        t = np.asarray(clock.get("time_s", []), float)
+        x = np.asarray(clock.get("origin_x_mm", []), float)
+        speed = float(clock.get("conveyor_mm_s", 0.))
+        robot = clock.get("robot")
+        method = clock.get("method")
+        patches = sorted(set(map(int, clock.get("patches", []))))
+        group_id = clock.get("group_id")
+        if (not robot or method not in ("flange", "hole", "large_opening", "visible_side")
+                or not patches or t.ndim != 1 or len(t) < 2 or x.shape != t.shape
+                or not np.isfinite(np.r_[t, x, speed]).all() or speed <= 0
+                or np.any(np.diff(t) <= 0)
+                or not np.allclose(x-x[0], (t-t[0])*speed, atol=.01, rtol=1e-6)
+                or type(group_id) is not int):
+            return None
+        if not at4.get("_export_payload"):
+            return None
+        return dict(robot=robot, method=method, patches=patches, group_id=group_id,
+                    seconds=float(np.ptp(t)), start_mm=float(x[0]), end_mm=float(x[-1]),
+                    speed=speed)
+
+    # Read historical F6 records so saved station-rate history remains compatible.
     phase = result.get("phase2") or {}
-    replay = (result.get("at4") or {}).get("region_display")
+    replay = at4.get("region_display")
     if not replay or not phase.get("verified_mm2") or not phase.get("robot"):
         return None
     t = np.asarray(replay["time_s"],float)
@@ -102,20 +126,22 @@ def measurement(result):
             or np.any(np.diff(t)<=0) or not np.isfinite(speed) or speed<=0
             or not np.allclose(x-x[0], (t-t[0])*speed, atol=.01, rtol=1e-6)):
         return None
-    return dict(context=phase["context"], robot=phase["robot"], method=phase["method"], seconds=float(np.ptp(t)),
-                start_mm=float(x[0]), end_mm=float(x[-1]), area=float(phase["verified_mm2"]),
-                speed=speed, model=phase["model"], signature=phase["signature"],
-                patches=phase["target_patches"], requested=phase["requested"])
+    return dict(context=phase["context"], robot=phase["robot"], method=phase["method"],
+                seconds=float(np.ptp(t)), start_mm=float(x[0]), end_mm=float(x[-1]),
+                area=float(phase["verified_mm2"]), speed=speed, model=phase["model"],
+                signature=phase["signature"], patches=phase["target_patches"],
+                requested=phase["requested"])
 
 
 def workload(records, report, motion, requested):
     """Estimate seconds/mm² from accepted F6 jobs for this product and installation."""
     rates = np.full(3,np.nan)
     for i,name in enumerate(STATIONS):
-        jobs = [r for r in records if r["robot"]==name and r["model"]==report["model_sha256"]
-                and r["signature"]==report["workplace_sha256"][i]
-                and r["speed"]==motion["workspace_conveyor_speed_mm_s"]
-                and r["requested"]==requested and r["area"]>0 and r["seconds"]>0]
+        jobs = [r for r in records if r.get("robot")==name
+                and r.get("model")==report["model_sha256"]
+                and r.get("signature")==report["workplace_sha256"][i]
+                and r.get("speed")==motion["workspace_conveyor_speed_mm_s"]
+                and r.get("requested")==requested and r.get("area",0)>0 and r.get("seconds",0)>0]
         if jobs:
             rates[i] = sum(r["seconds"] for r in jobs)/sum(r["area"] for r in jobs)
     return rates

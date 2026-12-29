@@ -567,11 +567,6 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,spacing,event
     surface=VTKSurface(vertices,faces,profile,1.,solid_gun=True)
     if not surface_offset:surface.cavity_normals=g["normals"]
     points,ids,w,_,_=_triangle_samples(vertices,faces,mask,min(5.,pitch/5),event,500000)
-    from core.f6_regions import current
-    if current.get() is not None:
-        keep=current.get().contains(points,ids)
-        points,ids,w=points[keep],ids[keep],w[keep]
-        if not len(ids):raise ValueError("No assessed interior samples")
     result=dict(status="CAVITY_INSPECTION",executable=False,attempts=[],motion=vertical_config[0],
                 robot_base=robot_base,robot_name=robot_name,classification=g["kind"],depth_mm=g["depth"],
                 standoff_mm=d,coverage_surface_mm=points,coverage_face_ids=ids,coverage_weights_mm2=w,

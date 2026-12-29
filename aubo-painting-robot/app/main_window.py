@@ -8113,12 +8113,11 @@ class MainWindow(QMainWindow):
         self._standard_progress_dialog=StandardProgressDialog(self._cancel_standard_waypoints,self)
         self._standard_progress_dialog.setWindowTitle(title)
         self._standard_progress_dialog.show()
-        from core.f6_regions import run
+        from core.f6_groups import run_method
         kind="large_opening" if cavity_view is not None else "hole" if hole_views is not None else "flange" if flange else "visible_side"
-        worker=OperationWorker(run,analyse,kind,cavity_view,vertices,faces,labels,allowed,selected,methods,profile,spacing,
+        worker=OperationWorker(run_method,kind,selected,analyse,vertices,faces,labels,allowed,selected,methods,profile,spacing,
                                self._standard_cancel_event,lambda line:self._worker.progress.emit(line),product=product,robot_base=robot_base,
-                               vertical_config=vertical_config,robot_name=self.selected_robot,
-                               cell_plan=getattr(self,"_f6_plan",None))
+                               vertical_config=vertical_config,robot_name=self.selected_robot)
         worker.progress.connect(self._standard_progress_dialog.update_progress)
         worker.succeeded.connect(self._standard_target_preview_completed)
         worker.failed.connect(self._standard_waypoints_failed)
@@ -8140,16 +8139,12 @@ class MainWindow(QMainWindow):
                     or self.active_stage!=STAGE_SPRAY_TRAJECTORY
                     or not np.allclose(context["product"],self._product_world_transform_m())):
                 raise ValueError("Product or robot changed during target generation; run again.")
-            if "phase2" in result and result.get("at4"):
+            if result.get("at4"):
                 from core.cell_plan import measurement
                 record = measurement(result)
                 if record is not None:
                     self._f6_history = [r for r in self._f6_history if r!=record][-255:] + [record]
                     self._save_painting_areas()
-            if result.get("status")=="F6_REGIONS_ONLY":
-                from ui.side_scope import show_regions
-                show_regions(self,context,result)
-                return
             if result.get("status") in ("FLANGE_INSPECTION","HOLE_INSPECTION","CAVITY_INSPECTION"):
                 from ui.side_scope import FlangeScope
                 dialog=FlangeScope(context,result,self)

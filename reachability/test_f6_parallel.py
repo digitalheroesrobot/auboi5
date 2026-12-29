@@ -78,23 +78,3 @@ class ParallelTests(TestCase):
         with self.assertRaisesRegex(ValueError,"unapproved"):
             tasks(ctx,"robot1",mask,lambda:None)
 
-    def test_visibility_reuse_always_rescans_station(self):
-        from core.f6_regions import assess
-        from test_f6_regions import V,F,scan
-        event=Event()
-        event.geometry_samples={}
-        calls=[]
-        def inspect_positions(ctx,data,positions,event,progress):
-            cache=data["_geometry_cache"]
-            calls.append((positions[0],bool(cache)))
-            cache["samples"]=True
-            report=scan()
-            report["passed"][:]=True
-            return [(None,None,None,report)]
-        data=dict(robot_name="robot1",selected={1,2},allowed=np.ones(2,bool),spacing_mm=5.)
-        with patch("core.paintable_area.inspect_positions",inspect_positions):
-            for x in [100,150,200]:
-                if x==200:
-                    data["spacing_mm"]=2.5
-                assess(dict(vertices=V,faces=F),data,[x],event,lambda _:None)
-        self.assertEqual(calls,[(100,False),(150,True),(200,False)])

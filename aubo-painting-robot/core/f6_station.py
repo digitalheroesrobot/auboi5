@@ -24,7 +24,7 @@ def _progress_event(progress, group, stage, message, **fields):
 
 def tasks(ctx, robot, mask, stop):
     """Keep one continuous ON group per method. Resolve the cavity before grouping."""
-    from core.f6_regions import GROUP
+    from core.f6_groups import GROUP
     from core.cavity_selection import interior
     labels, faces, vertices = (ctx[k] for k in ("labels", "faces", "vertices"))
     product = ctx["product"]
@@ -150,15 +150,10 @@ def windows(bank, lo, hi):
 def complete(result, selected, robot, kind):
     from core.cell_plan import measurement
     record = measurement(result)
-    phase = result.get("phase2", {})
     if not record or record["robot"] != robot or record["method"] != kind:
-        raise ValueError(result.get("reason") or phase.get("last_rejection") or "No AT4 replay")
-    if set(record["patches"]) != selected:
+        raise ValueError(result.get("reason") or "No verified AT4 replay")
+    if set(record["patches"]) != set(selected):
         raise ValueError("AT4 target set changed")
-    hits = np.asarray(result["at4"]["region_hits"], bool)
-    passed = np.asarray(phase["passed"], bool)
-    if not hits.size or hits.shape != passed.shape or not (hits & passed).all():
-        raise ValueError(f"Unverified coverage: {phase['remaining_mm2']:.3f} mm²")
     return record
 
 
@@ -176,11 +171,9 @@ def _init(ctx, robot, mask, work, event, messages, lock, groups):
     from core.f6_cell import _init_worker
     global _inputs
     _init_worker(event, messages, lock)
-    event.geometry_samples = {}  # Process-local, scoped to this immutable station run.
     event.station_guides = {}
     event.f6_groups = groups
     event.guide_workers = lanes(groups,len(ctx["faces"]))
-    event.require_full_station_coverage = True
     _inputs = ctx, robot, mask, work
 
 
@@ -192,7 +185,7 @@ def _compute(key, kind, bounds, root):
 
 def _candidate(ctx, robot, job, root, event, progress):
     from core.f6_cell import analyse_method
-    from core.f6_regions import GROUP
+    from core.f6_groups import GROUP
     from core.standard_waypoints import PROGRESS_PREFIX
     key, kind, (lo, hi), mask, (selected, views) = job
     motion, requested, maximum = ctx["vertical_config"]
@@ -229,7 +222,7 @@ def _candidate(ctx, robot, job, root, event, progress):
     (root / (key+".csv")).write_bytes(csv)
     (root / (key+".csv.joints.json")).write_bytes(joints)
     (root / (key+".analysis")).write_bytes(analysis)
-    (root / (key+".phase")).write_text(_json(data["phase2"]))
+    (root / (key+".summary")).write_text(_json(record))
     digest = hashlib.sha256(csv)
     digest.update(joints)
     return dict(record, key=key, start_mm=float(xs[0]), end_mm=float(xs[-1]),
@@ -239,7 +232,7 @@ def _candidate(ctx, robot, job, root, event, progress):
 def validate(ctx, robot, plan, root, folder, cancel, progress):
     from core.at4_merge import merge_at4_pairs, _read_pair, _number
     from core.trajectory_5 import run_at5
-    from core.f6_regions import GROUP
+    from core.f6_groups import GROUP
     motion = ctx["vertical_config"][0]
     speed = motion["workspace_conveyor_speed_mm_s"]
     paths = [root / (c["key"]+".csv") for c in plan]
@@ -283,8 +276,8 @@ def archive(ctx, robot, mask, work, bank, errors, plan, pair, transfers, root, f
         settings_json=_json({k:v for k,v in ctx.items() if k not in ("vertices","faces","labels")}),
         work_json=_json(work), candidates_json=_json(bank), failures_json=_json(errors),
         schedule_json=_json(plan), transfer_checked=transfers is not None,
-        phase2_json=_json({c["method"]:json.loads((root/(c["key"]+".phase")).read_text())
-                           for c in plan}))
+        group_summary_json=_json({c["method"]:json.loads((root/(c["key"]+".summary")).read_text())
+                                  for c in plan}))
     for suffix in ("csv","csv.joints.json"):
         data["output_"+suffix.replace(".","_")] = np.frombuffer((folder/(robot+"."+suffix)).read_bytes(),np.uint8)
     for c in plan:

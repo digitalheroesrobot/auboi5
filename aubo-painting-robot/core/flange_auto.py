@@ -89,12 +89,7 @@ def schedules(curve,product,base,config,model,limits,stop,progress,meter=None,*,
     # Centre the actual TCP envelope on the shoulder, then try nearby stations.
     _,display,_=sampler(curve,product,duration)
     centre=1000*(base[0,3]+product[0,3])-(display[:,0].max()+display[:,0].min())/2
-    from core.f6_regions import current
-    region=current.get()
-    offsets=OFFSETS
-    if region is not None:
-        offsets=tuple(dict.fromkeys([0.,*(x-centre for x in region.positions),*OFFSETS]))
-    for offset in offsets:
+    for offset in OFFSETS:
         stop()
         for roll in (meter.rolls(ROLLS) if meter else ROLLS):
             if meter:meter.begin(f"{name} X offset {offset:.0f} mm · roll {roll}°")
@@ -184,9 +179,6 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,spacing,event
                            inspection=result)
     from core.flange_openings import bolt_openings
     openings=bolt_openings(vertices,faces,labels,allowed,selected)
-    from core.f6_regions import current,front_arcs
-    if current.get() is not None:
-        routes=front_arcs(routes,VTKSurface(vertices,faces,profile,1.,solid_gun=True),distance,stop)
     result.update(rings=sum(g["face_passes"] for g in routes),
                   guides=[g["nozzle_mm"] for g in routes])
     result["bolt_openings"]=len(openings)
@@ -234,21 +226,7 @@ def _inspect(result,routes,vertices,faces,profile,openings,product,robot_base,ve
                              stop,progress,result)
     else:
         paths=schedules(curve,product,robot_base,vertical_config,model,limits(spec),stop,progress,meter,hole=hole,**options)
-    from core.f6_regions import current
-    region=current.get()
-    if region is not None and back_surface is None and not cavity_surface:
-        from itertools import chain
-        if hole:
-            # Reverse ring traversal only. Entrance, spoke and withdrawal
-            # phases keep their original order, depth and tilt.
-            from core.f6_regions import reverse_bores
-            alternate=hole_curve(reverse_bores(routes))
-        else:
-            length,position,orientation=curve
-            alternate=(length,lambda t:position(length-t),lambda t:orientation(length-t))
-        meter.total=2*(len(OFFSETS)+len(region.positions))*len(ROLLS)
-        paths=chain(paths,schedules(alternate,product,robot_base,vertical_config,model,
-                                    limits(spec),stop,progress,meter,hole=hole,**options))
+
     for path in paths:
         if not meter.unique(path):continue
         if hole or open_orbit:
@@ -272,10 +250,6 @@ def _inspect(result,routes,vertices,faces,profile,openings,product,robot_base,ve
             start_s=float(path["time_s"][0]),end_s=float(path["time_s"][-1])))
         if report.get("passed") and report["stages"].get("6-9") and "_at4" in report:
             result["at4"]=report.pop("_at4")
-            # Keep requested cruise if the nominal clock already passed.
-            if region is not None and np.isclose(
-                    np.ptp(path["time_s"])*region.requested,curve[0],rtol=1e-5):
-                return result
             if hole or open_orbit or cavity_surface is None:
                 from core.f6_retime import optimize
                 def check(candidate):

@@ -46,8 +46,10 @@ def job(path,report,spec,station,base,bases,product,motion,maximum):
               robot_model_sha256=report["robot_model_sha256"],workplace_sha256=report["workplace_sha256"],
               f_preflight=dict(at2_passed=True,at3_samples=report["at3_samples"]),
               sections=[dict(time_s=t,joints_rad=report["joints_rad"],**{distance_key:path[distance_key]})])
-    from core.f6_regions import current,GROUP
-    group=dict(group_id=GROUP[current.get().kind] if current.get() else 1,selected_x_m=x[0],validated_job=dict(source_records=rows,
+    from core.f6_groups import current_method
+    method_context=current_method()
+    group_id=method_context["group_id"] if method_context else 1
+    group=dict(group_id=group_id,selected_x_m=x[0],validated_job=dict(source_records=rows,
                plan=plan,approved_tilt_deg=0.,robot_product_transform=start))
     settings=dict(conveyor=speed/1000.,axis=axis,current_x=current_x,
                   x_min=motion["workspace_x_min_m"],x_max=motion["workspace_x_max_m"],
@@ -102,24 +104,32 @@ def prepare(path,report,spec,station,base,bases,product,motion,maximum,vertices,
     if hasattr(surface,"cavity_coverage"):
         surface.cavity_coverage((checked["display_mm"]-1000*product[:3,3])@product[:3,:3],
                                 turns.as_matrix()[:,:,2]@product[:3,:3])
-    from core.f6_regions import current,nonsingular
-    if current.get() is not None:
-        from Axial_IK import AxialIK
-        model=AxialIK(spec["urdf"],spec["base"],spec["tip"],spec["joints"])
-        if not nonsingular(model,g.joints,stop):
-            raise ValueError("Singular AT4 joint path")
-        if str(g.name)!=str(group["group_id"]):
-            raise ValueError("AT4 method group changed")
-        hits=current.get().check(checked,product,surface,stop,dense=True)
-        if not hits.any():raise ValueError("No confirmed AT4 footprint samples")
-        if getattr(event,"require_full_station_coverage",False) and not hits.all():
-            raise ValueError("Assigned F6 pass leaves target samples uncovered")
-        if current.get().kind=="large_opening" and not hits[current.get().ok].all():
-            raise ValueError("AT4 opening pass leaves assessed wall or floor samples uncovered")
-        output["region_display"]=dict(display_mm=checked["display_mm"],world_quat_xyzw=checked["world_quat_xyzw"],
-                                      time_s=g.time,origin_x_mm=1000*g.world_x)
-        output["region_hits"]=hits
-        output["region_world"]=(g.time,1000*(g.target_xyz@base[:3,:3].T+base[:3,3]))
+    from core.f6_groups import current_method
+    method_context = current_method()
+    at4_display = dict(
+        display_mm=checked["display_mm"],
+        world_quat_xyzw=checked["world_quat_xyzw"],
+        time_s=np.asarray(g.time, float),
+        origin_x_mm=1000*np.asarray(g.world_x, float))
+    spray_distance = checked.get("spray_mm", path.get("spray_mm"))
+    if spray_distance is not None:
+        at4_display["spray_mm"] = spray_distance
+    if "flange_standoff_mm" in path:
+        at4_display["flange_standoff_mm"] = path["flange_standoff_mm"]
+    if path.get("hole_guide"):
+        at4_display["hole_guide"] = True
+    output["at4_display"] = at4_display
+    output["track_clock"] = dict(
+        time_s=np.asarray(g.time, float),
+        origin_x_mm=1000*np.asarray(g.world_x, float),
+        conveyor_mm_s=float(report["conveyor_mm_s"]),
+        robot=station,
+        method=method_context["method"] if method_context else None,
+        patches=list(method_context["patches"]) if method_context else [],
+        group_id=int(group["group_id"]),
+        model=report["robot_model_sha256"],
+        signature=report["workplace_sha256"])
+
     output["paint_summary"]=paint_summary(g.time,world)
     return output
 

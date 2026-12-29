@@ -63,8 +63,6 @@ def clearance(path,frame,surface,stop):
     if not len(d) or not np.isfinite(d).all():raise ValueError("Invalid CAD clearance")
     path.update(nearest_cad_mm=d,too_close=d<MIN_MM-1e-7,too_far=(d>high+1e-7)&~crossed,coverage_met=path["met"])
     path["met"]=bool(path["coverage_met"] and not path["bad_spray"].any() and not path["too_close"].any() and not path["too_far"].any())
-    if path.get("partial_region"):
-        path["coverage_met"]=path["full_target_met"]
     path["status"]=("PROXIMITY_REJECTED" if path["too_close"].any() else
                     "OUT_OF_RANGE" if path["too_far"].any() or path["bad_spray"].any() else
                     "PENDING_VALIDATION" if path["met"] else "BELOW_TARGET")
@@ -180,18 +178,8 @@ def _validate(path,frame,base,surface,profile,vertices,faces,name,event,stop,pro
             return out
         if not path["met"] or out["gun_collision"].any():
             out["scene"]="BLOCKED_BY_CAD"
-            if path.get("status")=="BELOW_TARGET" and not out["gun_collision"].any():
-                out.update(scene="BELOW_TARGET",error="Timed sampled coverage below target")
             stages["6-2"]=False if out["gun_collision"].any() else None
             return out
-        from core.f6_regions import current,nonsingular
-        region=current.get()
-        if region is not None:
-            try:
-                region.check(path,frame,surface,stop)
-            except ValueError as exc:
-                out.update(scene="OUTSIDE_REGION",error=str(exc))
-                return out
         spec,_=load_model(workspace)
         model=AxialIK(spec["urdf"],spec["base"],spec["tip"],spec["joints"])
         from D1_Vertical import limits
@@ -213,13 +201,6 @@ def _validate(path,frame,base,surface,profile,vertices,faces,name,event,stop,pro
                 stop()
                 spline,report=bounds(path["time_s"],q,model,spec)
                 if report["position_ok"] and report["dynamics_ok"]:
-                    if region is not None and np.max(np.abs(np.diff(q,axis=0)))>np.deg2rad(15.+1e-8):
-                        continue
-                    if region is not None:
-                        times=path["time_s"]
-                        samples=np.sort(np.r_[times,times[:-1]+np.diff(times)/2])
-                        if not nonsingular(model,spline(samples),stop):
-                            continue
                     # Constant 2π offsets have identical geometry. Only merge
                     # them after checking each physical joint representation.
                     key=np.round(np.r_[np.sin(q[0]),np.cos(q[0])],9)
@@ -227,15 +208,11 @@ def _validate(path,frame,base,surface,profile,vertices,faces,name,event,stop,pro
                     if token not in unique:
                         unique.add(token)
                         pending.append(q)
-            if region is not None and not pending:
-                out.update(scene="NO_BOUNDED_NONSINGULAR_BRANCH",error="All branches failed joint, dynamics or Jacobian checks")
-                return out
             poses=pending.pop(0) if pending else poses
             out.update(joints_rad=poses,_pending=pending,
                        peak_step_deg=float(np.rad2deg(np.max(abs(np.diff(poses,axis=0))))))
             spline,report=bounds(path["time_s"],poses,model,spec)
             out.update(report)
-            stages["6-4"]=bool(out["continuous"] and out["peak_step_deg"]<=15.+1e-8)
             stages["6-5"]=report["position_ok"]
             stages["6-6"]=report["dynamics_ok"]
             if not all(stages[k] for k in ("6-5","6-6")):
@@ -246,12 +223,6 @@ def _validate(path,frame,base,surface,profile,vertices,faces,name,event,stop,pro
                 mid["flange_standoff_mm"]=path["flange_standoff_mm"]
             if path.get("hole_guide"):mid["hole_guide"]=True
             clearance(mid,frame,surface,stop)
-            if region is not None:
-                try:
-                    region.check(mid,frame,surface,stop)
-                except ValueError as exc:
-                    out.update(scene="OUTSIDE_REGION",error=str(exc))
-                    return out
             stages["6-1"]=stages["6-1"] and mid["met"]
             out["bad_distance_intervals"]=np.flatnonzero(mid["bad_spray"]|mid["too_close"]|mid["too_far"])
             out["gun_intervals"]=np.flatnonzero(gun_test(mid,frame,surface,stop))
@@ -272,9 +243,6 @@ def _validate(path,frame,base,surface,profile,vertices,faces,name,event,stop,pro
         payload=dict(early_reject=True,joints_rad=poses.tolist(),origin_x_mm=origins.tolist())
         req=dict(product=frame.tolist(),robot=base.tolist(),robot_name=name,side_six=payload)
         result=run_scan(req,vertices,faces,workspace/"reachability",event,progress)
-        if region is not None and (result["robot_model_sha256"]!=region.r["model_sha256"]
-                or result["workplace_sha256"]!=region.r["workplace_sha256"]):
-            raise ValueError("Model or installation changed after Phase 1")
         checked=result["checked"]
         partial=result.get("early_reject",False)
         if (type(checked) is not int or not 0<checked<=len(poses)

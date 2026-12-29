@@ -7,7 +7,7 @@ from unittest import TestCase
 from unittest.mock import patch
 import numpy as np
 from core import f6_station as station
-from core.f6_regions import GROUP
+from core.f6_groups import GROUP
 from core.trajectory_4 import AT4_WAYPOINT_COLUMNS
 
 
@@ -24,11 +24,10 @@ def simulated(ctx, robot, mask, kind, selected, views, event, progress):
     group = dict(robot_name=robot, group_id=gid, time_s=[0,1], world_x_m=xs,
                  joints=[[0.]*6]*2, velocity=.1, joint_names=list("abcdef"),
                  validation_scope="PAINT_ONLY_SIMULATION", executable=False, execution_preflight_required=True)
-    phase = dict(context="test", verified_mm2=1., robot=robot, method=kind, conveyor=30.,
-                 model="m", signature="s", target_patches=sorted(selected), requested=100.,
-                 passed=np.array([True]), remaining_mm2=0.)
-    return dict(phase2=phase,at4=dict(region_display=dict(time_s=[0,1],origin_x_mm=np.array(xs)*1000),
-                region_hits=np.array([True]),_export_payload=(csv.encode(),json.dumps([group]).encode(),b"")))
+    clock = dict(time_s=[0,1], origin_x_mm=np.array(xs)*1000, conveyor_mm_s=30.,
+                  robot=robot, method=kind, patches=sorted(selected), group_id=gid)
+    return dict(at4=dict(track_clock=clock,
+                _export_payload=(csv.encode(),json.dumps([group]).encode(),b"")))
 
 
 def compute(*args):
@@ -57,8 +56,8 @@ class StationTest(TestCase):
 
     def test_incomplete(self):
         data = simulated(self.ctx,"robot1",None,"hole",{0,1},None,None,None)
-        data["at4"]["region_hits"][0] = False
-        with self.assertRaisesRegex(ValueError,"coverage"):
+        data["at4"].pop("track_clock")
+        with self.assertRaisesRegex(ValueError,"No verified AT4 replay"):
             station.complete(data,{0,1},"robot1","hole")
 
     def test_opening_owns_the_shell_once(self):
