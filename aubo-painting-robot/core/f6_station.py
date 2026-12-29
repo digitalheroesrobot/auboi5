@@ -435,11 +435,21 @@ def generate(ctx, robot, mask, parent, cancel, progress):
         if not winner:
             counts = {k:len(v) for k,v in bank.items()}
             for kind in work:
-                detail = f"No accepted combined schedule · {counts[kind]} AT4 candidate(s)"
-                if counts[kind] == 0 and last_errors[kind]:
-                    detail += f" · last candidate rejection: {last_errors[kind]}"
-                _progress_event(progress, kind, "group_failed", detail,
-                    group_status="failed", candidate_count=counts[kind], attempts=attempts[kind])
+                if counts[kind] == 0:
+                    detail = "No valid AT4 candidate was generated"
+                    if last_errors[kind]:
+                        detail += f" · last rejection: {last_errors[kind]}"
+                    _progress_event(progress, kind, "group_failed", detail,
+                        group_status="failed", candidate_count=0, attempts=attempts[kind])
+                else:
+                    detail = (f"{counts[kind]} valid AT4 candidate(s) generated; "
+                              "no compatible combined schedule was accepted")
+                    _progress_event(progress, kind, "group_candidate_ready", detail,
+                        group_status="candidate_ready", candidate_count=counts[kind],
+                        attempts=attempts[kind])
+            _progress_event(progress, None, "schedule_failed",
+                f"No complete schedule in sampled windows · AT4 candidates {counts} · "
+                f"AT5 attempts {len(tried)} · no export")
             raise ValueError(f"No complete schedule in sampled windows. AT4 candidates {counts}. "
                              f"AT5 attempts {len(tried)}. No export.\n"+"\n".join(errors[-6:]))
         _progress_event(progress, None, "saving", "Saving verified simulation tracks")
