@@ -91,6 +91,44 @@ class CircularExport(unittest.TestCase):
         with self.assertRaises(ValueError):
             paint_summary([0,0],np.zeros((2,3)))
 
+    def test_flange_npz_with_at4_export_bytes(self):
+        import json
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from core.atxx_saved import read_path
+        from core.flange_auto import save_inspection
+
+        motion = dict(workspace_x_min_m=0., workspace_x_max_m=1.,
+                      workspace_conveyor_speed_mm_s=30.)
+        ctx = dict(vertices=np.eye(3), faces=np.array([[0,1,2]]), product=np.eye(4),
+                   vertical_config=(motion,150.,250.))
+        path = dict(time_s=[0.,.01], origin_x_mm=[0.,.3], met=True, spray_on=[True,True],
+                    display_mm=[[0,0,0],[1.5,0,0]], world_mm=[[0,0,0],[1.8,0,0]],
+                    world_quat_xyzw=[[0,0,0,1]]*2)
+        payload = (b"x,y,z\n", b'[{"group_id":1}]', b"analysis\n")
+        data = dict(coverage_surface_mm=np.eye(3), coverage_face_ids=[0]*3,
+                    coverage_weights_mm2=np.ones(3), coverage_owner_index=[0]*3,
+                    selected_surface_ids=[1], trajectory=path,
+                    six=dict(passed=True,stages={"6-9":True}),
+                    at4=dict(csv=payload[2], _export_payload=payload, paint_summary="OK"))
+        with TemporaryDirectory() as tmp:
+            target = Path(tmp)/"flange.npz"
+            save_inspection(str(target), ctx, data)
+            with np.load(target, allow_pickle=False) as saved:
+                at4 = json.loads(saved["at4_json"].item())
+                self.assertEqual(at4["csv"].encode(),payload[2])
+                self.assertEqual(tuple(x.encode() for x in at4["_export_payload"]),payload)
+            self.assertIs(data["at4"]["_export_payload"],payload)
+            loaded = read_path(target,"flange",ctx,None,{1})
+            np.testing.assert_allclose(loaded["world_mm"],path["world_mm"])
+            with self.assertRaises(FileExistsError):
+                save_inspection(target,ctx,data)
+            with patch("numpy.savez_compressed",side_effect=OSError("disk full")):
+                with self.assertRaises(OSError):
+                    save_inspection(Path(tmp)/"failed.npz",ctx,data)
+            self.assertEqual(list(Path(tmp).iterdir()),[target])
+
     def test_failed_search_retains_inspection(self):
         from core.flange_auto import analyse,save_inspection
         from unittest.mock import patch
