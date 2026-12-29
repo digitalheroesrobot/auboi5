@@ -1,5 +1,6 @@
 """Offline geometry, record provenance and fixed-world numerical screening."""
 import sys
+import ast
 import os
 from pathlib import Path
 import unittest
@@ -286,6 +287,29 @@ class StandardTests(unittest.TestCase):
             self.assertLessEqual(np.linalg.norm(np.diff(points,axis=0),axis=1).max(),5.+1e-8)
             for p in stroke["points"]:
                 self.assertAlmostEqual(np.linalg.norm(p["nozzle"]-p["surface"]),50.)
+
+    def test_f6_dialog_inspected_types_are_scoped_to_refresh(self):
+        source = (Path(__file__).resolve().parents[1] /
+                  "aubo-painting-robot" / "ui" / "standard_waypoints_dialog.py").read_text()
+        module = ast.parse(source)
+        dialog = next(node for node in module.body
+                      if isinstance(node, ast.ClassDef) and node.name == "StandardWaypointDialog")
+        methods = {node.name: node for node in dialog.body if isinstance(node, ast.FunctionDef)}
+        init = methods["__init__"]
+        init_names = [node for node in ast.walk(init)
+                      if isinstance(node, ast.Name) and node.id == "inspected"]
+        self.assertFalse(any(isinstance(node.ctx, ast.Load) for node in init_names),
+                         "F6 dialog initialization must not read refresh-local 'inspected'")
+
+        refresh = methods["refresh"]
+        refresh_names = [node for node in ast.walk(refresh)
+                         if isinstance(node, ast.Name) and node.id == "inspected"]
+        stores = [node.lineno for node in refresh_names if isinstance(node.ctx, ast.Store)]
+        loads = [node.lineno for node in refresh_names if isinstance(node.ctx, ast.Load)]
+        self.assertTrue(stores)
+        self.assertTrue(loads)
+        self.assertLess(min(stores), min(loads),
+                        "refresh must build the selected surface-type set before checking it")
 
     @staticmethod
     def annulus(inner=20.,outer=80.,count=64):

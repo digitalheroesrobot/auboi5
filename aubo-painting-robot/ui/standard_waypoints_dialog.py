@@ -284,9 +284,6 @@ class StandardWaypointDialog(QDialog):
         buttons=layout.buttons
         self.ok=buttons.button(QDialogButtonBox.Ok)
         if self.f6:
-            if len(inspected) > 1:
-                valid=False
-                message="Select one Geometry Inspection surface type per pass."
             self.ok.setText("Analyse F6")
         for button in buttons.buttons():
             button.installEventFilter(self)
@@ -633,8 +630,11 @@ class StandardWaypointDialog(QDialog):
         if self.f6:
             self.seed_button.setVisible(kind=="visible_side")
             message+=" · "+HINTS[kind]
+            if len(inspected)>1:
+                message+=" · select one Geometry Inspection surface type per pass"
+                valid=False
             if kind=="large_opening":
-                valid=len(selected)==1
+                valid=valid and len(selected)==1
             self.ok.setText("Analyse F6")
         elif self.geometry_group_mode:
             from core.painting_geometry import mixed_painting_groups
