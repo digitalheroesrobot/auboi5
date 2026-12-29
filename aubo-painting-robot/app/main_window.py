@@ -2311,11 +2311,6 @@ class MainWindow(QMainWindow):
         self.standard_waypoints_button.clicked.connect(lambda: self._generate_standard_waypoints())
         self.standard_waypoints_button.hide()
         action_layout.addWidget(self.standard_waypoints_button)
-        self.vertical_workspace_button=QPushButton("ANALYSE VERTICAL WORKSPACE")
-        self.vertical_workspace_button.setObjectName("SecondaryButton")
-        self.vertical_workspace_button.clicked.connect(self._vertical_workspace)
-        self.vertical_workspace_button.hide()
-        action_layout.addWidget(self.vertical_workspace_button)
         self.atx_button = QPushButton("ANALYSE TRAJECTORY X")
         self.atx_button.setObjectName("SecondaryButton")
         self.atx_button.setToolTip("Robot 1: independent collision-checked sparse nozzle poses over the configured World X range.")
@@ -4412,10 +4407,6 @@ class MainWindow(QMainWindow):
         )
         self.import_route_csv_button.setVisible(route_page)
         self.standard_waypoints_button.setVisible(route_page)
-        from os import environ
-        self.vertical_workspace_button.setVisible(route_page and
-            (getattr(self,"aubo_simulation",False) or environ.get("AUBO_PAINTING_MODE")=="1"))
-        self.vertical_workspace_button.setEnabled(not self._operation_running)
         self.atx_button.setVisible(route_page and self.selected_robot in ("robot1","robot2","robot3"))
         manual_atx=(getattr(self,"_manual_atx_mesh",None) is self.current_mesh
                     and self.current_mesh is not None and self.selected_robot in ("robot1","robot2","robot3"))
@@ -7691,27 +7682,6 @@ class MainWindow(QMainWindow):
         else:
             self.status_bar.showMessage(f"ATX · {len(results)} GROUP(S) SAVED · "
                 f"X={target[0,3]:.6f} m · CAD ROUTE READY · AT2 REQUIRED",15000)
-
-    def _vertical_workspace(self):
-        if self._operation_running:return
-        try:
-            import pyvista as pv
-            from ui.vertical_workspace import VerticalWorkspace
-            from ui.world_robot_settings import _pose_matrix
-            base=_pose_matrix(self.world_robot_settings["robots"][self.selected_robot])
-            mesh=None
-            if (self.current_mesh is not None and self._source_unit_ready()
-                    and self.world_robot_settings.get("product_world_configured")):
-                product=self._product_world_transform_m(self.viewer.get_product_transform().copy())
-                points=np.asarray(self.current_mesh.vertices,float)*float(MM_PER_UNIT[self.coordinate_unit])
-                points=points@product[:3,:3].T+1000*product[:3,3]
-                faces=np.asarray(self.current_mesh.faces,int)
-                mesh=pv.PolyData(points,np.c_[np.full(len(faces),3),faces].ravel())
-            dialog=VerticalWorkspace(base,mesh,float(self.robot_settings["painting_speed_mm_s"]),self)
-            dialog.exec()
-            dialog.deleteLater()
-        except Exception as exc:
-            QMessageBox.warning(self,"Vertical workspace",str(exc))
 
     def _generate_standard_waypoints(self):
         """Select approved patches with editable surface groups at the configured pose."""
