@@ -1,0 +1,85 @@
+import unittest
+
+import numpy as np
+import trimesh
+
+from core.geometry_analyzer import filter_small_surface_patches
+from core.painting_geometry import classify_painting_geometry, face_type_colors
+
+
+class SmallPatchFilterTests(unittest.TestCase):
+    def test_small_generic_patch_is_excluded_but_special_feature_is_preserved(self):
+        labels = np.array([0, 0, 1, 2, 2], dtype=np.int32)
+        patches = [
+            {"patch_id": 0, "area": 250.0, "face_count": 2, "classification": "planar"},
+            {"patch_id": 1, "area": 12.0, "face_count": 1, "classification": "planar"},
+            {"patch_id": 2, "area": 45.0, "face_count": 2, "classification": "curved"},
+        ]
+
+        filtered, retained, report = filter_small_surface_patches(
+            labels, patches, 100.0, preserve_patch_ids={2}
+        )
+
+        np.testing.assert_array_equal(filtered, [0, 0, -1, 2, 2])
+        self.assertEqual({item["patch_id"] for item in retained}, {0, 2})
+        self.assertEqual(report["excluded_patch_count"], 1)
+        self.assertEqual(report["excluded_face_count"], 1)
+        self.assertEqual(report["excluded_patch_ids"], [1])
+        self.assertEqual(report["preserved_small_patch_ids"], [2])
+
+    def test_largest_patch_is_retained_when_all_patches_are_below_threshold(self):
+        labels = np.array([0, 1, 1], dtype=np.int32)
+        patches = [
+            {"patch_id": 0, "area": 20.0, "face_count": 1, "classification": "planar"},
+            {"patch_id": 1, "area": 35.0, "face_count": 2, "classification": "curved"},
+        ]
+
+        filtered, retained, report = filter_small_surface_patches(
+            labels, patches, 100.0
+        )
+
+        np.testing.assert_array_equal(filtered, [-1, 1, 1])
+        self.assertEqual([item["patch_id"] for item in retained], [1])
+        self.assertEqual(report["fallback_kept_largest_patch_id"], 1)
+
+    def test_excluded_triangles_are_not_reintroduced_as_catalogue_surfaces(self):
+        mesh = trimesh.creation.box(extents=(10.0, 10.0, 10.0))
+        labels = np.zeros(len(mesh.faces), dtype=np.int32)
+        labels[0] = -1
+        patches = [
+            {
+                "patch_id": 0,
+                "classification": "invalid",
+                "area": float(mesh.area_faces[1:].sum()),
+                "face_count": len(mesh.faces) - 1,
+            }
+        ]
+
+        catalogue = classify_painting_geometry(
+            mesh.vertices, mesh.faces, labels, patches
+        )
+
+        self.assertEqual(
+            [record["patch_id"] for record in catalogue["patches"]],
+            [0],
+        )
+        colors = face_type_colors(labels, catalogue)
+        np.testing.assert_array_equal(colors[0], [101, 108, 115])
+
+    def test_invalid_labels_and_mismatched_patch_records_fail_closed(self):
+        with self.assertRaises(ValueError):
+            filter_small_surface_patches(
+                np.array([0, -2], dtype=np.int32),
+                [{"patch_id": 0, "area": 10.0}],
+                100.0,
+            )
+        with self.assertRaises(ValueError):
+            filter_small_surface_patches(
+                np.array([0, 1], dtype=np.int32),
+                [{"patch_id": 0, "area": 10.0}],
+                100.0,
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()
