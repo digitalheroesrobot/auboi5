@@ -34,6 +34,15 @@ def trajectory_segment_speeds(path):
     return trajectory_segment_profile(path)[1]
 
 
+def trajectory_speed_statistics(path):
+    """Return minimum, arithmetic mean and maximum TCP segment speed in mm/s."""
+    speeds = trajectory_segment_speeds(path)
+    speeds = speeds[np.isfinite(speeds)]
+    if not len(speeds):
+        return None, None, None
+    return float(np.min(speeds)), float(np.mean(speeds)), float(np.max(speeds))
+
+
 def quaternion_z_axes(quaternions):
     """Return each tool-frame +Z axis in the same world frame as the quaternion."""
     q = np.asarray(quaternions, dtype=float)
@@ -344,6 +353,54 @@ class FlangeResultDashboard(QWidget):
         row.addLayout(texts, 1)
         return card
 
+    def _speed_summary_panel(self):
+        """Show min/average/max TCP speed in the free space beside coverage."""
+        panel, layout = self._panel("TCP SPEED SUMMARY", "⌁")
+        layout.setSpacing(8)
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 2, 0, 2)
+        row.setSpacing(8)
+        minimum, average, maximum = trajectory_speed_statistics(self.path)
+        metrics = (
+            ("MAX SPEED", maximum, "#ffcf38"),
+            ("AVG SPEED", average, "#25d6e7"),
+            ("MIN SPEED", minimum, "#35d99a"),
+        )
+        for title_text, value, accent in metrics:
+            card = QFrame()
+            card.setObjectName("SpeedSummaryMetric")
+            card.setStyleSheet(
+                f"QFrame#SpeedSummaryMetric {{ background:#0a1a24; "
+                f"border:1px solid {accent}; border-radius:8px; }}"
+            )
+            card_layout = QVBoxLayout(card)
+            card_layout.setContentsMargins(9, 12, 9, 12)
+            card_layout.setSpacing(12)
+            title = QLabel(title_text)
+            title.setAlignment(Qt.AlignCenter)
+            title.setStyleSheet(
+                f"color:{accent};font-size:10px;font-weight:800;border:0;"
+            )
+            number = QLabel("—" if value is None else f"{value:,.2f}")
+            number.setAlignment(Qt.AlignCenter)
+            number.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            number.setStyleSheet(
+                f"color:#f2f8fa;font-size:17px;font-weight:900;border:0;"
+            )
+            unit = QLabel("mm/s" if value is not None else "NO DATA")
+            unit.setAlignment(Qt.AlignCenter)
+            unit.setStyleSheet("color:#9fb4be;font-size:10px;font-weight:700;border:0;")
+            card_layout.addStretch(1)
+            card_layout.addWidget(title)
+            card_layout.addWidget(number)
+            card_layout.addWidget(unit)
+            card_layout.addStretch(1)
+            row.addWidget(card, 1)
+        layout.addLayout(row, 1)
+        panel.setMinimumHeight(220)
+        panel.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        return panel
+
     def _stage_status_bar(self):
         """Compact four-step validation bar with distinct pass/fail/pending states."""
         bar = QFrame()
@@ -481,7 +538,13 @@ class FlangeResultDashboard(QWidget):
         area_legend.addStretch(1)
         coverage_body.addLayout(area_legend, 1)
         coverage_layout.addLayout(coverage_body, 1)
-        right_layout.addWidget(coverage_panel, 2, Qt.AlignLeft)
+        top_metrics = QWidget()
+        top_metrics_row = QHBoxLayout(top_metrics)
+        top_metrics_row.setContentsMargins(0, 0, 0, 0)
+        top_metrics_row.setSpacing(8)
+        top_metrics_row.addWidget(coverage_panel, 0)
+        top_metrics_row.addWidget(self._speed_summary_panel(), 1)
+        right_layout.addWidget(top_metrics, 2)
 
         speed_panel, speed_layout = self._panel("Speed by X Position", "⌁")
         speed_body = QHBoxLayout()
@@ -509,15 +572,6 @@ class FlangeResultDashboard(QWidget):
         speed_body.addWidget(selected_readout)
         speed_layout.addLayout(speed_body, 1)
         self.speed_graph.on_selection = self._update_speed_selection
-        if len(self.speeds):
-            speed_line = (f"MIN  {np.min(self.speeds):.1f} mm/s"
-                          f"　　 AVG  {np.mean(self.speeds):.1f} mm/s"
-                          f"　　 MAX  {np.max(self.speeds):.1f} mm/s")
-        else:
-            speed_line = "Segment speed unavailable · check product X trajectory data"
-        speed_stats = QLabel(speed_line)
-        speed_stats.setStyleSheet("color:#a9c0cb;font-size:10px;font-weight:700;")
-        speed_layout.addWidget(speed_stats)
         speed_panel.setMinimumHeight(300)
         right_layout.addWidget(speed_panel, 5)
 
