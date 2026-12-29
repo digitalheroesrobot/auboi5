@@ -73,10 +73,15 @@ def _runs(valid):
                 yield np.arange(start+1, start+count-1) % len(valid)
 
 
-def _arcs(back, basis, tilt, yaw, distance, fraction, surface, stop):
+def _arcs(back, basis, tilt, yaw, distance, fraction, surface, stop, toward=None):
     a, b = np.radians([tilt, yaw])
     theta = np.arange(120)*np.pi/60
     radial = np.stack((np.cos(theta), np.sin(theta)), axis=1)@basis.T
+    if toward is not None:
+        # Keep the wrist close to the shoulder on the far side. Restore the
+        # larger tilt near the transfer for clearance past the opposite rim.
+        blend = np.clip((radial@toward-.05)/.6, 0., 1.)
+        a = a + (np.radians(47)-a)*(blend**2*(3-2*blend))[:, None]
     normal = back["normal"]
     tangent = np.cross(normal, radial)
     axes = -np.cos(a)*normal - np.sin(a)*(np.cos(b)*radial + np.sin(b)*tangent)
@@ -167,7 +172,7 @@ def _coverage(points, normal, guide, directions, cosine, surface, stop):
     return owner
 
 
-def plan(vertices, faces, labels, backs, profile, event, stop, progress, result):
+def candidates(vertices, faces, labels, backs, profile, event, stop, progress, product, base):
     v, f = np.asarray(vertices), np.asarray(faces)
     normal = backs[0]["normal"]
     if len(backs) > 2 or (len(backs) == 2 and normal@backs[1]["normal"] > -.999):
@@ -181,17 +186,34 @@ def plan(vertices, faces, labels, backs, profile, event, stop, progress, result)
     points, ids, weights, _, _ = _triangle_samples(v, f, np.isin(labels, selected),
                                                   4., event, 24000, adaptive=True)
     cosine = np.cos(np.radians(float(profile["spray_cone_angle_deg"])/2))
-    best = None
-    for tilt, yaw, distance, fraction in ((47, 0, 110, .76), (35, 0, 110, .74),
+    delta = base[:3, 3]-product[:3, 3]-product[:3, :3]@np.mean(
+        [b["center"] for b in backs], axis=0)/1000
+    delta[0] = 0.  # carriage X is determined later by the moving search
+    toward = delta@product[:3, :3]
+    toward -= (toward@normal)*normal
+    adaptive = []
+    if np.linalg.norm(toward) > 1e-8:
+        toward /= np.linalg.norm(toward)
+        adaptive = [(25, 0, 100, .76)] + [(a, 0, 110, .76) for a in (25, 20, 15, 30)]
+    fixed = ((47, 0, 110, .76), (35, 0, 110, .74),
             (45, 0, 120, .30), (40, 30, 115, .72), (40, -30, 115, .72),
-            (50, 0, 100, .76), (35, 0, 130, .72)):
+            (50, 0, 100, .76), (35, 0, 130, .72))
+    fallback = None
+    offered = False
+    for tilt, yaw, distance, fraction in [*adaptive, *fixed]:
+        direction = toward if (tilt, yaw, distance, fraction) in adaptive else None
         stop()
         progress(f"[Flange back] {tilt}° tilt · {yaw}° yaw · {distance} mm")
-        groups = [_arcs(back, basis, tilt, yaw, distance, fraction, surface, stop)
+        groups = [_arcs(back, basis, tilt, yaw, distance, fraction, surface, stop, direction)
                   for back in backs]
         if not all(groups):
             continue
         arcs = [arc for group in groups for arc in group]
+        if direction is not None and len(arcs) == 2:
+            # Prefer joining the two ends nearest the selected robot.
+            for i, arc in enumerate(arcs):
+                if (arc[-1, :3]-arc[0, :3])@direction * (1 if i == 0 else -1) < 0:
+                    arcs[i] = arc[::-1]
         knots = _join(arcs, surface, stop)
         if knots is None:
             continue
@@ -212,19 +234,21 @@ def plan(vertices, faces, labels, backs, profile, event, stop, progress, result)
                                          directions[::3], cosine, surface, stop)
                 scores.append(100*weights[mask & (owner >= 0)].sum()/weights[mask].sum())
             owner[owner >= 0] *= 3
-            rank = (min(scores) >= 90, min(scores), -length)
-            if best is None or rank > best[0]:
-                best = rank, guide, owner, distance, (length, evaluate), scores, tilt, yaw, len(arcs)
-            if min(scores) >= 98:
-                break
-    if best is None:
-        raise ValueError("No continuous flange-back arc within CAD, gun and spray distance limits.")
-    _, guide, owner, distance, orbit, scores, tilt, yaw, count = best
-    covered = weights[owner >= 0].sum()
-    result.update(flange_back=True, back_coverage_percent=scores, tilt_deg=tilt, yaw_deg=yaw,
-        selected_area_mm2=weights.sum(), represented_area_mm2=covered,
-        sampled_coverage_percent=100*covered/weights.sum(), coverage_surface_mm=points,
-        coverage_owner_index=owner, coverage_face_ids=ids, coverage_weights_mm2=weights,
-        selected_surface_ids=selected, standoff_mm=distance)
-    return [dict(kind="flange", face_passes=count, nozzle_mm=guide, planar_orbit=orbit,
-                 spray_on=np.ones(len(guide), bool))], surface
+            covered = weights[owner >= 0].sum()
+            info = dict(flange_back=True, back_coverage_percent=scores, tilt_deg=tilt,
+                max_tilt_deg=47 if direction is not None else tilt, yaw_deg=yaw,
+                selected_area_mm2=weights.sum(), represented_area_mm2=covered,
+                sampled_coverage_percent=100*covered/weights.sum(), coverage_surface_mm=points,
+                coverage_owner_index=owner, coverage_face_ids=ids, coverage_weights_mm2=weights,
+                selected_surface_ids=selected, standoff_mm=distance)
+            route = dict(kind="flange", face_passes=len(arcs), nozzle_mm=guide,
+                         planar_orbit=(length, evaluate), spray_on=np.ones(len(guide), bool))
+            if min(scores) >= 90:
+                offered = True
+                yield [route], surface, info
+            elif fallback is None or min(scores) > min(fallback[2]["back_coverage_percent"]):
+                fallback = [route], surface, info
+    if not offered:
+        if fallback is None:
+            raise ValueError("No continuous flange-back arc within CAD, gun and spray distance limits.")
+        yield fallback

@@ -414,9 +414,16 @@ class FlangeScope(QDialog):
                   " · Gun clearance checked on guides · Coating coverage not evaluated")
         elif data.get("flange_back"):
             scores=" / ".join(f"{value:.2f}%" for value in data["back_coverage_percent"])
+            tilt=str(data["tilt_deg"])
+            if data.get("max_tilt_deg",data["tilt_deg"])!=data["tilt_deg"]:
+                tilt+=f"–{data['max_tilt_deg']}"
             label(f"{data['robot_name']} · Flange back · {data['rings']} arcs · "
-                  f"{data['tilt_deg']}° tilt · {data['yaw_deg']}° yaw · Nominal {data['standoff_mm']} mm"
+                  f"{tilt}° tilt · {data['yaw_deg']}° yaw · Nominal {data['standoff_mm']} mm"
                   f" · Sampled coverage per face {scores}")
+            search=data.get("back_search")
+            if search:
+                label(f"Motion trials {search['trials']} · Continuous IK {search['continuous']} · "
+                      f"Within joint and timing limits {search['certified']}")
         else:
             label(f"{data['robot_name']} · {data['rings']} rings · Standoff {data['standoff_mm']:.2f} mm"
                   f" · Sampled guide coverage {data['sampled_coverage_percent']:.2f}%"

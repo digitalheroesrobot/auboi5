@@ -63,3 +63,41 @@ class BackFaceTests(unittest.TestCase):
         self.assertLessEqual(np.max(np.linalg.norm(np.diff(x, axis=0),axis=1)/np.diff(t)),100.00001)
         np.testing.assert_allclose(np.linalg.det(rot), 1.)
         self.assertFalse(data["executable"])
+
+    def test_adaptive_tilt_depends_on_robot_side(self):
+        from core.flange_back import _arcs
+        back = dict(normal=np.array([0., 0., 1.]), center=np.zeros(3),
+                    inner=60., radius=110.)
+        with patch("core.flange_back._valid", return_value=True):
+            arc, = _arcs(back, np.eye(3)[:, :2], 25, 0, 100, .76, None,
+                         lambda: None, np.array([1., 0., 0.]))
+        tilt = np.degrees(np.arccos(-arc[:, 5]))
+        np.testing.assert_allclose(tilt[[0, 60, -1]], [47, 25, 47])
+        self.assertLess(np.max(abs(np.diff(tilt))), 3.)
+
+    def test_repair_clock_rechecks_reversed_motion(self):
+        from core.flange_back_motion import back_schedules
+        from core.side_motion import conveyor
+        motion = dict(workspace_x_min_m=0., workspace_x_max_m=3.,
+                      workspace_conveyor_speed_mm_s=30.)
+        curve = (100., lambda s: np.c_[s, s*0, s*0],
+                 lambda s: Rotation.identity(len(s)))
+        calls = []
+        def solve(model, pos, target, t, limits, stop):
+            if pos[0,0] < pos[-1,0]:
+                return
+            calls.append(t.copy())
+            yield np.zeros((len(t), 6)), None
+        def bounds(*args):
+            return None, dict(position_ok=True, dynamics_ok=len(calls)>1)
+        with patch("core.flange_back_motion.ranked", solve), \
+             patch("core.flange_back_motion.spline_bounds", bounds), \
+             patch("core.flange_back_motion.aimed_frames", lambda m,p,r,a:r), \
+             patch("core.flange_back_motion.demand", lambda t,q,l: np.full(len(t), 1.2)):
+            path = next(back_schedules(curve, np.eye(4), np.eye(4),
+                        (motion, 100., 350.), None, None, lambda: None, lambda line: None, {}))
+        self.assertGreater(len(calls[1]), len(calls[0]))
+        self.assertEqual(conveyor(path, np.eye(4), motion), 30.)
+        self.assertTrue(path["spray_on"].all())
+        self.assertFalse(path["executable"])
+        np.testing.assert_allclose(path["display_mm"][[0,-1],0], [100.,0.], atol=1e-9)

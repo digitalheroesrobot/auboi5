@@ -145,26 +145,44 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,spacing,event
         raise ValueError(f"Flange standoff {distance:g} mm · set at least 50 mm in Sprayer Settings")
     result=dict(status="FLANGE_INSPECTION",executable=False,attempts=[],motion=vertical_config[0],
                 robot_base=robot_base,robot_name=robot_name)
-    from core.flange_back import identify, plan
+    from core.flange_back import identify, candidates
     backs=identify(vertices,faces,labels,allowed,selected)
     if backs:
-        routes,surface=plan(vertices,faces,labels,backs,profile,event,stop,progress,result)
-        openings=[]
-    else:
-        surface=None
-        routes=circular_routes(vertices,faces,labels,allowed,selected,methods,profile,spacing,event,progress,
-                               inspection=result)
-        from core.flange_openings import bolt_openings
-        openings=bolt_openings(vertices,faces,labels,allowed,selected)
+        result.update(profile=dict(profile), requested_speed_mm_s=vertical_config[1],
+                      maximum_speed_mm_s=vertical_config[2], back_search=dict(trials=0, continuous=0, certified=0))
+        best=None
+        for routes,surface,info in candidates(vertices,faces,labels,backs,profile,event,stop,
+                                               progress,product,robot_base):
+            trial=dict(result,**info,rings=routes[0]["face_passes"],
+                       guides=[routes[0]["nozzle_mm"]],bolt_openings=0)
+            if min(info["back_coverage_percent"])<90:
+                trial["reason"]="Below 90% sampled coverage on a flange back"
+                return trial
+            try:
+                _inspect(trial,routes,vertices,faces,profile,[],product,robot_base,vertical_config,
+                         robot_name,event,stop,progress,info["standoff_mm"],back_surface=surface)
+            except (OSError,ImportError) as exc:
+                stop()
+                trial["reason"]=str(exc)
+                return trial
+            except (ValueError,RuntimeError) as exc:
+                stop()
+                trial["reason"]=str(exc)
+            if "at4" in trial or (trial.get("six") or {}).get("scene")=="UNAVAILABLE":
+                return trial
+            if best is None or ("trajectory" in trial and "trajectory" not in best):
+                best=trial
+        return best
+    routes=circular_routes(vertices,faces,labels,allowed,selected,methods,profile,spacing,event,progress,
+                           inspection=result)
+    from core.flange_openings import bolt_openings
+    openings=bolt_openings(vertices,faces,labels,allowed,selected)
     result.update(rings=sum(g["face_passes"] for g in routes),
                   guides=[g["nozzle_mm"] for g in routes])
-    if backs and min(result["back_coverage_percent"])<90:
-        result["reason"]="Below 90% sampled coverage on a flange back"
-        return result
     result["bolt_openings"]=len(openings)
     try:
         return _inspect(result,routes,vertices,faces,profile,openings,product,robot_base,vertical_config,
-                        robot_name,event,stop,progress,distance,back_surface=surface)
+                        robot_name,event,stop,progress,distance)
     except (ValueError,RuntimeError,OSError,ImportError) as exc:
         stop()
         result["reason"]=str(exc)
@@ -200,7 +218,13 @@ def _inspect(result,routes,vertices,faces,profile,openings,product,robot_base,ve
     options=dict(cavity=True,fixed_roll=bool(routes[0].get("fixed_roll"))) if cavity_surface is not None else {}
     if open_orbit:
         options["open_orbit"]=True
-    for path in schedules(curve,product,robot_base,vertical_config,model,limits(spec),stop,progress,meter,hole=hole,**options):
+    if back_surface is not None:
+        from core.flange_back_motion import back_schedules
+        paths=back_schedules(curve,product,robot_base,vertical_config,model,limits(spec),
+                             stop,progress,result)
+    else:
+        paths=schedules(curve,product,robot_base,vertical_config,model,limits(spec),stop,progress,meter,hole=hole,**options)
+    for path in paths:
         if not meter.unique(path):continue
         if hole or open_orbit:
             path["hole_guide"]=True
