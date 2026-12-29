@@ -7,11 +7,33 @@ import numpy as np
 
 from ui.flange_result_dashboard import (trajectory_segment_profile, trajectory_segment_speeds,
                                          quaternion_z_axes, flange_stage_statuses,
+                                         trajectory_speed_statistics,
                                          FlangeResultDashboard)
 from core.flange_auto import save_inspection
 
 
 class FlangeResultDashboardDataTests(unittest.TestCase):
+    def test_speed_statistics_match_graph_footer_values(self):
+        path = {
+            "display_mm": np.array([
+                [0., 0., 0.], [3., 0., 0.], [3., 4., 0.], [3., 4., 12.]
+            ]),
+            "time_s": np.array([0., 1., 3., 6.]),
+            "origin_x_mm": np.array([0., 10., 20., 30.]),
+        }
+        minimum, average, maximum = trajectory_speed_statistics(path)
+        self.assertAlmostEqual(minimum, 2.0)
+        self.assertAlmostEqual(average, (3.0 + 2.5 + 4.0) / 3.0)
+        self.assertAlmostEqual(maximum, 4.0)
+
+    def test_speed_statistics_return_empty_values_without_valid_segments(self):
+        path = {
+            "display_mm": np.array([[0., 0., 0.], [1., 0., 0.]]),
+            "time_s": np.array([0., 0.]),
+            "origin_x_mm": np.array([0., 1.]),
+        }
+        self.assertEqual(trajectory_speed_statistics(path), (None, None, None))
+
     def test_product_relative_segment_speeds(self):
         path = {
             "display_mm": np.array([[0., 0., 0.], [3., 0., 0.], [3., 4., 0.]]),
