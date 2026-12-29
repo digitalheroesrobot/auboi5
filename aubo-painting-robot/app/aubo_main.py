@@ -171,6 +171,10 @@ class AuboWindow(MainWindow):
             data = dict(profile=dict(self._get_current_spray_parameters()["sprayer_profile"]),
                         motion=workspace_motion_settings(self.world_robot_settings), links=links,
                         labels=labels, allowed=allowed, selected=selected)
+            from core.cell_plan import context_key, make_plan
+            key = context_key(ctx,data["profile"],data["motion"])
+            data.update(history=[r for r in self._f6_history if r["context"]==key],
+                        requested=float(self.robot_settings["painting_speed_mm_s"]))
             dialog = QDialog(self)
             dialog.setWindowTitle("F6 · Three-robot paintable areas")
             dialog.resize(1200, 800)
@@ -182,18 +186,19 @@ class AuboWindow(MainWindow):
                 r = view.report
             finally:
                 dialog.deleteLater()
-            if r is None or np.any(r["owner_index"] < 0):
+            if r is None:
                 return
             bases = saved_bases(WORKSPACE)
             if not np.array_equal(r["bases"], np.stack([bases[s] for s in STATIONS])):
                 raise ValueError("Robot placement changed. Repeat the comparison.")
-            proposed = {int(p): (STATIONS[int(i)],) for p,i in zip(r["patch_ids"], r["owner_index"])}
+            proposed, plan = make_plan(r,ctx,data["profile"],data["motion"])
             if set(proposed) != selected or not self._painting_area_editable():
                 raise ValueError("Incomplete assignment or changed scene")
             if self.painting_area_assignments and QMessageBox.question(
                     self, "Replace assignments", "Replace existing manual and shared assignments with this proposal?",
                     QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
                 return
+            self._f6_plan = plan if plan["patches"] else None
             self.painting_area_assignments = proposed
             self.stage_completed[STAGE_SURFACE_IDENTIFICATION] = False
             self._atx_handoff = self._confirmed_x_export_state = None

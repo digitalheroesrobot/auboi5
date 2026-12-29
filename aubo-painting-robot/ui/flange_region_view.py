@@ -52,7 +52,7 @@ class RegionView(QWidget):
         if self.cell:
             from PySide6.QtWidgets import QComboBox
             self.layer = QComboBox()
-            self.layer.addItems(["Combined", "Assignments", "Robot 1", "Robot 2", "Robot 3", "Split preview"])
+            self.layer.addItems(["Combined", "Assignments", "Robot 1", "Robot 2", "Robot 3", "Split assignments"])
             self.layer.currentIndexChanged.connect(self.draw_cell)
             bar.addWidget(self.layer)
             self.apply = QPushButton("Apply assignments")
@@ -151,7 +151,10 @@ class RegionView(QWidget):
                                spacing_requested_mm=self.spacing.value())
             self.draw_cell()
             self.save_button.setEnabled(True)
-            self.apply.setEnabled(not np.any(report["owner_index"] < 0))
+            assigned = report["draft_owner_index"] >= 0
+            self.apply.setEnabled(set(report["patch_ids"][assigned]) == set(report["patch_ids"]))
+            if report["pending_mm2"] > 0:
+                self.layer.setCurrentIndex(5)
             return
         faces = np.asarray(self.ctx["faces"], int)
         mesh = pv.PolyData(preview_world_points(self.ctx["vertices"], product),
@@ -230,11 +233,18 @@ class RegionView(QWidget):
             self.plot.camera_position = camera
         area = r["draft_load_mm2"] if mode == 5 else r["load_mm2"]
         loads = " · ".join(f"R{i+1} {a:,.1f}" for i,a in enumerate(area))
-        label = "Split preview only" if mode == 5 else "Whole groups"
+        label = "Split assignments" if mode == 5 else "Whole groups"
         advice = ("Preview only. Apply whole groups in Surface Identification." if self.data.get("comparison_only")
-                  else "Resolve pending groups before applying. Run F6 for each robot.")
+                  else "Apply uses split assignments. Red points excluded. Run F6 per robot.")
+        if "estimated_active_s" in r:
+            advice += " Estimated F6 active time R1/R2/R3 " + " / ".join(
+                f"{s:.2f}s" for s in r["estimated_active_s"]) + f" · conveyor {r['conveyor_window_s']:.2f}s"
+            advice += " · peak active {:.2f} → {:.2f}s · estimated overrun {:.2f}s (transfers excluded)".format(
+                max(r["baseline_active_s"]),max(r["estimated_active_s"]),max(r["estimated_overrun_s"]))
+        else:
+            advice += " Area balancing until all three robots have compatible F6 timings."
         self.status.setText(
             f"Total {w.sum():,.1f} · Union {r['union_mm2']:,.1f} · Shared across X {r['overlap_mm2']:,.1f} · "
             f"No pass {r['missing_mm2']:,.1f} mm²\n{label} (mm²) · {loads} · "
-            f"Whole groups pending {r['pending_mm2']:,.1f}. "
+            f"Area requiring split or review {r['pending_mm2']:,.1f}. "
             + advice)

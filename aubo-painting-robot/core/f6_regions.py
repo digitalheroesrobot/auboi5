@@ -88,7 +88,15 @@ class Regions:
         self.spatial={}
         order=np.argsort(self.faces)
         ids,start=np.unique(self.faces[order],return_index=True)
-        self.index=dict(zip(ids,np.split(order,start[1:])))
+        # Uniform triangles need a direct lookup, only mixed ones need a tree.
+        self.uniform=np.zeros(len(f),bool)
+        self.mixed=np.zeros(len(f),bool)
+        if len(ids):
+            flags=ok[order]
+            self.uniform[ids]=np.logical_and.reduceat(flags,start)
+            self.mixed[ids]=np.logical_or.reduceat(flags,start) & ~self.uniform[ids]
+            ends=np.r_[start[1:],len(order)]
+            self.index={ids[i]:order[start[i]:ends[i]] for i in np.flatnonzero(self.mixed[ids])}
         self.positions=positions
         self.tangent=np.tan(np.radians(profile["spray_cone_angle_deg"]/2))
         self.reject=None
@@ -111,16 +119,21 @@ class Regions:
 
     def contains(self,points,faces):
         # Restrict nearest quadrature classification to the SAME CAD triangle.
+        faces=np.asarray(faces,int)
+        points=np.asarray(points,float)
         out=np.zeros(len(points),bool)
-        order=np.argsort(faces)
+        valid=np.flatnonzero((faces>=0)&(faces<len(self.uniform)))
+        out[valid]=self.uniform[faces[valid]]
+        mixed=valid[self.mixed[faces[valid]]]
+        order=mixed[np.argsort(faces[mixed])]
         unique,starts=np.unique(faces[order],return_index=True)
         for face,where in zip(unique,np.split(order,starts[1:])):
-            rows=self.index.get(face)
-            if rows is None:
-                continue
+            rows=self.index[face]
             if face not in self.spatial:
                 self.spatial[face]=cKDTree(self.points[rows])
             out[where]=self.ok[rows[self.spatial[face].query(points[where])[1]]]
+        if getattr(self,"partition",None) is not None:
+            out &= self.partition.contains(points,faces)
         return out
 
     def hits(self,surface,xyz,axes,distance,stop):
@@ -204,7 +217,7 @@ class Regions:
 
 
 def run(analyser,kind,view,vertices,faces,labels,allowed,selected,methods,profile,
-        spacing,event,progress,*,product,robot_base,vertical_config,robot_name):
+        spacing,event,progress,*,product,robot_base,vertical_config,robot_name,cell_plan=None):
     from core.cavity_selection import interior
     v,f,labels,allowed=map(np.asarray,(vertices,faces,labels,allowed))
     def stop():
@@ -227,12 +240,24 @@ def run(analyser,kind,view,vertices,faces,labels,allowed,selected,methods,profil
     xs=stations(v,f[target],robot_base,product,vertical_config[0])
     report,ok=assess(ctx,data,xs,event,progress)
 
+    from core.cell_plan import Partition, context_key
+    key = context_key(ctx,profile,vertical_config[0])
+    partition = None
+    if cell_plan and cell_plan["patches"]:
+        partition = Partition(cell_plan, labels, robot_name, report, key)
+        if kind=="large_opening" and partition.split[original].any() and not partition.split[target].any():
+            raise ValueError("Split entrance cannot authorize unsampled interior walls. Assess the interior first.")
+        ok = ok & partition.contains(report["points_mm"], report["face_ids"])
+        progress(f"[F6] {int(ok.sum())} passing samples inside assigned subregions")
     region=Regions(kind,report,ok,v,f,xs,profile)
+    region.partition=partition
     progress(f"[F6] {ok.sum()}/{len(ok)} passing samples · {len(region.components)} connected face regions")
     region.selection=dict(original_faces=original,original_mm2=float(area),robot=robot_name,
                           conveyor=vertical_config[0]["workspace_conveyor_speed_mm_s"])
     progress(f"[F6] Robot point checks · {report['weights_mm2'][ok].sum():,.1f} mm² of {report['selected_area_mm2']:,.1f} mm² assessed")
     region.requested=float(vertical_config[1])
+    region.selection.update(context=key,model=report["model_sha256"],signature=report["workplace_sha256"],
+                            target_patches=sorted(map(int,selected)),requested=region.requested)
     token=current.set(region)
     try:
         if not ok.any():

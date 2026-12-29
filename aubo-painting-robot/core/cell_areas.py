@@ -7,7 +7,7 @@ from core.f6_regions import merge, stations
 from core.paintable_area import inspect_positions
 
 
-def allocate(patches, weights, passed, links):
+def allocate(patches, weights, passed, links, timing=None):
     """Keep attached surfaces together. Never hide a required split or a gap."""
     patches = np.asarray(patches, int)
     weights = np.asarray(weights, float)
@@ -41,6 +41,29 @@ def allocate(patches, weights, passed, links):
     # Process constrained and large groups first. Area is a load proxy, not time.
     owner = np.full(len(patches), -1, int)
     loads = np.zeros(3)
+    if timing is not None:
+        rates, release, horizon = timing
+        active = np.zeros(3)
+        finish = np.zeros(3)
+        jobs = []
+        for n, neg_area, root, idx, options in tasks:
+            if n:
+                start = np.min(release[:,idx],axis=1)
+                jobs.append((n,neg_area,root,idx,options,start))
+        # First reserve mandatory work, then assign flexible groups by forecast
+        # overrun, peak active time and completion on the shared conveyor clock.
+        for _, neg_area, _, idx, options, start in sorted(jobs):
+            def score(i):
+                seconds = -neg_area*rates[i]
+                end = max(start[i],finish[i])+seconds
+                return (max(0.,end-horizon), max(active.max(),active[i]+seconds),
+                        max(finish.max(),end), active[i]+seconds, i)
+            i = min(options,key=score)
+            owner[idx] = i
+            loads[i] -= neg_area
+            active[i] -= neg_area*rates[i]
+            finish[i] = max(start[i],finish[i])-neg_area*rates[i]
+        return owner, loads
     for _, neg_area, _, idx, options in sorted(tasks):
         if len(options):
             choice = options[np.argmin(loads[options])]
@@ -60,7 +83,7 @@ def allocate(patches, weights, passed, links):
     return owner, loads
 
 
-def split_preview(patches, weights, passed, owner, loads):
+def split_preview(patches, weights, passed, owner, loads, timing=None):
     """Keep each patch's identical candidate sets together in the draft."""
     draft, area = owner.copy(), loads.copy()
     code = np.array([1, 2, 4]) @ passed
@@ -73,7 +96,13 @@ def split_preview(patches, weights, passed, owner, loads):
     groups = np.split(eligible[order], np.flatnonzero(np.diff(inverse[order]))+1)
     for rows in sorted(groups, key=lambda i: (passed[:, i[0]].sum(), -weights[i].sum())):
         options = np.flatnonzero(passed[:, rows[0]])
-        robot = options[np.argmin(area[options])]
+        if timing is None:
+            robot = options[np.argmin(area[options])]
+        else:
+            rates, release, horizon = timing
+            demand = (area[options]+weights[rows].sum())*rates[options]
+            end = release[np.ix_(options,rows)].min(axis=1)+demand
+            robot = options[np.lexsort((end,demand,np.maximum(end-horizon,0.)))[0]]
         draft[rows] = robot
         area[robot] += weights[rows].sum()
     return draft, area
@@ -86,6 +115,7 @@ def compare(ctx, data, _x, event, progress):
     mask = np.asarray(data["allowed"], bool) & np.isin(data["labels"], list(data["selected"]))
     if not mask.any():
         raise ValueError("No approved surfaces")
+    cache = {}
     reference = None
     masks, signatures, traces = [], [], {}
     for name in STATIONS:
@@ -93,7 +123,7 @@ def compare(ctx, data, _x, event, progress):
             raise RuntimeError("Cell analysis cancelled")
         xs = stations(v, f[mask], bases[name], ctx["product"], data["motion"])
         progress(f"{name} · product X (mm) {np.round(xs, 2)}")
-        config = dict(data, robot_name=name, robot_base=bases[name])
+        config = dict(data, _geometry_cache=cache, robot_name=name, robot_base=bases[name])
         scans = [item[3] for item in inspect_positions(ctx, config, xs, event,
                  lambda line: progress(f"{name} · {line}"))]
         if len(scans) != len(xs):
@@ -121,8 +151,33 @@ def compare(ctx, data, _x, event, progress):
         raise RuntimeError("Cell analysis cancelled")
     passed = np.stack(masks)
     w = reference["weights_mm2"]
-    owner, loads = allocate(reference["patch_ids"], w, passed, data["links"])
-    draft, draft_loads = split_preview(reference["patch_ids"], w, passed, owner, loads)
+    from core.cell_plan import workload, forecast, objective
+    motion = data["motion"]
+    rates = workload(data.get("history",[]),dict(model_sha256=reference["model_sha256"],
+                    workplace_sha256=signatures), motion, data.get("requested"))
+    speed = float(motion["workspace_conveyor_speed_mm_s"])
+    timing = None
+    if speed>0 and np.isfinite(rates).all() and (rates>0).all():
+        lo = 1000*motion["workspace_x_min_m"]
+        horizon = (1000*motion["workspace_x_max_m"]-lo)/speed
+        first = np.stack([np.where(traces[name+"_passes"],traces[name+"_x_mm"][:,None],
+                                   np.inf).min(axis=0) for name in STATIONS])
+        timing = rates, (first-lo)/speed, horizon
+    owner, loads = allocate(reference["patch_ids"], w, passed, data["links"],timing)
+    draft, draft_loads = split_preview(reference["patch_ids"], w, passed, owner, loads,timing)
+    traces["seconds_per_mm2"] = rates
+    if timing is not None:
+        # Do not trade a good area plan for a slower time-based candidate.
+        base, base_area = allocate(reference["patch_ids"],w,passed,data["links"])
+        base_draft, base_draft_area = split_preview(reference["patch_ids"],w,passed,base,base_area)
+        before = forecast(base_draft,w,timing)
+        after = forecast(draft,w,timing)
+        if objective(before) < objective(after):
+            owner, loads, draft, draft_loads = base, base_area, base_draft, base_draft_area
+            after = before
+        traces.update({"baseline_"+k:v for k,v in before.items()})
+        traces.update({"estimated_"+k:v for k,v in after.items()})
+        traces["conveyor_window_s"] = horizon
     count = passed.sum(axis=0)
     report = dict(traces, draft_owner_index=draft, draft_load_mm2=draft_loads, stations=np.array(STATIONS), bases=np.stack([bases[s] for s in STATIONS]),
                   workplace_sha256=np.array(signatures), passed=passed, owner_index=owner,

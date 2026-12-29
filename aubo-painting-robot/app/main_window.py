@@ -637,6 +637,8 @@ class MainWindow(QMainWindow):
 
         self.patch_inspection = {}
         self.painting_area_assignments = {}
+        self._f6_plan = None
+        self._f6_history = []
         self.patch_row_widgets = {}
         self.selected_patch_id = None
 
@@ -3170,10 +3172,14 @@ class MainWindow(QMainWindow):
             )
         )
 
-    def _robot_paintable_mask(self, labels, allowed):
+    def _robot_paintable_mask(self, labels, allowed, *, f6=False):
         from core.painting_geometry import robot_painting_mask
         eligible=self._eligible_painting_areas()
         owners={p:r for p,r in self.painting_area_assignments.items() if p in eligible}
+        plan = getattr(self,"_f6_plan",None)
+        if plan and not f6:
+            # Whole-patch tools cannot represent shared subregions.
+            allowed = np.asarray(allowed,bool) & ~np.isin(labels,plan["patches"])
         return robot_painting_mask(labels,allowed,owners,self.selected_robot)
 
     def _toggle_selected_surface(self, patch_id):
@@ -3214,6 +3220,9 @@ class MainWindow(QMainWindow):
         if updated==self.painting_area_assignments:
             self.status_bar.showMessage("The selected surfaces already have this assignment.",8000)
             return
+        if self._f6_plan and set(self._f6_plan["patches"]).intersection(changed):
+            from core.cell_plan import manual_override
+            self._f6_plan = manual_override(self._f6_plan,changed)
         self.painting_area_assignments=updated
         self.stage_completed[STAGE_SURFACE_IDENTIFICATION]=False
         self._atx_handoff=None
@@ -3257,7 +3266,9 @@ class MainWindow(QMainWindow):
             path.parent.mkdir(parents=True,exist_ok=True)
             temporary=path.with_suffix(".tmp")
             temporary.write_text(json.dumps({"schema_version":2,"mesh_sha256":fingerprint,
-                "assignments":self.painting_area_assignments},indent=2),encoding="utf-8")
+                "assignments":self.painting_area_assignments,
+                "f6_plan":getattr(self,"_f6_plan",None),
+                "f6_history":getattr(self,"_f6_history",[])},allow_nan=False),encoding="utf-8")
             temporary.replace(path)
         except Exception as exc:
             self.status_bar.showMessage(f"PAINTING AREA SAVE FAILED: {exc}",15000)
@@ -3269,6 +3280,8 @@ class MainWindow(QMainWindow):
                 data=json.loads(path.read_text(encoding="utf-8"))
                 if data.get("mesh_sha256")==fingerprint:
                     from core.painting_geometry import assigned_robots
+                    self._f6_plan = data.get("f6_plan")
+                    self._f6_history = data.get("f6_history",[])
                     self.painting_area_assignments={int(p):assigned_robots(r) for p,r in data["assignments"].items()
                         if int(p) in self.patch_inspection and assigned_robots(r)}
         except Exception as exc:
@@ -3708,6 +3721,8 @@ class MainWindow(QMainWindow):
 
         self.patch_inspection = {}
         self.painting_area_assignments = {}
+        self._f6_plan = None
+        self._f6_history = []
         self.patch_row_widgets = {}
         self.selected_patch_id = None
 
@@ -7693,7 +7708,7 @@ class MainWindow(QMainWindow):
             from core.standard_waypoints import preview_world_camera
             from ui.world_robot_settings import _pose_matrix
             labels=np.asarray(self.current_stage1_result["patch_labels"],int)
-            allowed=self._robot_paintable_mask(labels,(np.asarray(self.current_stage2_result["face_status_labels"])==FACE_PAINTABLE_CANDIDATE)&(labels>=0))
+            allowed=self._robot_paintable_mask(labels,(np.asarray(self.current_stage2_result["face_status_labels"])==FACE_PAINTABLE_CANDIDATE)&(labels>=0),f6=True)
             vertices=np.asarray(self.current_mesh.vertices,float).copy()
             faces=np.asarray(self.current_mesh.faces,int).copy()
             if not np.any(allowed):
@@ -7771,7 +7786,8 @@ class MainWindow(QMainWindow):
         kind="large_opening" if cavity_view is not None else "hole" if hole_views is not None else "flange" if flange else "visible_side"
         worker=OperationWorker(run,analyse,kind,cavity_view,vertices,faces,labels,allowed,selected,methods,profile,spacing,
                                self._standard_cancel_event,lambda line:self._worker.progress.emit(line),product=product,robot_base=robot_base,
-                               vertical_config=vertical_config,robot_name=self.selected_robot)
+                               vertical_config=vertical_config,robot_name=self.selected_robot,
+                               cell_plan=getattr(self,"_f6_plan",None))
         worker.progress.connect(self._standard_progress_dialog.update_progress)
         worker.succeeded.connect(self._standard_target_preview_completed)
         worker.failed.connect(self._standard_waypoints_failed)
@@ -7793,6 +7809,12 @@ class MainWindow(QMainWindow):
                     or self.active_stage!=STAGE_SPRAY_TRAJECTORY
                     or not np.allclose(context["product"],self._product_world_transform_m())):
                 raise ValueError("Product or robot changed during target generation; run again.")
+            if "phase2" in result and result.get("at4"):
+                from core.cell_plan import measurement
+                record = measurement(result)
+                if record is not None:
+                    self._f6_history = [r for r in self._f6_history if r!=record][-255:] + [record]
+                    self._save_painting_areas()
             if result.get("status")=="F6_REGIONS_ONLY":
                 from ui.side_scope import show_regions
                 show_regions(self,context,result)

@@ -64,9 +64,10 @@ def solve_point(point, normal, axes, distance, product, base, ik, seeds,
 
 
 def _candidates(point, normal, axes, distance, product, base, ik, seeds,
-                stop, failures, check=True, proposal=None):
+                stop, failures, check=True, proposal=None, local=None):
     """Suspend only at collision checks. Resume each row in its own seed order."""
-    local = np.linalg.inv(_pose(base)) @ _pose(product)
+    if local is None:
+        local = np.linalg.inv(_pose(base)) @ _pose(product)
     rotation = local[:3, :3]
     target = rotation @ (point / 1000.) + local[:3, 3]
     facing = float(-(rotation @ normal) @ target / max(np.linalg.norm(target), 1e-12))
@@ -187,7 +188,7 @@ def live_regions(scene, model, robot, product, payload, stop, *, batch=None, bac
         for i,row in enumerate(chunk):
             worker = _candidates(np.array(row["point"]),np.array(row["normal"]),
                                  np.array(row["axes"]),distance,product,robot,model,seeds,
-                                 stop,Counter(row["failures"]),proposal=starts.get(i))
+                                 stop,Counter(row["failures"]),proposal=starts.get(i),local=local)
             pending.append((begin+i,worker,None))
         while pending:
             active = []
