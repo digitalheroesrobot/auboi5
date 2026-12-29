@@ -2359,12 +2359,6 @@ class MainWindow(QMainWindow):
         self.atx_load_button.clicked.connect(self._load_atx_result)
         self.atx_load_button.hide()
         action_layout.addWidget(self.atx_load_button)
-        self.standard_waypoint_report_button = QPushButton("WAYPOINT GENERATION REPORT")
-        self.standard_waypoint_report_button.setObjectName("SecondaryButton")
-        self.standard_waypoint_report_button.setToolTip("Reopen the latest completed generation results, progress log and X coverage graph.")
-        self.standard_waypoint_report_button.clicked.connect(self._open_standard_waypoint_report)
-        self.standard_waypoint_report_button.hide()
-        action_layout.addWidget(self.standard_waypoint_report_button)
         self.stop_standard_waypoints_button = QPushButton("CANCEL WAYPOINT GENERATION")
         self.stop_standard_waypoints_button.clicked.connect(self._cancel_standard_waypoints)
         self.stop_standard_waypoints_button.hide()
@@ -4439,7 +4433,6 @@ class MainWindow(QMainWindow):
         self.atx_load_button.setVisible(route_page and self.selected_robot in ("robot1","robot2","robot3"))
         self.atx_load_button.setEnabled(route_page and self.selected_robot in ("robot1","robot2","robot3")
             and not self._operation_running and self._stage_available(STAGE_SPRAY_TRAJECTORY))
-        self._refresh_standard_waypoint_report_button()
         self.standard_waypoints_button.setEnabled(route_page and not self._operation_running
             and self._stage_available(STAGE_SPRAY_TRAJECTORY))
         self.import_route_csv_button.setEnabled(
@@ -5004,8 +4997,6 @@ class MainWindow(QMainWindow):
             )
             return
 
-        self._last_standard_waypoint_report=None
-        self._standard_report_mesh=None
         self._clear_recorded_spray_group_selection()
         self.current_mesh = mesh
         self.current_stl_path = selected_path
@@ -7822,8 +7813,6 @@ class MainWindow(QMainWindow):
                 self.status_bar.showMessage("F · Through 6-9 · Simulation only",15000)
                 return
             # Keep the full target set separately; it is never a motion route.
-            self._last_standard_target_preview=(context,result)
-            self._refresh_standard_waypoint_report_button()
             from ui.standard_target_preview import StandardTargetPreview
             dialog=StandardTargetPreview(context["vertices"],context["faces"],context["product"],
                 context["camera"],context["robot"],result,self)
@@ -7935,55 +7924,6 @@ class MainWindow(QMainWindow):
         else:
             self.status_bar.showMessage("STANDARD WAYPOINT GENERATION CANCELLED")
 
-    def _refresh_standard_waypoint_report_button(self):
-        button=getattr(self,"standard_waypoint_report_button",None)
-        if button is None:
-            return
-        preview=getattr(self,"_last_standard_target_preview",None)
-        available=((getattr(self,"_last_standard_waypoint_report",None) is not None
-                   and getattr(self,"_standard_report_mesh",None) is self.current_mesh)
-                   or (preview is not None and preview[0]["mesh"] is self.current_mesh
-                       and preview[0]["robot"]==self.selected_robot))
-        button.setVisible(self.active_stage in (STAGE_SPRAY_TRAJECTORY,STAGE_SPRAY_SIMULATION))
-        button.setEnabled(available and not self._operation_running)
-
-    def _remember_standard_waypoint_report(self,mesh,result,report):
-        # Keep only the lightweight report/curve data, not the full CAD,
-        # generated guide geometry or mutable append dialog.
-        self._last_standard_waypoint_report=dict(
-            report=tuple(str(line) for line in report),
-            progress_log=str(getattr(self,"_standard_progress_log","")),
-            world_x_groups=copy.deepcopy({str(g):info for g,info in result.get("world_x_groups",{}).items()}),
-            group_ids=tuple(sorted({str(g) for g in result.get("surface_groups",{}).values()}
-                                   |{str(g) for g in result.get("group_coverage",{})},key=int)),
-        )
-        self._standard_report_mesh=mesh
-        self._refresh_standard_waypoint_report_button()
-
-    def _open_standard_waypoint_report(self):
-        if self._operation_running:return
-        snapshot=getattr(self,"_last_standard_waypoint_report",None)
-        checked=(snapshot is not None and getattr(self,"_standard_report_mesh",None) is self.current_mesh)
-        preview=getattr(self,"_last_standard_target_preview",None)
-        nominal=(preview is not None and preview[0]["mesh"] is self.current_mesh
-                 and preview[0]["robot"]==self.selected_robot)
-        if nominal and checked:
-            choice,ok=QInputDialog.getItem(self,"Waypoint generation report","Choose report",
-                ["Complete nominal waypoint preview","Checked route report"],0,False)
-            if not ok:return
-            nominal=choice.startswith("Complete")
-        if nominal:
-            context,result=preview
-            from ui.standard_target_preview import StandardTargetPreview
-            # Historical preview is display-only; use Generate Standard
-            # Waypoints again to start a fresh checked job after edits.
-            dialog=StandardTargetPreview(context["vertices"],context["faces"],context["product"],
-                context["camera"],context["robot"],result,self,allow_continue=False)
-            dialog.exec()
-        elif checked:
-            from ui.standard_coverage_graph import StandardWaypointHistoryDialog
-            StandardWaypointHistoryDialog(snapshot,self).exec()
-
     def _standard_waypoints_completed(self,result):
         from core.standard_drafts import draft_route_records
         from core.trajectory_csv_import import append_route_records
@@ -8023,7 +7963,6 @@ class MainWindow(QMainWindow):
                     +" · Geometric filter: "+str(result.get("geometry_filter",{}))
                     +("\n"+"\n".join(internal_reasons) if internal_reasons else "")
                     +(f"\nWorld X candidate archive: {archive_path}" if archive_path else ""))
-                self._remember_standard_waypoint_report(mesh,result,[message])
                 raise ValueError(message)
             total=sum(len(s["points"]) for s in strokes)
             controls=sum(len(s["control_indices"]) for s in strokes)
@@ -8135,7 +8074,6 @@ class MainWindow(QMainWindow):
             else:
                 report.append("Numerical screening unavailable: "+result.get("screen_error","not attempted"))
             report.append("Sample counts are not coating coverage. Unresolved samples are not proven unreachable.")
-            self._remember_standard_waypoint_report(mesh,result,report)
             from ui.standard_waypoints_dialog import StandardWaypointReport
             dialog=StandardWaypointReport(np.asarray(mesh.vertices)*factor,np.asarray(mesh.faces),
                 result,robot,report,self,world_product=product,camera=camera,robot_bases=robots,
