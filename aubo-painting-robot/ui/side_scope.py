@@ -559,7 +559,7 @@ class FlangeScope(QDialog):
         """Use the dedicated large-format dashboard for generated flange paths only."""
         from PySide6.QtWidgets import QHBoxLayout
         from ui.flange_result_dashboard import FlangeResultDashboard
-        self.setWindowTitle("F6 · Flange Painting Simulation — Automatic Trajectory Result")
+        self.setWindowTitle("Flange Painting Simulation — Automatic Trajectory Result")
         screen=self.screen()
         if screen is not None:
             available=screen.availableGeometry()
