@@ -44,7 +44,9 @@ class InspectionFiles(QDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         self.relocate = QCheckBox("Allow automatic repositioning of loaded Hole and Flange NPZ files",self)
-        if kinds == {"visible_side","hole","flange"}:
+        if kinds == {"large_opening","hole","flange"}:
+            self.relocate.setToolTip("Load all three inspections. Big Hole stays fixed. Hole and Flange are checked at new positions.")
+        if kinds in ({"visible_side","hole","flange"}, {"large_opening","hole","flange"}):
             grid.addWidget(self.relocate,5,0,1,4)
         else:
             self.relocate.hide()

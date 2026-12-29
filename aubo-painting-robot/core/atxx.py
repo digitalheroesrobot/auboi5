@@ -38,7 +38,7 @@ def schedules(bank, speed, vmax, tried):
             if ids not in tried:
                 scores = [v for c in plan for v in c["coverage"].values()]
                 # Prefer coverage, then allow headroom for AT5 acceleration ramps.
-                rank = (-min(scores), -sum(scores), max(0., load - .65), gap, ids)
+                rank = (-min(scores, default=0.), -sum(scores), max(0., load - .65), gap, ids)
                 results.append((rank, plan))
             return
         for j, dt, ratio in successors[path[-1]]:
@@ -257,15 +257,20 @@ def generate(ctx, robot, mask, parent, cancel, progress):
     if not np.isfinite([lo, hi, speed, requested, maximum]).all() or not (
             lo < hi and speed > 0 and 0 < requested <= maximum):
         raise ValueError("Invalid workspace or speed settings")
-    work = station.tasks(ctx, robot, mask, stop)
+    work = station.tasks(ctx, robot, mask, stop, allow_open_orbit=True)
     from core import atxx_saved
     ctx = atxx_saved.prepare_side(ctx, mask, work, progress)
     stop()
     fixed = ctx.get("atxx_files") or {}
-    if set(work)=={"visible_side","hole","flange"} and ctx.get("atxx_relocate"):
+    opening_anchor = (set(work)=={"large_opening","hole","flange"} and ctx.get("atxx_relocate"))
+    if opening_anchor and set(fixed) != set(work):
+        raise ValueError("Load all three inspections to reposition around Big Hole, or uncheck automatic repositioning.")
+    if opening_anchor or (set(work)=={"visible_side","hole","flange"} and ctx.get("atxx_relocate")):
         fixed = {k:v for k,v in fixed.items() if k not in ("hole","flange")}
     automatic = (set(work) == {"visible_side","hole","flange"}
                  and set(fixed) <= {"visible_side"})
+    if opening_anchor:
+        progress("ATXX · Big Hole fixed · recheck Hole and Flange at new conveyor positions")
     if automatic:
         progress("ATXX · parallel independent F6 · reuse verified TCP paths · side last")
     if "visible_side" in work and ("hole" in work or "flange" in work):
@@ -305,6 +310,11 @@ def generate(ctx, robot, mask, parent, cancel, progress):
             from core import atxx_auto
             attempts = dict.fromkeys(bank,0)
             def trials():
+                if opening_anchor:
+                    yield atxx_auto.original, dict.fromkeys(bank,(lo,hi))
+                    for b in atxx_auto.around_opening(root,bank,lo,hi,speed,requested,vmax):
+                        yield atxx_auto.relocated,b
+                    return
                 if automatic:
                     for i,b in enumerate(atxx_auto.batches(root,bank,fixed,lo,hi,speed,requested,vmax)):
                         yield (atxx_auto.original if i==0 else atxx_auto.relocated),b

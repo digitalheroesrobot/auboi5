@@ -7405,7 +7405,8 @@ class MainWindow(QMainWindow):
                     return
                 if atxx:
                     mask=target_allowed & np.isin(labels,list(dialog.selected()))
-                    return self._generate_station_f6(atxx_mask=mask, bore_views=dialog.selected_hole_entry_views())
+                    return self._generate_station_f6(atxx_mask=mask, bore_views=dialog.selected_hole_entry_views(),
+                                                     opening_views=dialog.opening_views)
                 return self._start_side_scope(vertices,faces,labels,target_allowed,dialog.selected(),
                     dialog.selected_methods(),product,robot,**dialog.f6_options)
             else:
@@ -7994,7 +7995,7 @@ class MainWindow(QMainWindow):
             self.status_bar.showMessage(f"ATX · {len(results)} GROUP(S) SAVED · "
                 f"X={target[0,3]:.6f} m · CAD ROUTE READY · AT2 REQUIRED",15000)
 
-    def _generate_station_f6(self, *, integrated=False, atxx_mask=None, bore_views=None):
+    def _generate_station_f6(self, *, integrated=False, atxx_mask=None, bore_views=None, opening_views=None):
         if (self._operation_running or self.active_stage != STAGE_SPRAY_TRAJECTORY
                 or self.current_mesh is None or not self._source_unit_ready()):
             return
@@ -8051,6 +8052,7 @@ class MainWindow(QMainWindow):
                 ctx["atxx_relocate"] = picker.relocate.isChecked()
                 picker.deleteLater()
                 ctx["bore_views"] = bore_views
+                ctx["opening_views"] = opening_views or {}
             self._start_operation_ui(f"{robot.upper()} · ATXX" if atxx else f"{robot.upper()} · F6 ASSIGNED AREA")
             self.viewer.setEnabled(False)
             self.stop_standard_waypoints_button.setEnabled(True)

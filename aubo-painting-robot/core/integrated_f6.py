@@ -127,6 +127,7 @@ def opening_candidate(ctx,robot,job,root,event,progress):
 def candidate(key, kind, bounds, root, *, saved_mean=None, record=None):
     from core.f6_cell import _event
     ctx,robot,mask,work = station._inputs
+    unscored = []
     if kind=="large_opening":
         from core.f6_cell import _worker
         job = (key,kind,bounds,mask,work[kind])
@@ -136,7 +137,12 @@ def candidate(key, kind, bounds, root, *, saved_mean=None, record=None):
         mouths = views["entrances"] if len(selected)>1 else {next(iter(selected)):views}
         shell = np.full(len(mask),-1,dtype=int)
         for label,view in mouths.items():
-            shell[view["shell_rows"]] = label
+            if view.get("orbit_only"):
+                unscored.append(label)
+            else:
+                shell[view["shell_rows"]] = label
+        if unscored:
+            record = dict(record, unverified_openings=unscored, coverage_verified=False)
         ctx = dict(ctx,labels=shell)
     elif record is None:
         record = station._compute(key,kind,bounds,root)
@@ -151,7 +157,8 @@ def candidate(key, kind, bounds, root, *, saved_mean=None, record=None):
     requested = ctx["vertical_config"][1] if saved_mean is None else saved_mean
     if not np.isclose(mean,requested,rtol=.001,atol=1e-5):
         raise ValueError(f"{kind} product-relative mean {mean:.4f} vs requested {requested:.4f} mm/s")
-    scores = coverage(ctx,mask,kind,record["patches"],local,quat,_event)
+    targets = [p for p in record["patches"] if p not in unscored]
+    scores = coverage(ctx,mask,kind,targets,local,quat,_event) if targets else {}
     curve = CubicSpline(group.time,group.joints,axis=0)
     ends = group.time[[0,-1]]
     return dict(record,source_group_id=record["group_id"],window_mm=bounds,mean_mm_s=mean,coverage=scores,

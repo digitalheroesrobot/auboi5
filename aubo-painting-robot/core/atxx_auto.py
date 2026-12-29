@@ -102,6 +102,32 @@ def batches(root,bank,fixed,lo,hi,speed,requested,vmax):
     yield from placements(widths,side["start_mm"],max(0.,lo),hi,speed,vmax,SIDE not in fixed)
 
 
+def around_opening(root, bank, lo, hi, speed, requested, vmax):
+    """Keep the opening clock fixed. Probe both orders and both sides of it."""
+    anchor = bank["large_opening"][0]
+    widths = {}
+    for kind in ("hole", "flange"):
+        path = source(root, kind)
+        width = np.ptp(path["time_s"]) * speed
+        widths[kind] = width if kind == "hole" else width * mean_speed(path) / requested
+    gap = speed * 1.875 * np.pi / min(vmax)
+    for scale in (1., 1.5, .7, 2., .4):
+        for order in permutations(widths):
+            for split in (1, 2, 0):
+                left, right = anchor["start_mm"], anchor["end_mm"]
+                batch = {}
+                for k in reversed(order[:split]):
+                    end = left - gap * scale
+                    left = end - widths[k]
+                    batch[k] = (left, end)
+                for k in order[split:]:
+                    start = right + gap * scale
+                    right = start + widths[k]
+                    batch[k] = (start, right)
+                if left >= lo and right <= hi:
+                    yield batch
+
+
 def preflight(src,bounds,frame,base,motion,model,limits,stop,*,redistribute):
     """Recompute world poses and six-axis IK on each proposed clock."""
     from Trajectory_Search import ranked, spline_bounds, demand

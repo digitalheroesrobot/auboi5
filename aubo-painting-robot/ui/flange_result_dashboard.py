@@ -493,6 +493,10 @@ class FlangeResultDashboard(QWidget):
             if len(plan) > 1:
                 gaps = [(b["start_mm"]-a["end_mm"])/a["speed"] for a,b in zip(plan,plan[1:])]
                 stages += "   ·   AT5 ✓   ·   Spray OFF (blue)  " + " / ".join(f"{g:.3f} s" for g in gaps)
+            missing = [str(i) for c in plan for i in c.get("unverified_openings", [])]
+            if missing:
+                root.addWidget(QLabel("Big Hole " + ", ".join(missing) +
+                                      " · Interior coverage unverified and excluded from totals. CAD checks use supplied triangles only."))
             root.addWidget(QLabel(stages+"   ·   Paint speed only   ·   Sampled coverage"))
         else:
             root.addWidget(self._stage_status_bar())

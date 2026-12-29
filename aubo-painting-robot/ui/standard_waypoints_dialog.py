@@ -208,6 +208,7 @@ class StandardWaypointDialog(QDialog):
         self._closing=False
         self._entry_product=np.asarray(world_product,float).copy()
         self._hole_entry_views={}
+        self.opening_views={}
         self._allow_special_patterns=allow_special_patterns
         self.plot=QtInteractor(self)
         layout=build_surface_selection_layout(self,self.plot,{k:v for k,v in self.method_labels.items() if allow_side_surface or k!="side_surface"},f6=self.f6)
@@ -689,6 +690,8 @@ class StandardWaypointDialog(QDialog):
         patch=int(self.labels[face]); item=self.items[patch]
         point=np.asarray(self.picker.GetPickPosition(),float)
         self._entrance_pick=(patch,self._entry_product[:3,:3].T@(point-1000*self._entry_product[:3,3]))
+        if self.atxx and self.inspected_types.get(patch)=="large_opening":
+            self.opening_views[patch]=dict(self.current_entry_view(),entrance_pick_mm=self._entrance_pick[1])
         if self.connected.isChecked() and self.geometry_group_mode:
             group={p for p,gid in self.group_assignments.items() if gid==self.group_assignments[patch]}
         else:

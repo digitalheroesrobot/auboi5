@@ -22,10 +22,10 @@ def _progress_event(progress, group, stage, message, **fields):
     progress(PROGRESS_PREFIX + json.dumps(payload, allow_nan=False))
 
 
-def tasks(ctx, robot, mask, stop):
+def tasks(ctx, robot, mask, stop, *, allow_open_orbit=False):
     """Keep one continuous ON group per method. Resolve the cavity before grouping."""
     from core.f6_groups import GROUP
-    from core.cavity_selection import interior
+    from core.cavity_selection import interior, IncompleteShell
     labels, faces, vertices = (ctx[k] for k in ("labels", "faces", "vertices"))
     product = ctx["product"]
     eye = (ctx["bases"][robot][:3, 3] - product[:3, 3]) @ product[:3, :3] * 1000
@@ -52,11 +52,28 @@ def tasks(ctx, robot, mask, stop):
     work = {}
     openings = sorted(i for i in ids if kinds[i] == "large_opening")
 
+    picked = ctx.get("opening_views", {}) if allow_open_orbit else {}
+    if openings and allow_open_orbit and (ctx.get("atxx_files") or {}).get("large_opening"):
+        from core.atxx_saved import opening_views
+        picked = opening_views(ctx, mask, openings)
+
     def resolve(i):
-        entrance = dict(view(i), surface_offset=False)
-        shell = interior(vertices, faces, mask & (labels == i), mask, entrance, stop)
+        entrance = dict(picked[i] if i in picked else view(i), surface_offset=False)
+        try:
+            # Resolve topology before testing ownership. A broken shell may
+            # reach unrelated triangles before the first unpaired edge.
+            domain = np.ones_like(mask) if allow_open_orbit else mask
+            shell = interior(vertices, faces, mask & (labels == i), domain, entrance, stop)
+        except IncompleteShell:
+            if not allow_open_orbit:
+                raise
+            # An ATX entrance orbit claims no wall triangles. The contour,
+            # full CAD gun envelope and replay still have to pass downstream.
+            return i, dict(entrance, orbit_only=True), np.empty(0, dtype=int)
         if shell is None or not shell.any():
             raise ValueError(f"Surface {i}: unresolved opening interior")
+        if np.any(shell & ~mask):
+            raise ValueError("Cavity contains unapproved faces")
         return i, entrance, np.flatnonzero(shell)
 
     if openings:

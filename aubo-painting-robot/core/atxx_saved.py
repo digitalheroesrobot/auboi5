@@ -66,6 +66,32 @@ def prepare_side(ctx, mask, work, progress):
     return dict(ctx, atxx_files=remaining, atxx_side_seed=str(name) if preview else None)
 
 
+def opening_views(ctx, mask, selected):
+    """Reuse only the product-local entrance choice, never a saved robot pose."""
+    name = ctx["atxx_files"]["large_opening"]
+    read_path(name, "large_opening", ctx, mask, set(selected))
+    with np.load(name, allow_pickle=False) as z:
+        info = json.loads(str(z["flange_json"]))
+    views = info.get("entry_views") or {str(selected[0]): info.get("entry_view")}
+    result = {}
+    for i in selected:
+        raw = views.get(str(i))
+        if not raw:
+            continue
+        view = dict(parallel=bool(raw.get("parallel")))
+        for key in ("direction", "position_mm", "entrance_pick_mm"):
+            if key == "entrance_pick_mm" and raw.get(key) is None:
+                continue
+            value = np.asarray(raw.get(key), float)
+            if value.shape != (3,) or not np.isfinite(value).all():
+                raise ValueError(f"Invalid saved opening {i} {key}")
+            view[key] = value
+        if np.linalg.norm(view["direction"]) < 1e-6:
+            raise ValueError(f"Invalid saved opening {i} direction")
+        result[i] = view
+    return result
+
+
 def read_path(filename, kind, ctx, mask, selected):
     with np.load(filename, allow_pickle=False) as z:
         def unpack(key):
