@@ -3,7 +3,8 @@ import unittest
 import numpy as np
 import trimesh
 
-from core.geometry_analyzer import filter_small_surface_patches
+from core.geometry_analyzer import analyze_geometry, filter_small_surface_patches
+from stages.stage2_surface_identification import FACE_EXCLUDED, identify_paintable_surfaces
 from core.painting_geometry import (
     classify_painting_geometry,
     face_type_colors,
@@ -91,6 +92,30 @@ class SmallPatchFilterTests(unittest.TestCase):
         self.assertEqual(filtered["neighbors"], {"0": [1], "1": [0]})
         self.assertEqual(filtered["patches"][1]["group_id"], 3)
         self.assertEqual(filtered["excluded_patch_ids"], [2])
+
+    def test_stage2_marks_stage1_filtered_triangles_excluded(self):
+        mesh = trimesh.creation.box(extents=(50.0, 50.0, 20.0))
+        report, labels = analyze_geometry(mesh, coordinate_unit="mm")
+        excluded_patch = int(np.unique(labels)[0])
+        excluded_faces = labels == excluded_patch
+        labels = labels.copy()
+        labels[excluded_faces] = -1
+        report["surface_segmentation"]["patches"] = [
+            patch for patch in report["surface_segmentation"]["patches"]
+            if int(patch["patch_id"]) != excluded_patch
+        ]
+        report["surface_segmentation"]["patch_count"] = len(
+            report["surface_segmentation"]["patches"]
+        )
+
+        result = identify_paintable_surfaces(
+            mesh, report, labels, coordinate_unit="mm"
+        )
+
+        np.testing.assert_array_equal(
+            result["face_status_labels"][excluded_faces],
+            np.full(np.count_nonzero(excluded_faces), FACE_EXCLUDED, dtype=np.uint8),
+        )
 
     def test_invalid_labels_and_mismatched_patch_records_fail_closed(self):
         with self.assertRaises(ValueError):
