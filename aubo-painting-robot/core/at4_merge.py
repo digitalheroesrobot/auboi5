@@ -96,7 +96,7 @@ def _read_pair(path, speed, robot_name="robot1"):
     return dict(path=path,rows=rows,groups=groups,times=times,positions=positions,by_group=by_group)
 
 
-def merge_at4_pairs(paths, conveyor_mm_s, robot_name="robot1"):
+def merge_at4_pairs(paths, conveyor_mm_s, robot_name="robot1", *, preserve_ids=False):
     """Return CSV/JSON payloads aligned to earliest World X at t=0.
 
     Input waypoints, joint samples, speeds, group durations and within-file gaps
@@ -123,7 +123,9 @@ def merge_at4_pairs(paths, conveyor_mm_s, robot_name="robot1"):
             gaps.append(dict(before=previous_path.name,after=item["path"].name,
                              start_s=float(previous_t),end_s=float(first),duration_s=float(gap)))
         for (old_gid,indices),group in zip(item["by_group"].items(),item["groups"]):
-            gid=str(len(groups)+1)
+            gid=old_gid if preserve_ids else str(len(groups)+1)
+            if preserve_ids and any(g["group_id"]==gid for g in groups):
+                raise ValueError("Duplicate F6 method group")
             shifted=[item["times"][i]+offset for i in indices]
             # The CSV and JSON share exactly the same numeric clock.
             if previous_t is not None and shifted[0]<=previous_t:

@@ -75,7 +75,7 @@ def pending_side_coverage(records):
 def run_at4(groups, vertices, faces, base, settings, reachability_dir, *,
             stop_event=None, progress_callback=None, robot_name="robot1"):
     from core.robot1_reachability_runtime import Robot1ReachabilityRuntime
-    from core.aubo_motion import enabled,environment,command as aubo_command
+    from core.aubo_motion import enabled,environment,planning_scene,command as aubo_command
     aubo=enabled()
     log=progress_callback or (lambda _:None)
     if not groups or any(not g.get("validated_job",{}).get("source_records") for g in groups):
@@ -84,7 +84,7 @@ def run_at4(groups, vertices, faces, base, settings, reachability_dir, *,
         raise ValueError("AT4 stationary plan belongs to a different robot.")
     if stop_event is not None and stop_event.is_set(): raise RuntimeError("AT4 cancelled")
     directory=Path(reachability_dir)
-    with tempfile.TemporaryDirectory(prefix="aubo_at4_") as tmp:
+    with planning_scene(stop_event), tempfile.TemporaryDirectory(prefix="aubo_at4_") as tmp:
         root=Path(tmp)
         np.savez(root/"mesh.npz",vertices=vertices,faces=faces,base=base)
         def encode(value):

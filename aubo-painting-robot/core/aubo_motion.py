@@ -1,4 +1,5 @@
 """AUBO-specific worker launch and export identity; never starts hardware."""
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -62,3 +63,21 @@ def select_analysis_python(directory,env):
     from core.compute_backend import configured_mode
     from GPU_Environment import select_worker
     return select_worker(env,configured_mode(),lambda python,*args:command(directory,python,*args))
+
+
+@contextmanager
+def planning_scene(event):
+    """Queue a cell batch before the ROS workers' nonblocking scene lock."""
+    lock = getattr(event, "cell_scene_lock", None)
+    if lock is None:
+        yield
+        return
+    while not lock.acquire(timeout=.1):
+        if event.is_set():
+            raise RuntimeError("F6 cancelled while waiting for MoveIt")
+    try:
+        if event.is_set():
+            raise RuntimeError("F6 cancelled")
+        yield
+    finally:
+        lock.release()

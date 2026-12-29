@@ -47,7 +47,8 @@ def run_scan(request,vertices,faces,directory,cancel_event,progress_callback):
         raise ValueError(f"{stage} station differs from saved installation; reopen Robot Settings")
     request["cell_bases"]={s:b.tolist() for s,b in bases.items()}
     if cancel_event.is_set():raise RuntimeError(f"{stage} cancelled")
-    with tempfile.TemporaryDirectory(prefix="aubo_atx_") as tmp:
+    from core.aubo_motion import planning_scene
+    with planning_scene(cancel_event), tempfile.TemporaryDirectory(prefix="aubo_atx_") as tmp:
         root=Path(tmp)
         req=root/"request.json";mesh=root/"mesh.npz";output=root/"result.json";stop=root/"stop"
         req.write_text(json.dumps(request,allow_nan=False))

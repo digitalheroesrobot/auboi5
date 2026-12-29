@@ -37,6 +37,9 @@ class AuboWindow(MainWindow):
         compare = QPushButton("Compare 3 robots · Auto assign")
         compare.clicked.connect(self._compare_painting_areas)
         self.robot_area_controls.layout().addWidget(compare)
+        batch = QPushButton("F6 · Generate 3 tracks")
+        batch.clicked.connect(self._generate_cell_f6)
+        self.robot_area_controls.layout().addWidget(batch)
         self.product_file_settings = QSettings("DigitalHeroesRobot","AuboI5PaintingRobot")
         # The live simulation profile already applies the requested 5% margin.
         # Migrate the old AUBO defaults once; future explicit user settings
@@ -145,6 +148,111 @@ class AuboWindow(MainWindow):
             progress.close()
             QMessageBox.warning(self,"Cell installation optimization",str(exc))
         finally:progress.close()
+
+    def _generate_cell_f6(self):
+        import threading
+        from PySide6.QtWidgets import QDialog, QFileDialog
+        from app.main_window import (FACE_PAINTABLE_CANDIDATE, OperationWorker,
+                                     _calculate_spray_footprint)
+        from core.aubo_workplace import saved_bases
+        from core.f6_cell import distribute, generate
+        from core.painting_geometry import assigned_robots
+        from core.standard_waypoints import preview_world_camera
+        from ui.standard_waypoints_dialog import StandardWaypointDialog, StandardProgressDialog
+        from ui.world_robot_settings import workspace_motion_settings
+
+        if not self._painting_area_editable():
+            return
+        try:
+            patches = self._eligible_painting_areas()
+            owners = {p: assigned_robots(self.painting_area_assignments.get(p)) for p in patches}
+            if not patches or not all(owners.values()) or not self._all_patches_inspected():
+                raise ValueError("Finish surface review and assign every painting surface first.")
+            if not self.world_robot_settings.get("product_world_configured"):
+                raise ValueError("Confirm the product world pose first.")
+            bases = saved_bases(WORKSPACE)
+            if set(bases) != set().union(*owners.values()):
+                raise ValueError("Assign at least one surface to each of the three robots.")
+            labels = np.asarray(self.current_stage1_result["patch_labels"], int)
+            allowed = np.asarray(self.current_stage2_result["face_status_labels"]) == FACE_PAINTABLE_CANDIDATE
+            factor = float(MM_PER_UNIT[self.coordinate_unit])
+            vertices = np.asarray(self.current_mesh.vertices, float) * factor
+            faces = np.asarray(self.current_mesh.faces, int)
+            actor = self.viewer.get_product_transform().copy()
+            product = self._product_world_transform_m(actor)
+            cam = self.viewer.plotter.camera
+            camera = preview_world_camera(dict(position=cam.GetPosition(), focal=cam.GetFocalPoint(),
+                up=cam.GetViewUp(), parallel=cam.GetParallelProjection(),
+                parallel_scale=cam.GetParallelScale(), angle=cam.GetViewAngle()), actor, factor, product)
+            selections = []
+            remaining = set(patches)
+            while remaining:
+                robot = owners[min(remaining)][0]
+                dialog = StandardWaypointDialog(vertices, faces, labels,
+                    allowed & np.isin(labels, list(remaining)), self, world_product=product,
+                    camera=camera, robot_bases=bases, robot=robot,
+                    allow_side_surface=True, allow_special_patterns=True)
+                dialog.setWindowTitle(f"F6 · 3 robots · Select faces of one type · {len(remaining)} remaining")
+                dialog.seed_button.setEnabled(False)
+                dialog.region_button.hide()
+                try:
+                    if dialog.exec() != QDialog.Accepted:
+                        return
+                    ids = set(dialog.selected()) & remaining
+                    if not ids:
+                        raise ValueError("No new F6 surfaces selected")
+                    selections.append((dialog.default_method.currentData(), ids, dialog.f6_options))
+                    remaining -= ids
+                finally:
+                    dialog.deleteLater()
+            jobs = distribute(labels, allowed, owners, selections)
+            parent = QFileDialog.getExistingDirectory(self, "Save three F6 simulation tracks in a new folder")
+            if not parent:
+                return
+            profile = dict(self._get_current_spray_parameters()["sprayer_profile"])
+            profile["spray_cone_angle_deg"] = float(_calculate_spray_footprint(
+                profile, float(profile["standoff_mm"]))["included_angle_deg"])
+            vertical = (workspace_motion_settings(self.world_robot_settings),
+                        float(self.robot_settings["painting_speed_mm_s"]),
+                        float(self.robot_settings["at2_max_paint_speed_mm_s"]))
+            ctx = dict(vertices=vertices, faces=faces, product=product, labels=labels,
+                       profile=profile, bases=bases, plan=self._f6_plan, vertical_config=vertical,
+                       spacing=float(self.robot_settings["waypoint_spacing_mm"]))
+            self._standard_cancel_event = threading.Event()
+            self._start_operation_ui("F6 · 3 robots")
+            self.viewer.setEnabled(False)
+            self.stop_standard_waypoints_button.setEnabled(True)
+            self.stop_standard_waypoints_button.show()
+            self._standard_progress_log = ""
+            self._standard_progress_dialog = StandardProgressDialog(self._cancel_standard_waypoints, self)
+            self._standard_progress_dialog.setWindowTitle("F6 · 3 robots · Simulation")
+            self._standard_progress_dialog.show()
+            worker = OperationWorker(generate, ctx, jobs, parent, self._standard_cancel_event,
+                                     lambda line: self._worker.progress.emit(line))
+            worker.progress.connect(self._standard_progress_dialog.update_progress)
+            worker.succeeded.connect(self._cell_f6_completed)
+            worker.failed.connect(self._standard_waypoints_failed)
+            worker.finished.connect(self._on_worker_thread_finished)
+            self._worker = worker
+            worker.start()
+        except Exception as exc:
+            if getattr(self, "_standard_cancel_event", None) is not None:
+                self._standard_waypoints_failed(str(exc))
+            else:
+                QMessageBox.warning(self, "F6 · 3 robots", str(exc))
+
+    def _cell_f6_completed(self, result):
+        folder, records = result
+        self._finish_standard_progress()
+        self.stop_standard_waypoints_button.hide()
+        self.viewer.setEnabled(True)
+        self._standard_cancel_event = None
+        self._finish_operation_ui(True)
+        self._f6_history = ([r for r in self._f6_history if r not in records] + records)[-256:]
+        self._save_painting_areas()
+        QMessageBox.information(self, "F6 · 3 robots",
+            f"3 CSV + 3 joint JSON + 3 NPZ saved in {folder}\n"
+            "Simulation only. Check coverage, transfers and combined robot collisions in replay.")
 
     def _compare_painting_areas(self):
         from PySide6.QtWidgets import QDialog, QVBoxLayout
