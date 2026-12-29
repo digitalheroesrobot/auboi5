@@ -1,0 +1,234 @@
+"""ATXX: parallel method solves and a single serial conveyor schedule."""
+from concurrent.futures import ProcessPoolExecutor, wait, FIRST_COMPLETED
+import multiprocessing
+from pathlib import Path
+from queue import Empty
+from tempfile import TemporaryDirectory
+from uuid import uuid4
+
+import numpy as np
+
+from core import f6_station as station
+from core import integrated_f6 as checks
+from core.f6_parallel import capacity
+
+
+def schedules(bank, speed, vmax, tried):
+    """Enumerate chronological paths in the candidate DAG, one node per method."""
+    if not bank or not all(bank.values()):
+        return []
+    nodes = sorted((c for choices in bank.values() for c in choices),
+                   key=lambda c: (c["start_mm"], c["payload_id"]))
+    successors = [[] for _ in nodes]
+    for i, a in enumerate(nodes):
+        for j in range(i + 1, len(nodes)):
+            b = nodes[j]
+            dt = (b["start_mm"] - a["end_mm"]) / speed
+            if a["method"] == b["method"] or dt <= 0:
+                continue
+            need = np.max(np.abs(b["q"][0] - a["q"][-1]) / vmax)
+            if need <= dt + 1e-9:
+                successors[i].append((j, dt, need / dt))
+
+    results = []
+    def visit(path, used, gap, load):
+        if len(used) == len(bank):
+            plan = [nodes[i] for i in path]
+            ids = tuple(c["payload_id"] for c in plan)
+            if ids not in tried:
+                scores = [v for c in plan for v in c["coverage"].values()]
+                # Prefer coverage, then allow headroom for AT5 acceleration ramps.
+                rank = (-min(scores), -sum(scores), max(0., load - .65), gap, ids)
+                results.append((rank, plan))
+            return
+        for j, dt, ratio in successors[path[-1]]:
+            kind = nodes[j]["method"]
+            if kind not in used:
+                visit(path + [j], used | {kind}, gap + dt, max(load, ratio))
+
+    for i, c in enumerate(nodes):
+        visit([i], {c["method"]}, 0., 0.)
+    return sorted(results, key=lambda entry: entry[0])
+
+
+def windows(bank, lo, hi):
+    """Re-solve in real X bounds. Never shift an already certified joint path."""
+    yield dict.fromkeys(bank, (lo, hi))
+    span = hi - lo
+    for fraction in (0., 1., .5, .25, .75, .125, .875, .375, .625):
+        batch = {}
+        for kind, choices in bank.items():
+            width = min((c["end_mm"] - c["start_mm"] for c in choices),
+                        default=span * .45)
+            size = min(span, width + max(.04 * span, .08 * width))
+            start = lo + fraction * (span - size)
+            batch[kind] = (start, min(hi, start + size))
+        yield batch
+    # Retry both sides of feasible neighbors, reserving different transfer margins.
+    for margin in (.02, .08):
+        repairs = {}
+        for kind in bank:
+            bounds = set()
+            width = min((c["end_mm"] - c["start_mm"] for c in bank[kind]), default=0.)
+            others = [c for k in bank if k != kind for c in bank[k]]
+            for c in others:
+                left, right = c["start_mm"] - margin * span, c["end_mm"] + margin * span
+                if left - lo > width:
+                    bounds.add((lo, left))
+                if hi - right > width:
+                    bounds.add((right, hi))
+                for d in others:
+                    end = d["start_mm"] - margin * span
+                    if d["method"] != c["method"] and end - right > width:
+                        bounds.add((right, end))
+            repairs[kind] = sorted(bounds, key=lambda ab: (ab[1]-ab[0], ab))[:6]
+        for i in range(6):
+            yield {k: v[i] for k, v in repairs.items() if i < len(v)}
+
+
+def dashboard(ctx, track, plan):
+    base = ctx["bases"][plan[0]["robot"]]
+    product = ctx["product"]
+    points, positions, painting, phases = [], [], [], []
+    for g in track.groups:
+        xyz = g.target_xyz @ base[:3, :3].T + base[:3, 3]
+        xyz[:, 0] += product[0, 3] - g.world_x
+        points.append(xyz * 1000)
+        positions.append(g.world_x * 1000)
+        painting.extend([g.paint] * len(xyz))
+        phases.extend([g.name] * len(xyz))
+    x = np.concatenate(positions)
+    path = dict(display_mm=np.vstack(points), origin_x_mm=x,
+                time_s=(x-x[0])/plan[0]["speed"], paint=np.array(painting),
+                phase=np.array(phases))
+    tri = ctx["vertices"][ctx["faces"]]
+    area = .5 * np.linalg.norm(np.cross(tri[:,1]-tri[:,0], tri[:,2]-tri[:,0]), axis=1)
+    total = covered = 0.
+    for c in plan:
+        for patch, score in c["coverage"].items():
+            weight = area[ctx["labels"] == int(patch)].sum()
+            total += weight
+            covered += weight * score
+    return dict(trajectory=path, atxx=plan, selected_area_mm2=total, represented_area_mm2=covered)
+
+
+def generate(ctx, robot, mask, parent, cancel, progress):
+    from core.aubo_preview import load_model
+    from core.aubo_motion import enabled
+
+    def stop():
+        if cancel.is_set():
+            raise RuntimeError("ATXX cancelled")
+
+    stop()
+    if not enabled():
+        raise ValueError("ATXX requires AUBO simulation mode")
+    motion, requested, maximum = ctx["vertical_config"]
+    lo, hi = (1000 * float(motion["workspace_x_"+k+"_m"]) for k in ("min", "max"))
+    speed = float(motion["workspace_conveyor_speed_mm_s"])
+    if not np.isfinite([lo, hi, speed, requested, maximum]).all() or not (
+            lo < hi and speed > 0 and 0 < requested <= maximum):
+        raise ValueError("Invalid workspace or speed settings")
+    work = station.tasks(ctx, robot, mask, stop)
+    if "hole" in work:
+        selected, views = work["hole"]
+        views.update({p:v for p,v in (ctx.get("bore_views") or {}).items() if p in selected})
+    model, _ = load_model(checks.ROOT)
+    vmax = np.array([model["limits"][j]["max_velocity"] for j in model["joints"]])
+    if vmax.shape != (6,) or not np.isfinite(vmax).all() or np.any(vmax <= 0):
+        raise ValueError("Invalid robot velocity limits")
+    bank = {k: [] for k in work}
+    for kind, (selected, _) in work.items():
+        station._progress_event(progress, kind, "group_queued", "ATXX",
+                                group_status="queued", target_ids=sorted(map(int, selected)))
+    seen, tried, errors = set(), set(), []
+    mp = multiprocessing.get_context("spawn")
+    event, messages = mp.Event(), mp.Queue()
+    workers = min(capacity(), len(work))
+
+    def drain():
+        while True:
+            try:
+                line = messages.get_nowait()
+            except Empty:
+                return
+            progress(line)
+
+    with TemporaryDirectory(dir=parent, prefix=".atxx-") as tmp, ProcessPoolExecutor(
+            workers, mp_context=mp, initializer=checks.setup,
+            initargs=(ctx, robot, mask, work, event, messages, mp.Lock(), workers)) as pool:
+        root = Path(tmp)
+        pending = {}
+        try:
+            for wave, batch in enumerate(windows(bank, lo, hi)):
+                stop()
+                for kind, bounds in batch.items():
+                    token = (kind, *np.round(bounds, 5))
+                    if token in seen:
+                        continue
+                    seen.add(token)
+                    key = f"{kind}_{wave}"
+                    station._progress_event(progress, kind, "candidate_queued",
+                        f"ATXX {key} · {bounds[0]:.2f}–{bounds[1]:.2f} mm",
+                        group_status="queued", candidate=key, attempt=wave+1)
+                    pending[pool.submit(checks.candidate, key, kind, bounds, root)] = kind
+                while pending:
+                    stop()
+                    done, _ = wait(pending, timeout=.1, return_when=FIRST_COMPLETED)
+                    drain()
+                    for future in done:
+                        kind = pending.pop(future)
+                        try:
+                            c = future.result()
+                        except (ValueError, RuntimeError) as exc:
+                            stop()
+                            errors.append(f"{kind}: {exc}")
+                            station._progress_event(progress, kind, "candidate_rejected",
+                                                    str(exc), group_status="retrying")
+                            continue
+                        if all(old["payload_id"] != c["payload_id"] for old in bank[kind]):
+                            bank[kind].append(c)
+                        station._progress_event(progress, kind, "candidate_ready",
+                            f"{c['start_mm']:.2f} → {c['end_mm']:.2f} mm",
+                            group_status="candidate_ready", candidate_count=len(bank[kind]))
+                options = schedules(bank, speed, vmax, tried)
+                progress(f"ATXX · {len(options)} new complete schedules · {len(tried)} tested")
+                for rank, plan in options:
+                    stop()
+                    tried.add(rank[-1])
+                    order = " → ".join(c["method"] for c in plan)
+                    progress(f"ATXX · {order} · OFF {rank[-2]:.3f} s")
+                    with TemporaryDirectory(dir=root) as attempt:
+                        folder = Path(attempt) / "result"
+                        folder.mkdir()
+                        try:
+                            pair, transfers = station.validate(ctx, robot, plan, root, folder, cancel, progress)
+                            stop()
+                            checks.package(ctx, robot, mask, work, bank, errors, plan, pair,
+                                           transfers, root, folder)
+                            track = checks.replay(ctx, robot, folder / (robot+".csv"))
+                            data = dashboard(ctx, track, plan)
+                        except (RuntimeError, ValueError) as exc:
+                            stop()
+                            errors.append(f"{order}: {exc}")
+                            progress(errors[-1])
+                            continue
+                        stop()
+                        output = Path(parent) / f"ATXX_{robot}_{uuid4().hex[:12]}"
+                        for c in plan:
+                            station._progress_event(progress, c["method"], "group_complete",
+                                f"Validated · {c['seconds']:.3f} s", group_status="complete")
+                        stop()
+                        folder.rename(output)
+                        return output, plan, ctx, data
+            counts = {k: len(v) for k, v in bank.items()}
+            raise ValueError(f"ATXX · no validated schedule in sampled windows. No export. "
+                             f"Candidates {counts}, schedules tested {len(tried)}\n" + "\n".join(errors[-5:]))
+        finally:
+            event.set()
+            for future in pending:
+                future.cancel()
+            while any(not f.done() for f in pending):
+                wait(pending, timeout=.1)
+                drain()
+            drain()

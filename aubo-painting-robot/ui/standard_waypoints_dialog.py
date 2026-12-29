@@ -174,7 +174,7 @@ class _SurfaceItem(QListWidgetItem):
 
 
 class StandardWaypointDialog(QDialog):
-    def __init__(self, vertices, faces, labels, allowed, parent=None, *, world_product, camera, robot_bases, robot, allow_side_surface=False, recommended_methods=None, group_assignments=None, unresolved_patches=None, allow_special_patterns=False, atx=False):
+    def __init__(self, vertices, faces, labels, allowed, parent=None, *, world_product, camera, robot_bases, robot, allow_side_surface=False, recommended_methods=None, group_assignments=None, unresolved_patches=None, allow_special_patterns=False, atx=False, atxx=False):
         super().__init__(parent)
         self.setWindowTitle("Generate standard waypoints — select surfaces")
         self.labels=np.asarray(labels); self.allowed=np.asarray(allowed,bool)
@@ -191,6 +191,7 @@ class StandardWaypointDialog(QDialog):
         self.items={}
         self.f6=allow_special_patterns and allow_side_surface
         self.atx=atx
+        self.atxx=atxx
         self.method_labels=PREVIEW_METHOD_LABELS if allow_special_patterns else METHOD_LABELS
         if self.f6:
             self.method_labels=SURFACES
@@ -261,6 +262,9 @@ class StandardWaypointDialog(QDialog):
             if hasattr(parent, "_effective_geometry_groups"):
                 self.inspected_types = {r["patch_id"]:r["surface_type"]
                     for r in parent._effective_geometry_groups()["patches"] if r.get("surface_type")}
+            if self.atxx:
+                self.method_overrides.update({p:k for p,k in self.inspected_types.items() if k in SURFACES})
+                self.default_method.hide()
             self.default_method.setAccessibleName("F6 Surface Type")
             for index,kind in enumerate(SURFACES):
                 self.default_method.setItemData(index,HINTS[kind],Qt.ToolTipRole)
@@ -387,7 +391,9 @@ class StandardWaypointDialog(QDialog):
                 method=self.method_overrides.get(patch,self.default_method.currentData())
                 group_suffix=f" · Group {self.group_assignments[patch]}" if patch in selected else ""
                 method_text=self.method_labels[method] if not self.f6 or patch in selected else "Unselected"
-                if self.geometry_group_mode:
+                if self.atxx:
+                    item.setText(f"Surface {patch} · {SURFACES.get(self.inspected_types.get(patch), 'Needs review')}"+suffix)
+                elif self.geometry_group_mode:
                     group_suffix=f"Group {self.group_assignments[patch]} · "
                     if patch in self.unresolved_patches and patch not in self.method_overrides:
                         method_text="Needs review"
@@ -466,6 +472,8 @@ class StandardWaypointDialog(QDialog):
         if self.f6:
             if not self.ok.isEnabled():
                 return
+            if self.atxx:
+                return super().accept()
             self.f6_options=scope_options(self.default_method.currentData(),self.selected(),
                 entry_view=self.current_entry_view,bore_views=self._hole_entry_views,
                 pick=getattr(self,"_entrance_pick",None),atx=self.atx)
@@ -627,7 +635,17 @@ class StandardWaypointDialog(QDialog):
         valid=bool(selected)
         if self.geometry_group_mode:
             self.select_group_button.setEnabled(highlighted)
-        if self.f6:
+        if self.atxx:
+            self.seed_button.hide()
+            self.group_id.setEnabled(False)
+            self.group_hint.setText("One continuous group per surface type")
+            missing=selected-set(self.method_overrides)
+            valid=valid and not missing
+            message=f"{len(selected)} surfaces · "+", ".join(sorted(inspected))
+            if missing:
+                message+=f" · Set Geometry Inspection types for {sorted(missing)}"
+            self.ok.setText("Generate ATXX")
+        elif self.f6:
             self.seed_button.setVisible(kind=="visible_side")
             message+=" · "+HINTS[kind]
             if len(inspected)>1:

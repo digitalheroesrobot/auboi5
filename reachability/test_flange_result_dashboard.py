@@ -13,6 +13,12 @@ from core.flange_auto import save_inspection
 
 
 class FlangeResultDashboardDataTests(unittest.TestCase):
+    def test_atxx_transfers_excluded_from_paint_speeds(self):
+        path = dict(display_mm=np.array([[x,0,0] for x in (0,1,110,130,134)]),
+                    time_s=np.arange(5), origin_x_mm=np.arange(5)*30,
+                    paint=np.array([True,True,False,True,True]), phase=np.array(list("aaxbb")))
+        np.testing.assert_allclose(trajectory_segment_speeds(path), [1.,4.])
+
     def test_speed_statistics_match_graph_footer_values(self):
         path = {
             "display_mm": np.array([

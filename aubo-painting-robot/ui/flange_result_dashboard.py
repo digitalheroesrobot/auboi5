@@ -31,6 +31,9 @@ def _indexed_profile(path):
     distance = np.linalg.norm(np.diff(points, axis=0), axis=1)
     segment_x = 0.5 * (x_positions[:-1] + x_positions[1:]) / 1000.0
     valid = (dt > 1e-9) & np.isfinite(distance) & np.isfinite(segment_x)
+    if "paint" in path:
+        paint = path["paint"]
+        valid &= paint[:-1] & paint[1:] & (path["phase"][:-1] == path["phase"][1:])
     indices = np.flatnonzero(valid)
     speeds = distance[indices] / dt[indices]
     finite = np.isfinite(speeds)
@@ -484,7 +487,15 @@ class FlangeResultDashboard(QWidget):
         root = QVBoxLayout(self)
         root.setContentsMargins(12, 8, 12, 10)
         root.setSpacing(8)
-        root.addWidget(self._stage_status_bar())
+        if self.data.get("atxx"):
+            plan = self.data["atxx"]
+            stages = "AT2–AT4 ✓   ·   Replay ✓"
+            if len(plan) > 1:
+                gaps = [(b["start_mm"]-a["end_mm"])/a["speed"] for a,b in zip(plan,plan[1:])]
+                stages += "   ·   AT5 ✓   ·   Spray OFF (blue)  " + " / ".join(f"{g:.3f} s" for g in gaps)
+            root.addWidget(QLabel(stages+"   ·   Paint speed only   ·   Sampled coverage"))
+        else:
+            root.addWidget(self._stage_status_bar())
 
         time_values = np.asarray(self.path.get("time_s", []), dtype=float)
         x_values = np.asarray(self.path.get("origin_x_mm", []), dtype=float)
@@ -668,9 +679,17 @@ class FlangeResultDashboard(QWidget):
                                font_size=12, color="#263746")
             self.plot.reset_camera()
             return
-        self.plot.add_mesh(pv.lines_from_points(points), color="#e7b900", line_width=4)
+        if "paint" in path:
+            on = path["paint"][:-1] & path["paint"][1:]
+            breaks = np.flatnonzero(on[1:] != on[:-1])+1
+            for start, end in zip(np.r_[0,breaks], np.r_[breaks,len(points)-1]):
+                self.plot.add_mesh(pv.lines_from_points(points[start:end+1]),
+                                   color="#e7b900" if on[start] else "#008ad4", line_width=4)
+        else:
+            self.plot.add_mesh(pv.lines_from_points(points), color="#e7b900", line_width=4)
         tangent = np.gradient(points, axis=0)
-        self._add_direction_glyphs(points, tangent, "#e7b900", 11.0, count=18)
+        visible = path.get("paint", slice(None))
+        self._add_direction_glyphs(points[visible], tangent[visible], "#e7b900", 11.0, count=18)
 
         quaternions = path.get("world_quat_xyzw")
         axes = quaternion_z_axes(quaternions) if quaternions is not None else np.empty((0, 3))

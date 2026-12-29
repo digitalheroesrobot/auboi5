@@ -7351,8 +7351,11 @@ class MainWindow(QMainWindow):
             self._refresh_workflow_ui()
             return
         method,ok=QInputDialog.getItem(self,"Analyse Trajectory X","Waypoint generation",
-            ["Auto — generate from selected surfaces","Manual — use existing drawing tools"],0,False)
+            ["Auto — generate from selected surfaces","Manual — use existing drawing tools",
+             "ATXX — combine selected surface types on one robot"],0,False)
         if not ok:return
+        if method.startswith("ATXX"):
+            return self._analyse_trajectory_x(atxx=True)
         if method.startswith("Auto"):
             self._analyse_trajectory_x()
             return
@@ -7362,7 +7365,7 @@ class MainWindow(QMainWindow):
         self._refresh_workflow_ui()
         self.status_bar.showMessage("MANUAL ATX: Draw with the existing tools and GROUP SAVE. Analyse Trajectory X activates when ready.",15000)
 
-    def _analyse_trajectory_x(self, *, manual_records=None):
+    def _analyse_trajectory_x(self, *, manual_records=None, atxx=False):
         """Analyze independent ATX poses without editing the existing route."""
         if (self._operation_running or self.active_stage!=STAGE_SPRAY_TRAJECTORY
                 or self.selected_robot not in ("robot1","robot2","robot3") or self.current_mesh is None
@@ -7396,10 +7399,13 @@ class MainWindow(QMainWindow):
                     raise ValueError("No independent paintable surfaces assigned to "+self.selected_robot.upper()+".")
                 dialog=StandardWaypointDialog(vertices,faces,labels,target_allowed,self,
                     world_product=product,camera=camera,robot_bases={self.selected_robot:robot},robot=self.selected_robot,allow_side_surface=True,
-                    group_assignments=group_assignments or None,allow_special_patterns=True,atx=True)
-                dialog.setWindowTitle("Analyse Trajectory X · F6 Surface Type")
+                    group_assignments=group_assignments or None,allow_special_patterns=True,atx=True,atxx=atxx)
+                dialog.setWindowTitle("ATXX · Select surfaces" if atxx else "Analyse Trajectory X · F6 Surface Type")
                 if dialog.exec()!=QDialog.Accepted:
                     return
+                if atxx:
+                    mask=target_allowed & np.isin(labels,list(dialog.selected()))
+                    return self._generate_station_f6(atxx_mask=mask, bore_views=dialog.selected_hole_entry_views())
                 return self._start_side_scope(vertices,faces,labels,target_allowed,dialog.selected(),
                     dialog.selected_methods(),product,robot,**dialog.f6_options)
             else:
@@ -7988,13 +7994,16 @@ class MainWindow(QMainWindow):
             self.status_bar.showMessage(f"ATX · {len(results)} GROUP(S) SAVED · "
                 f"X={target[0,3]:.6f} m · CAD ROUTE READY · AT2 REQUIRED",15000)
 
-    def _generate_station_f6(self, *, integrated=False):
+    def _generate_station_f6(self, *, integrated=False, atxx_mask=None, bore_views=None):
         if (self._operation_running or self.active_stage != STAGE_SPRAY_TRAJECTORY
                 or self.current_mesh is None or not self._source_unit_ready()):
             return
         robot = self.selected_robot
         try:
-            if integrated:
+            atxx = atxx_mask is not None
+            if atxx:
+                from core.atxx import generate
+            elif integrated:
                 from core.integrated_f6 import generate
             else:
                 from core.f6_station import generate
@@ -8007,6 +8016,8 @@ class MainWindow(QMainWindow):
             labels = np.array(self.current_stage1_result["patch_labels"],int)
             allowed = np.asarray(self.current_stage2_result["face_status_labels"]) == FACE_PAINTABLE_CANDIDATE
             mask = self._robot_paintable_mask(labels, allowed & (labels>=0), f6=True)
+            if atxx:
+                mask = mask & atxx_mask
             if not mask.any():
                 raise ValueError(f"No paintable surfaces assigned to {robot}.")
             profile = dict(self._get_current_spray_parameters()["sprayer_profile"])
@@ -8024,12 +8035,16 @@ class MainWindow(QMainWindow):
             parent = Path(self.result_manager.part_dir(self.current_stl_path))
             parent.mkdir(parents=True,exist_ok=True)
             self._standard_cancel_event = threading.Event()
-            self._start_operation_ui(f"{robot.upper()} · F6 ASSIGNED AREA")
+            if atxx:
+                ctx["bore_views"] = bore_views
+            self._start_operation_ui(f"{robot.upper()} · ATXX" if atxx else f"{robot.upper()} · F6 ASSIGNED AREA")
             self.viewer.setEnabled(False)
             self.stop_standard_waypoints_button.setEnabled(True)
             self.stop_standard_waypoints_button.show()
             self._standard_progress_dialog = F6ParallelProgressDialog(
                 self._cancel_standard_waypoints, self, robot=robot, integrated=integrated)
+            if atxx:
+                self._standard_progress_dialog.setWindowTitle(f"{robot.upper()} · ATXX · Simulation")
             self._standard_progress_dialog.show()
             worker = OperationWorker(generate,ctx,robot,mask,parent,self._standard_cancel_event,
                                      lambda line:worker.progress.emit(line))
@@ -8043,7 +8058,7 @@ class MainWindow(QMainWindow):
             self._standard_waypoints_failed(str(exc))
 
     def _station_f6_completed(self, result):
-        folder, plan = result
+        folder, plan = result[:2]
         dialog = getattr(self, "_standard_progress_dialog", None)
         group_times = dialog.group_summary() if dialog is not None and hasattr(dialog, "group_summary") else ""
         self._finish_standard_progress()
@@ -8054,6 +8069,25 @@ class MainWindow(QMainWindow):
         lines = [f"{c['method']} {c['patches']}  X {c['start_mm']:.1f} → {c['end_mm']:.1f} mm  {c['seconds']:.3f} s"
                  for c in plan]
         summary = "\n".join(lines)
+        if len(result)==4:
+            ctx, data = result[2:]
+            from ui.flange_result_dashboard import FlangeResultDashboard
+            window = QDialog(self)
+            window.setWindowTitle(f"ATXX · {plan[0]['robot']} · Simulation only")
+            layout = QVBoxLayout(window)
+            layout.addWidget(QLabel("  →  ".join(lines)))
+            panel = FlangeResultDashboard(ctx, data, window)
+            layout.addWidget(panel, 1)
+            output = QLabel(f"CSV + joint JSON + NPZ · {folder}")
+            output.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            layout.addWidget(output)
+            window.resize(1450, 900)
+            try:
+                window.exec()
+            finally:
+                panel.plot.close()
+                window.deleteLater()
+            return
         if plan and "mean_mm_s" in plan[0]:
             from core.integrated_f6 import NAMES
             order = " → ".join(NAMES[c["method"]] for c in plan)
