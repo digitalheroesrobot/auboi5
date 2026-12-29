@@ -2907,6 +2907,26 @@ class MainWindow(QMainWindow):
         )
         return path,fingerprint
 
+
+    def _legacy_surface_patch_fingerprint(self):
+        """Fingerprint the pre-filter labels to migrate valid saved surface decisions."""
+        if not self.current_stage1_result or self.current_mesh is None:
+            return None
+        report=self.current_stage1_result.get("report",{})
+        filter_info=report.get("surface_segmentation",{}).get("small_patch_filter",{})
+        excluded=filter_info.get("excluded_patches",[])
+        if not excluded:
+            return None
+        from core.geometry_analyzer import restore_pre_filter_patch_labels
+        from core.painting_geometry import painting_area_fingerprint
+        labels=np.asarray(self.current_stage1_result.get("patch_labels",[]),int)
+        restored=restore_pre_filter_patch_labels(labels,excluded)
+        if restored is None or np.array_equal(restored,labels):
+            return None
+        return painting_area_fingerprint(
+            self.current_mesh.vertices,self.current_mesh.faces,restored,self.coordinate_unit
+        )
+
     def _geometry_surface_method_map(self):
         """Return the effective F6 method for every valid geometry patch."""
         from core.f6_surfaces import SURFACES
@@ -2946,6 +2966,7 @@ class MainWindow(QMainWindow):
             path,fingerprint=self._geometry_surface_method_storage()
             methods=self._geometry_surface_method_map()
             loaded=False
+            migrated=False
             if path.exists():
                 try:
                     data=json.loads(path.read_text(encoding="utf-8"))
@@ -2954,8 +2975,17 @@ class MainWindow(QMainWindow):
                         f"SAVED GEOMETRY METHODS COULD NOT BE READ; REBUILDING DEFAULTS: {exc}",12000
                     )
                     data={}
+                legacy_fingerprint=self._legacy_surface_patch_fingerprint()
                 if data.get("mesh_sha256")==fingerprint:
                     loaded=True
+                elif legacy_fingerprint is not None and data.get("mesh_sha256")==legacy_fingerprint:
+                    loaded=True
+                    migrated=True
+                elif data:
+                    self.status_bar.showMessage(
+                        "SAVED GEOMETRY METHODS DO NOT MATCH THIS PRODUCT; NEW FACE MAP CREATED",12000
+                    )
+                if loaded:
                     saved=data.get("surface_methods",{})
                     if isinstance(saved,dict):
                         for raw_pid,surface_type in saved.items():
@@ -2965,10 +2995,6 @@ class MainWindow(QMainWindow):
                                 continue
                             if pid in methods and surface_type in SURFACES:
                                 methods[pid]=surface_type
-                elif data:
-                    self.status_bar.showMessage(
-                        "SAVED GEOMETRY METHODS DO NOT MATCH THIS PRODUCT; NEW FACE MAP CREATED",12000
-                    )
 
             report=self.current_stage1_result["report"]
             overrides=report.setdefault("painting_group_overrides",{})
@@ -2984,10 +3010,13 @@ class MainWindow(QMainWindow):
             # complete map, including detector defaults for valid faces.
             saved_ok=self._save_geometry_surface_methods()
             if saved_ok:
-                self.status_bar.showMessage(
-                    "GEOMETRY SURFACE METHODS LOADED" if loaded
-                    else "GEOMETRY SURFACE METHOD FILE CREATED",8000
+                message=(
+                    "GEOMETRY SURFACE METHODS MIGRATED; SMALL FRAGMENTS REMOVED"
+                    if migrated else
+                    "GEOMETRY SURFACE METHODS LOADED" if loaded else
+                    "GEOMETRY SURFACE METHOD FILE CREATED"
                 )
+                self.status_bar.showMessage(message,8000)
             return saved_ok
         except Exception as exc:
             self.status_bar.showMessage(f"GEOMETRY SURFACE METHOD RESTORE FAILED: {exc}",15000)
@@ -3460,7 +3489,13 @@ class MainWindow(QMainWindow):
             if not path.exists():
                 return True
             data=json.loads(path.read_text(encoding="utf-8"))
-            if data.get("mesh_sha256")!=fingerprint:
+            legacy_fingerprint=self._legacy_surface_patch_fingerprint()
+            migrated=(
+                legacy_fingerprint is not None
+                and data.get("mesh_sha256")==legacy_fingerprint
+                and legacy_fingerprint!=fingerprint
+            )
+            if data.get("mesh_sha256")!=fingerprint and not migrated:
                 self.status_bar.showMessage(
                     "SAVED PAINTING AREAS NOT RESTORED: PRODUCT GEOMETRY OR UNIT CHANGED",12000
                 )
@@ -3500,12 +3535,19 @@ class MainWindow(QMainWindow):
                     if pid in self.patch_inspection and robots:
                         restored_assignments[pid]=robots
             self.painting_area_assignments=restored_assignments
-            self._f6_plan=data.get("f6_plan")
-            self._f6_history=data.get("f6_history",[])
+            # A saved F6 plan references the old complete target set. Preserve
+            # operator review and robot ownership, but force a fresh F6 plan.
+            self._f6_plan=None if migrated else data.get("f6_plan")
+            self._f6_history=[] if migrated else data.get("f6_history",[])
 
             if inspection_restored:
                 self._build_patch_rows()
                 self._refresh_patch_progress()
+            if migrated:
+                self._save_painting_areas()
+                self.status_bar.showMessage(
+                    "SAVED PAINTING AREA DECISIONS MIGRATED; OLD F6 PLAN CLEARED",12000
+                )
             return True
         except Exception as exc:
             self.status_bar.showMessage(f"PAINTING AREA RESTORE FAILED: {exc}",15000)
