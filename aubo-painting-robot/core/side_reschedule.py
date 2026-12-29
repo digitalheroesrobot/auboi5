@@ -107,7 +107,7 @@ def _orders(cycle, cap):
 
 
 def _search(vertical, speed, frame, base, model, limits, stop, progress,
-            cycle, centres, angles, attempts, padding, seed=None, meter=None):
+            cycle, centres, angles, attempts, padding, seed=None, meter=None, *, retain_joints=False):
     for centre in dict.fromkeys(centres):
         progress(f"[F] Searching conveyor passage centred at {centre:.3f} s")
         initial=rebuild(cycle,centre,1.)
@@ -158,6 +158,8 @@ def _search(vertical, speed, frame, base, model, limits, stop, progress,
                         path["world_quat_xyzw"] = Rotation.from_matrix(base[:3,:3] @ target).as_quat()
                         path["rescheduled"] = True
                         plan["roll_offset_deg"] = angle
+                        if retain_joints:
+                            path["_side_joints"]=q
                         yield plan,path
                         # Reached only if the caller still needs a solution.
                         # Validation already tried all feasible branches at this

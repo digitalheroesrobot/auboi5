@@ -115,7 +115,7 @@ def checked_turns(vertical,plan,path,frame,speed,factors,strength,roll,stop,surf
     return None
 
 
-def refinements(vertical,plan,path,report,frame,speed,base,model,limits,maximum,stop,progress,surface):
+def refinements(vertical,plan,path,report,frame,speed,base,model,limits,maximum,stop,progress,surface,*,quick=False):
     """Rank bounded trials, then leave full collision and replay checks to F6."""
     if plan.get("relative_speed")!=0 or not plan.get("schedule"):return
     if any("section" not in x or "offset_x" not in x for x in plan["schedule"]):return
@@ -125,7 +125,8 @@ def refinements(vertical,plan,path,report,frame,speed,base,model,limits,maximum,
     durations=np.diff(knots(plan))
     candidates=[]
     baseline_travel=travel(joints)
-    for floor,strength,roll in ((.70,.45,.65),(.80,.3,.3),(.88,.2,0.),(.93,.12,.15),(.9,0.,0.)):
+    settings=((.70,.45,.65),(.80,.3,.3),(.88,.2,0.),(.93,.12,.15),(.9,0.,0.))
+    for floor,strength,roll in (((.88,.2,0.),) if quick else settings):
         factors=np.clip(load*1.06,floor,1.)
         for _ in range(3):
             stop()

@@ -132,7 +132,10 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,view,event,pr
                     options=chain(options,retries.candidates(result["vertical"],speed,frame,base,
                                                              workspace,stop,progress,camera.surface))
                     from core.side_roll_search import recover as recover_roll, placements
-                    from core.side_fast import recover_local
+                    from core.side_fast import recover_local,automatic
+                    if previous is None:
+                        options=chain(automatic(result["vertical"],plans,speed,frame,base,workspace,
+                                                vertical_config,camera.surface,stop,progress),options)
                     local_queue=[]
                     tried_local=set()
                     roll_queue=[]
@@ -213,8 +216,8 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,view,event,pr
                             result["replay_error"]=six["replay_error"]
                         if "_at4" in six:
                             result["at4"]=six.pop("_at4")
-                            if six.get("saved_side_joints"):
-                                progress("[F6] Saved Side joints passed AT4 · keeping original conveyor clock")
+                            if six.get("saved_side_joints") and (not candidate.get("auto_side") or "seed_schedule" in plan):
+                                progress("[F6] Side joints passed AT4 · keeping validated conveyor clock")
                                 break
                             from core.side_speed import refinements,improve
                             from core.f6_retime import optimize

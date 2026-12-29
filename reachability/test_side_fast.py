@@ -70,3 +70,51 @@ class LocalTests(unittest.TestCase):
             _matching_preview(raw,path,np.eye(4),31.,0.)
         with self.assertRaises(ValueError):
             _matching_preview(dict(raw,spray_on=~raw["spray_on"]),path,np.eye(4),30.,0.)
+
+    def test_ranked_paths_keep_exact_branch_and_shift_both_clocks(self):
+        from core.side_fast import ranked_paths
+        from core.side_validation import saved_solution
+        plan=dict(self.plan,seed_schedule=self.plan["schedule"])
+        rows=shortlist(self.model,(np.ones(6),np.ones(6)),plan,self.path,30,np.eye(4),lambda:None)
+        rows=[row for row in rows if row[1]==-5.]
+        self.assertTrue(rows)
+        trial,path=next(ranked_paths(rows,plan,self.path,30,lambda:None,lambda _:None))
+        self.assertEqual(trial["schedule"],trial["seed_schedule"])
+        self.assertEqual(trial["schedule"][0]["start_s"],path["time_s"][0])
+        self.assertTrue(path["auto_side"])
+        np.testing.assert_array_equal(path["_side_joints"],rows[0][-1](self.t))
+        self.assertTrue(saved_solution(path["_side_joints"],path,np.eye(4),self.model,lambda:None)["continuous"])
+        self.assertNotIn("passed",path)
+        self.assertNotIn("_side_joints",self.path)
+
+    def test_early_sweeps_bounded_and_product_locked(self):
+        from core.side_fast import early_sweeps
+        from unittest.mock import patch
+        section=dict(low=0,high=10,y=0,quat=[0,0,0,1])
+        rows=[dict(up=True,section=section,offset_x=x,transfer_s=i) for i,x in enumerate((0,10,30))]
+        plan=dict(schedule=rows,relative_speed=0.,reference_s=[1.,11.],seconds=4.,percent=94.)
+        plans=[dict(plan,percent=89.),dict(plan,relative_speed=5.)]+[plan]*10
+        with patch("core.side_reschedule._search",return_value=iter(())) as search:
+            self.assertEqual(list(early_sweeps(dict(max_speed=350.),plans,30,None,None,None,None,
+                                               lambda:None,lambda _:None)),[])
+        self.assertEqual(search.call_count,12)
+        first=search.call_args_list[0]
+        self.assertEqual(first.args[8]["order_change"],"rotate")
+        self.assertEqual(first.args[10],[200])
+        self.assertTrue(first.kwargs["retain_joints"])
+        self.assertEqual(first.args[9],[8.4])
+        self.assertEqual(rows[0]["offset_x"],0)
+
+    def test_no_file_candidates_use_current_geometry_and_keep_spray(self):
+        from core.side_fast import first_candidates
+        from unittest.mock import patch
+        path=dict(self.path,_side_joints=np.zeros((len(self.t),6)))
+        with patch("core.side_fast.early_sweeps",return_value=iter([(dict(self.plan,seconds=1.),path)])), \
+             patch("core.side_speed.refinements",return_value=iter(())):
+            options=list(first_candidates({},[self.plan],30,np.eye(4),np.eye(4),self.model,
+                         (np.ones(6),np.ones(6)),{},350,None,lambda:None,lambda _:None))
+        self.assertTrue(0<len(options)<=3)
+        for plan,candidate in options:
+            self.assertTrue(candidate["spray_on"].all())
+            self.assertEqual(candidate["_side_joints"].shape,(len(self.t),6))
+            self.assertNotIn("passed",candidate)

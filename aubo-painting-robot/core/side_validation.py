@@ -200,6 +200,7 @@ def _validate(path,frame,base,surface,profile,vertices,faces,name,event,stop,pro
     progress("[F 6-2] Checking gun against full moving CAD")
     out["gun_collision"]=gun_test(path,frame,surface,stop)
     workspace=Path(__file__).resolve().parents[2]
+    source="Optimized Side" if path.get("auto_side") else "Saved Side"
     try:
         stages["6-7"]=False
         out["conveyor_mm_s"]=conveyor(path,frame,motion)
@@ -220,10 +221,10 @@ def _validate(path,frame,base,surface,profile,vertices,faces,name,event,stop,pro
                 solution=saved_solution(solution["_side_joints"],path,base,model,stop)
             except (ValueError,TypeError,OverflowError) as exc:
                 stop()
-                progress(f"[F6] Saved Side joints rejected · {exc} · solving IK")
+                progress(f"[F6] {source} joints rejected · {exc} · solving IK")
                 solution=None
             else:
-                progress(f"[F6] Saved Side FK passed at {len(path['time_s'])} knots · checking AT2–AT4")
+                progress(f"[F6] {source} FK passed at {len(path['time_s'])} knots · checking AT2–AT4")
         if solution is not None and "_failed_side" in solution:
             failed=solution["_failed_side"]
             solution=kinematics(request,base,model,stop,progress)
@@ -376,7 +377,8 @@ def validate(path,frame,base,surface,profile,vertices,faces,name,event,stop,prog
             budget=9  # The saved trial must not consume a normal IK branch.
             history[-1]["saved_side_joints"]=True
             reason=out.get("replay_error") or out.get("collision_cause") or out["scene"]
-            progress(f"[F6] Saved Side validation failed · {reason} · solving alternative IK")
+            source="Optimized Side" if path.get("auto_side") else "Saved Side"
+            progress(f"[F6] {source} validation failed · {reason} · solving alternative IK")
             solution={"_failed_side":out}
             continue
         if (not pending or out["scene"]=="UNAVAILABLE"
