@@ -97,6 +97,83 @@ class CoveragePieChart(QWidget):
         painter.drawText(rect, Qt.AlignCenter, percent_label)
 
 
+def flange_stage_statuses(data):
+    """Return compact PASS/FAIL/NOT_REACHED states for the F6 result stages."""
+    report = data.get("six") or {}
+    stages = report.get("stages") or {}
+    path = data.get("trajectory") or {}
+
+    at2_checks = ("6-1", "6-3", "6-4", "6-5", "6-6", "6-7")
+    failed_at2 = [key for key in at2_checks if stages.get(key) is False]
+    if report.get("at2_passed") is True or all(stages.get(key) is True for key in at2_checks):
+        at2_state = "PASS"
+        at2_detail = "All AT2 geometry, IK, joint-limit, dynamics and conveyor checks passed."
+    elif failed_at2:
+        at2_state = "FAIL"
+        at2_detail = "Failed checks: " + ", ".join(failed_at2)
+    else:
+        at2_state = "NOT_REACHED"
+        at2_detail = "AT2 did not complete."
+
+    at3_samples = report.get("at3_samples") or 0
+    if stages.get("6-2") is True or at3_samples > 0:
+        at3_state = "PASS"
+        at3_detail = f"Moving-scene collision check passed ({at3_samples} samples)."
+    elif stages.get("6-2") is False:
+        at3_state = "FAIL"
+        at3_detail = str(report.get("collision_cause") or report.get("scene") or
+                         "MoveIt collision check failed.")
+    elif report.get("at2_passed") is True and report.get("scene") == "UNAVAILABLE":
+        at3_state = "FAIL"
+        at3_detail = str(report.get("error") or "AT3 validation could not complete.")
+    else:
+        at3_state = "NOT_REACHED"
+        at3_detail = "AT3 was not reached because AT2 did not pass."
+
+    at4_present = data.get("at4") is not None
+    if stages.get("6-9") is True and at4_present:
+        at4_state = "PASS"
+        at4_detail = "AT4 replay payload was validated and imported."
+    elif stages.get("6-9") is False or report.get("replay_error"):
+        at4_state = "FAIL"
+        at4_detail = str(report.get("replay_error") or "AT4 replay validation failed.")
+    elif stages.get("6-9") is True and not at4_present:
+        at4_state = "FAIL"
+        at4_detail = "AT4 passed its stage flag, but the replay payload is missing."
+    else:
+        at4_state = "NOT_REACHED"
+        at4_detail = "AT4 was not reached because an earlier stage did not pass."
+
+    spray = np.asarray(path.get("spray_on", []))
+    clock = np.asarray(path.get("time_s", []))
+    if spray.size:
+        if spray.dtype != np.bool_ or spray.ndim != 1 or spray.shape != clock.shape:
+            spray_state = "FAIL"
+            spray_detail = "Spray-state samples do not match the trajectory clock."
+        elif spray.all():
+            spray_state = "PASS"
+            spray_detail = "Spray remained ON for every trajectory sample."
+        else:
+            spray_state = "FAIL"
+            spray_detail = f"Spray OFF detected at {int(np.count_nonzero(~spray))} trajectory samples."
+    elif stages.get("6-8") is True:
+        spray_state = "PASS"
+        spray_detail = "Continuous-spray validation passed."
+    elif stages.get("6-8") is False:
+        spray_state = "FAIL"
+        spray_detail = "Continuous-spray validation failed."
+    else:
+        spray_state = "NOT_REACHED"
+        spray_detail = "Continuous-spray validation was not reached."
+
+    return [
+        ("AT2", at2_state, at2_detail),
+        ("AT3", at3_state, at3_detail),
+        ("AT4 + RViz", at4_state, at4_detail),
+        ("SPRAY ON", spray_state, spray_detail),
+    ]
+
+
 class SegmentSpeedGraph(QWidget):
     """Interactive speed-vs-product-X graph; click to inspect a local value."""
     def __init__(self, x_positions, speeds, parent=None):
@@ -270,6 +347,52 @@ class FlangeResultDashboard(QWidget):
         row.addLayout(texts, 1)
         return card
 
+    def _stage_status_bar(self):
+        """Compact four-step validation bar with distinct pass/fail/pending states."""
+        bar = QFrame()
+        bar.setObjectName("StageStatusBar")
+        row = QHBoxLayout(bar)
+        row.setContentsMargins(2, 2, 2, 2)
+        row.setSpacing(5)
+        appearances = {
+            "PASS": ("✓", "#35d99a", "#103b2d", "PASS"),
+            "FAIL": ("✕", "#ff6670", "#421e27", "FAIL"),
+            "NOT_REACHED": ("○", "#8797a1", "#1b2932", "NOT REACHED"),
+        }
+        for index, (name, state, detail) in enumerate(flange_stage_statuses(self.data)):
+            symbol, accent, background, state_text = appearances[state]
+            chip = QFrame()
+            chip.setObjectName("StageStatusChip")
+            chip.setStyleSheet(
+                f"QFrame#StageStatusChip {{ background:{background}; "
+                f"border:1px solid {accent}; border-radius:8px; }}"
+            )
+            chip.setToolTip(f"{name} · {state_text}\n{detail}")
+            chip_row = QHBoxLayout(chip)
+            chip_row.setContentsMargins(10, 6, 10, 6)
+            chip_row.setSpacing(8)
+            icon = QLabel(symbol)
+            icon.setAlignment(Qt.AlignCenter)
+            icon.setFixedWidth(25)
+            icon.setStyleSheet(f"color:{accent};font-size:23px;font-weight:900;border:0;")
+            text_column = QVBoxLayout()
+            text_column.setSpacing(1)
+            title = QLabel(name)
+            title.setStyleSheet("color:#f1f7fa;font-size:12px;font-weight:800;border:0;")
+            state_label = QLabel(state_text)
+            state_label.setStyleSheet(f"color:{accent};font-size:9px;font-weight:800;border:0;")
+            text_column.addWidget(title)
+            text_column.addWidget(state_label)
+            chip_row.addWidget(icon)
+            chip_row.addLayout(text_column, 1)
+            row.addWidget(chip, 1)
+            if index < 3:
+                separator = QLabel("›")
+                separator.setAlignment(Qt.AlignCenter)
+                separator.setStyleSheet("color:#68818d;font-size:22px;font-weight:700;")
+                row.addWidget(separator)
+        return bar
+
     def _build(self):
         self.setObjectName("FlangeResultDashboard")
         self.setStyleSheet("""
@@ -289,6 +412,7 @@ class FlangeResultDashboard(QWidget):
         root = QVBoxLayout(self)
         root.setContentsMargins(12, 8, 12, 10)
         root.setSpacing(8)
+        root.addWidget(self._stage_status_bar())
 
         time_values = np.asarray(self.path.get("time_s", []), dtype=float)
         x_values = np.asarray(self.path.get("origin_x_mm", []), dtype=float)
@@ -315,7 +439,7 @@ class FlangeResultDashboard(QWidget):
         self.plot.set_background("#ffffff")
         self.plot.interactor.setMinimumHeight(470)
         viewer_layout.addWidget(self.plot.interactor, 1)
-        overview_row.addWidget(viewer_panel, 11)
+        overview_row.addWidget(viewer_panel, 10)
 
         right = QWidget()
         right_layout = QVBoxLayout(right)
@@ -328,6 +452,8 @@ class FlangeResultDashboard(QWidget):
         missed_area = max(0.0, selected_area - painted_area)
         coverage = 100.0 * painted_area / selected_area if selected_area > 1e-9 else 0.0
         coverage_panel, coverage_layout = self._panel("Coverage", "◔")
+        coverage_panel.setMaximumWidth(520)
+        coverage_panel.setMinimumHeight(220)
         coverage_body = QHBoxLayout()
         coverage_body.setSpacing(12)
         pie = CoveragePieChart(painted_area, missed_area)
@@ -358,7 +484,7 @@ class FlangeResultDashboard(QWidget):
         area_legend.addStretch(1)
         coverage_body.addLayout(area_legend, 1)
         coverage_layout.addLayout(coverage_body, 1)
-        right_layout.addWidget(coverage_panel, 4)
+        right_layout.addWidget(coverage_panel, 2, Qt.AlignLeft)
 
         speed_panel, speed_layout = self._panel("Speed by X Position", "⌁")
         speed_body = QHBoxLayout()
@@ -367,8 +493,8 @@ class FlangeResultDashboard(QWidget):
         speed_body.addWidget(self.speed_graph, 1)
         selected_readout = QFrame()
         selected_readout.setObjectName("DashboardPanel")
-        selected_readout.setMinimumWidth(142)
-        selected_readout.setMaximumWidth(176)
+        selected_readout.setMinimumWidth(124)
+        selected_readout.setMaximumWidth(148)
         readout_layout = QVBoxLayout(selected_readout)
         readout_layout.setContentsMargins(10, 12, 10, 12)
         readout_layout.setSpacing(8)
@@ -395,9 +521,10 @@ class FlangeResultDashboard(QWidget):
         speed_stats = QLabel(speed_line)
         speed_stats.setStyleSheet("color:#a9c0cb;font-size:10px;font-weight:700;")
         speed_layout.addWidget(speed_stats)
-        right_layout.addWidget(speed_panel, 4)
+        speed_panel.setMinimumHeight(300)
+        right_layout.addWidget(speed_panel, 5)
 
-        overview_row.addWidget(right, 10)
+        overview_row.addWidget(right, 12)
 
         root.addWidget(overview, 1)
         self._draw_scene()
@@ -405,6 +532,33 @@ class FlangeResultDashboard(QWidget):
     def _update_speed_selection(self, x_position, speed, index):
         self.selected_speed_x.setText(f"{x_position:,.4f} m")
         self.selected_speed_value.setText(f"{speed:,.2f} mm/s")
+
+    def _add_direction_glyphs(self, points, vectors, color, length, count=18):
+        """Draw evenly spaced arrows for path travel or the sprayer +Z direction."""
+        points = np.asarray(points, dtype=float)
+        vectors = np.asarray(vectors, dtype=float)
+        if (points.ndim != 2 or points.shape[1] != 3 or
+                vectors.shape != points.shape or not len(points)):
+            return
+        if not np.isfinite(points).all() or not np.isfinite(vectors).all():
+            return
+        indices = np.unique(np.linspace(
+            0, len(points) - 1, num=min(max(1, int(count)), len(points)), dtype=int
+        ))
+        for index in indices:
+            direction = vectors[index]
+            magnitude = float(np.linalg.norm(direction))
+            if not np.isfinite(magnitude) or magnitude <= 1e-9:
+                continue
+            arrow = pv.Arrow(
+                start=points[index],
+                direction=direction / magnitude,
+                scale=float(length),
+                tip_length=0.32,
+                tip_radius=0.16,
+                shaft_radius=0.045,
+            )
+            self.plot.add_mesh(arrow, color=color)
 
     def _draw_scene(self):
         vertices = np.asarray(self.ctx["vertices"], dtype=float)
