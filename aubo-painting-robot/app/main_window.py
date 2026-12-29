@@ -2613,8 +2613,9 @@ class MainWindow(QMainWindow):
         PLANAR / CURVED -> Paint (included, inspection complete)
         UNCERTAIN / INVALID / unknown -> Requires Inspection
 
-        No patch is silently omitted. Stage 1 patch IDs must cover
-        every mesh triangle and match the Stage 1 patch report.
+        Every retained Stage 1 patch receives a decision. Triangles marked
+        -1 are intentionally excluded by the minimum-area filter and remain
+        in the CAD collision mesh without becoming selectable painting surfaces.
         """
 
         if self.current_stage1_result is None:
@@ -2635,10 +2636,10 @@ class MainWindow(QMainWindow):
                 "Stage 1 patch labels do not cover the complete mesh."
             )
 
-        if np.any(labels < 0):
+        if np.any(labels < -1):
             raise ValueError(
-                "Some mesh triangles have no Surface Patch ID. "
-                "Complete surface coverage cannot be guaranteed."
+                "Stage 1 labels contain an unsupported negative value. "
+                "Only -1 is allowed for excluded small CAD fragments."
             )
 
         report_patches = (
@@ -2655,7 +2656,7 @@ class MainWindow(QMainWindow):
         }
 
         mesh_patch_ids = {
-            int(value) for value in np.unique(labels)
+            int(value) for value in np.unique(labels) if int(value) >= 0
         }
 
         if not geometry_by_id or mesh_patch_ids != set(geometry_by_id):
