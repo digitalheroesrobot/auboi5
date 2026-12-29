@@ -165,7 +165,7 @@ def classify_painting_geometry(vertices_mm,faces,labels,patches,world_vertical=(
                             radial/=np.maximum(np.linalg.norm(radial,axis=1)[:,None],1e-12)
                             outward=bool(np.all(np.einsum('ij,ij->i',pc/pn[:,None],radial)>=.9))
                         if outward:
-                            record.update(type='circle',recommended_method='flange',reason=circle['kind'])
+                            record.update(type='circle',recommended_method='circular',reason=circle['kind'])
                         else:
                             record.update(type='side_surface',recommended_method=DEFAULT_SURFACE,
                                           reason='Round feature not confirmed as an outward flange; default Curved Surface')

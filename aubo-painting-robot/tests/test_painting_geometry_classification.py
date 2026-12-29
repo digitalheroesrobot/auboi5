@@ -6,6 +6,7 @@ import numpy as np
 from core.f6_surfaces import DEFAULT_SURFACE, SURFACES
 from core.painting_geometry import (
     INSPECTION_TYPES,
+    attach_small_circular_holes,
     classify_painting_geometry,
     inspection_catalogue,
 )
@@ -66,6 +67,30 @@ class GeometryInspectionClassificationTests(unittest.TestCase):
         )
         self.assertTrue(all(record["surface_type"] in SURFACES for record in records.values()))
         self.assertNotIn("review", {record["type"] for record in records.values()})
+
+    def test_small_bore_still_attaches_to_a_flange(self):
+        records = [
+            {
+                "patch_id": 1,
+                "type": "hole",
+                "recommended_method": None,
+                "diameter_mm": 12.0,
+                "reason": "verified bore",
+            },
+            {
+                "patch_id": 2,
+                "type": "circle",
+                "recommended_method": "circular",
+                "reason": "planar_circle",
+            },
+        ]
+        neighbors = {1: {2}, 2: {1}}
+
+        attach_small_circular_holes(records, neighbors, sprayer_diameter_mm=45.0)
+
+        self.assertEqual(records[0]["type"], "circle")
+        self.assertEqual(records[0]["attached_to"], 2)
+        self.assertEqual(records[0]["recommended_method"], "circular")
 
     def test_legacy_automatic_method_is_normalized_to_curved_surface(self):
         report = {
