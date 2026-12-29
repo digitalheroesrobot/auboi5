@@ -6,6 +6,7 @@ from unittest.mock import patch
 import numpy as np
 from core.f6_parallel import ordered_map, lanes
 from core.f6_station import tasks
+from core.f6_groups import GROUP
 from core.f6_openings import inspect
 from core.standard_special_patterns import design_special_guides
 from test_standard_special_patterns import PROFILE, flange_mesh, bore_mesh
@@ -78,3 +79,21 @@ class ParallelTests(TestCase):
         with self.assertRaisesRegex(ValueError,"unapproved"):
             tasks(ctx,"robot1",mask,lambda:None)
 
+    def test_progress_panels_follow_the_at4_method_group_ids(self):
+        import os
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtWidgets import QApplication
+        from ui.f6_progress_dialog import F6ParallelProgressDialog, _GROUP_TITLES
+
+        self.assertEqual(list(_GROUP_TITLES), list(GROUP))
+        for kind, group_id in GROUP.items():
+            self.assertTrue(_GROUP_TITLES[kind].startswith(f"Group {group_id} —"))
+
+        app = QApplication.instance() or QApplication([])
+        dialog = F6ParallelProgressDialog(lambda: None, robot="robot1")
+        try:
+            self.assertEqual(list(dialog.panels), list(GROUP))
+        finally:
+            dialog.finish()
+            dialog.close()
+            app.processEvents()

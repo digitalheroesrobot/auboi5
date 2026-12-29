@@ -15,8 +15,8 @@ from core.standard_waypoints import PROGRESS_PREFIX
 _GROUP_TITLES = {
     "flange": "Group 1 — Flange",
     "hole": "Group 2 — Hole",
-    "visible_side": "Group 3 — Side",
-    "large_opening": "Group 4 — Large Opening",
+    "large_opening": "Group 3 — Large Opening",
+    "visible_side": "Group 4 — Side",
 }
 _STATUS_LABELS = {
     "queued": "Queued",
@@ -267,7 +267,7 @@ class F6ParallelProgressDialog(QDialog):
         self.groups_layout.setSpacing(8)
         root.addLayout(self.groups_layout)
 
-        for kind in ("flange", "hole", "visible_side"):
+        for kind in ("flange", "hole", "large_opening", "visible_side"):
             self._add_panel(kind)
 
         log_title = QLabel("Combined log")
