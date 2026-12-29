@@ -483,22 +483,22 @@ both programs use the same simulated starting values:
 
 | Setting | Starting value |
 |---|---|
-| Flange to nozzle outlet XYZ | +200, 0, +150 mm |
+| Flange to nozzle outlet XYZ | +200, 0, +145 mm |
 | Flange to nozzle outlet RPY | 0, 90, 0 degrees |
-| Supplied STL envelope | 54 × 48 × 310 mm |
-| Mounting collar diameter | 48 mm |
+| Supplied STL envelope | 335 × 63 × 180 mm |
+| Assembly width | 63 mm |
 | Conservative cell-guard padding | 2 mm |
 
-The default transform follows the uploaded Xacro mounting geometry: the
-mounting collar plane is 150 mm from the wrist flange, the nozzle axis is
-rotated 90° about flange-local Y, and the outlet is 200 mm along that axis.
-The mesh is attached to the fixed `sprayer_tcp` link with its outlet at the
-TCP origin. The STL is used for both visual and collision geometry at a
-0.001 scale (the source coordinates are millimetres). The supplied DAE has
-inconsistent unit metadata and is not used.
+The source assembly is in `aubo-painting-robot/spray_nozzle/insert_model`.
+The wrist mount rotates 180° about Z. The outlet at (-200, 0, 145) mm
+in the mesh frame becomes (+200, 0, 145) mm in the wrist frame.
+The vendor arm and existing `sprayer_tcp` name remain in use. The packaged
+`spray.STL` supplies both visual and collision geometry at 0.001 scale.
+The cylindrical preview dimensions alone cannot describe the mounting arm.
 
-A saved file containing only the previous untouched generic defaults
-(0,0,220 mm; 0,0,0°; 220 × 45 mm) is migrated to this new starting transform.
+Rebuild the MoveIt package, source the overlay and restart MoveIt and the GUI.
+Regenerate trajectories for the new tool. The previous stock 200/0/150 mm
+and generic 0/0/220 mm defaults migrate automatically.
 Other saved, operator-calibrated TCP settings are preserved. Sprayer standoff
 remains the independent nozzle-to-surface setting in the existing painting
 profile. Do not substitute standoff for flange-to-nozzle offset.

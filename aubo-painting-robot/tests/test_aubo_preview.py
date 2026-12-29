@@ -23,8 +23,8 @@ class PreviewTests(unittest.TestCase):
         for q in (np.zeros(6),np.array([.1,.2,-.3,.4,-.5,.6])):
             t=link_transforms(model,q)
             local=np.linalg.inv(t[bare["tip"]])@t["sprayer_tcp"]
-            np.testing.assert_allclose(local[:3,3], [0,0,.22], atol=1e-10)
-            np.testing.assert_allclose(local[:3,:3],np.eye(3),atol=1e-10)
+            np.testing.assert_allclose(local[:3,3], [.2,0,.145], atol=1e-10)
+            np.testing.assert_allclose(local[:3,:3],[[0,0,1],[0,1,0],[-1,0,0]],atol=1e-10)
             np.testing.assert_allclose(t[model["base"]],np.eye(4),atol=1e-10)
         with self.assertRaises(ValueError):
             link_transforms(model,[0]*7)

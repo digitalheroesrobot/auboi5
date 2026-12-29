@@ -7,9 +7,11 @@ import tempfile
 import xml.etree.ElementTree as ET
 
 TCP_LINK = "sprayer_tcp"
-SPRAYER_MESH_URI = "package://auboi5_painting_moveit/meshes/spray_nozzle/electrostatic_spray_gun.stl"
+SPRAYER_MESH_URI = "package://auboi5_painting_moveit/meshes/spray_nozzle/spray.STL"
 SPRAYER_MESH_SCALE = "0.001 0.001 0.001"
-SPRAYER_MESH_TIP_OFFSET_MM = 200.0
+# Inverse of insert_model's spray_link -> spray_nozzle_tcp transform.
+MESH_XYZ = (0.145, 0., -0.200)
+MESH_RPY = (0., math.pi/2, math.pi)
 
 # Migrate only the previous untouched generic-cylinder default. Preserve
 # operator-calibrated TCP settings.
@@ -21,9 +23,7 @@ LEGACY_DEFAULT_TCP = {
     "body_diameter_mm": 45.0,
     "clearance_mm": 2.0,
 }
-# Supplied mounting collar plane is 150 mm from wrist3; the nozzle axis is
-# rotated +90° about flange-local Y and its outlet is 200 mm along local +Z.
-DEFAULT_TCP = {
+PREVIOUS_TCP = {
     "schema_version": 1,
     "xyz_mm": [200.0, 0.0, 150.0],
     "rpy_deg": [0.0, 90.0, 0.0],
@@ -31,6 +31,11 @@ DEFAULT_TCP = {
     "body_diameter_mm": 48.0,
     "clearance_mm": 2.0,
 }
+
+
+# Rz(pi) direct wrist mount composed with the supplied outlet joint.
+DEFAULT_TCP = dict(PREVIOUS_TCP, xyz_mm=[200., 0., 145.], rpy_deg=[0., 90., 0.],
+                   body_length_mm=335., body_diameter_mm=63.)
 
 
 def config_path():
@@ -63,7 +68,7 @@ def load_tcp(path=None):
     if not file.exists() and path is None:
         return validate_tcp(DEFAULT_TCP)
     data = validate_tcp(json.loads(file.read_text(encoding="utf-8")))
-    if data == validate_tcp(LEGACY_DEFAULT_TCP):
+    if data in (LEGACY_DEFAULT_TCP, PREVIOUS_TCP):
         return validate_tcp(DEFAULT_TCP)
     return data
 
@@ -84,21 +89,24 @@ def save_tcp(raw, path=None):
 
 
 def attach_tcp(model, settings):
-    """Attach the supplied 310 mm spray-gun mesh; TCP is the physical outlet.
-
-    The mesh origin is the mounting collar plane. Its outlet is +Z at +200 mm,
-    so the mesh is drawn 200 mm behind the fixed sprayer_tcp link frame.
-    """
+    """Express the complete wrist-mounted assembly in the outlet frame."""
     s = validate_tcp(settings)
     robot, semantic = ET.fromstring(model["urdf"]), ET.fromstring(model["srdf"])
     flange = model["tip"]
     if any(e.get("name") == TCP_LINK for e in robot.findall("link")):
         raise ValueError("Model already defines sprayer_tcp; supply the bare flange model.")
     link = ET.SubElement(robot, "link", name=TCP_LINK)
-    mesh_origin = f"0 0 {-SPRAYER_MESH_TIP_OFFSET_MM/1000.:.12g}"
+    mesh_origin = " ".join(map(str, MESH_XYZ))
+    mesh_rpy = " ".join(map(str, MESH_RPY))
+    # Supplied COM (0.0015, 0, 0.1186) in spray_link, inertia axes unchanged.
+    mass = ET.SubElement(link, "inertial")
+    ET.SubElement(mass, "origin", xyz="0.0264 0 -0.2015", rpy=mesh_rpy)
+    ET.SubElement(mass, "mass", value="0.8")
+    ET.SubElement(mass, "inertia", ixx="0.002", ixy="0", ixz="0",
+                  iyy="0.002", iyz="0", izz="0.001")
     for tag in ("visual", "collision"):
         shape = ET.SubElement(link, tag)
-        ET.SubElement(shape, "origin", xyz=mesh_origin, rpy="0 0 0")
+        ET.SubElement(shape, "origin", xyz=mesh_origin, rpy=mesh_rpy)
         geometry = ET.SubElement(shape, "geometry")
         ET.SubElement(geometry, "mesh", filename=SPRAYER_MESH_URI, scale=SPRAYER_MESH_SCALE)
         if tag == "visual":
@@ -143,11 +151,11 @@ def assert_tcp_matches(model, settings):
     for mesh in (visual_mesh, collision_mesh):
         if mesh.get("filename") != SPRAYER_MESH_URI or mesh.get("scale") != SPRAYER_MESH_SCALE:
             raise ValueError("Running MoveIt sprayer mesh differs from the installed nozzle asset.")
-    expected_mesh_origin = [0., 0., -SPRAYER_MESH_TIP_OFFSET_MM/1000.]
+    expected_mesh_origin = MESH_XYZ + MESH_RPY
     for element in (visual_origin, collision_origin):
         values = [float(v) for v in (element.get("xyz")+" "+element.get("rpy")).split()]
         if len(values)!=6 or not all(math.isclose(a,b,rel_tol=0,abs_tol=1e-10)
-                                     for a,b in zip(values,expected_mesh_origin+[0.,0.,0.])):
+                                     for a,b in zip(values,expected_mesh_origin)):
             raise ValueError("Running MoveIt sprayer mesh is not aligned to the nozzle outlet.")
 
 

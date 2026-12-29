@@ -41,11 +41,11 @@ def _aubo_profile_notes(dimensions):
     return (
         "AUBO i5-mounted electrostatic powder sprayer reference. "
         f"TCP/mesh references: {dimensions['gun_body_length_mm']:.1f} mm mesh length, "
-        f"{dimensions['gun_body_diameter_mm']:.1f} mm mounting-collar reference diameter, "
+        f"{dimensions['gun_body_diameter_mm']:.1f} mm assembly width, "
         f"and {dimensions['gun_collision_clearance_mm']:.1f} mm collision guard padding. "
         "These three values are synchronized with AUBO Robot / Sprayer TCP. "
         "The detailed non-cylindrical collision envelope comes from the supplied STL mesh; "
-        "the scalar diameter is a mounting-collar reference, not a substitute for that mesh. "
+        "the scalar diameter is an assembly width reference, not a substitute for that mesh. "
         "Verify the supplied mesh against the purchased physical gun before real-robot use. "
         "The AUBO TCP is the nozzle exit, so TCP-to-nozzle-tip offset must remain 0 mm. "
         "Nozzle orifice/length, working distance, spray angle, overlap and pressures are "
@@ -154,6 +154,15 @@ def load_sprayer_profiles(config_path: str | Path) -> list[dict]:
                 and _same_mm(item.get("gun_body_length_mm"), 220.0)
                 and _same_mm(item.get("gun_body_diameter_mm"), 45.0)
             )
+            if (item.get("model") == default_profile["model"]
+                    and item.get("gun_body_dimensions_are_estimate") is True
+                    and _same_mm(item.get("gun_body_length_mm"), 310.)
+                    and _same_mm(item.get("gun_body_diameter_mm"), 48.)
+                    and tcp_dimensions["gun_body_length_mm"] == 335.
+                    and tcp_dimensions["gun_body_diameter_mm"] == 63.):
+                merged.update(gun_body_length_mm=335., gun_body_diameter_mm=63.)
+                merged["profile_notes"] = _aubo_profile_notes(merged)
+                migrated = True
             if legacy_generic_profile:
                 merged["gun_body_length_mm"] = tcp_dimensions["gun_body_length_mm"]
                 merged["gun_body_diameter_mm"] = tcp_dimensions["gun_body_diameter_mm"]
