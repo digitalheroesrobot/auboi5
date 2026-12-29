@@ -131,6 +131,22 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,view,event,pr
                     retries=CollisionRetries()
                     options=chain(options,retries.candidates(result["vertical"],speed,frame,base,
                                                              workspace,stop,progress,camera.surface))
+                    from core.side_roll_search import recover as recover_roll
+                    roll_queue=[]
+                    tried_roll=set()
+                    def with_roll_retries(original):
+                        for trial in original:
+                            yield trial
+                            while roll_queue:
+                                plan,path,report=roll_queue.pop()
+                                try:
+                                    for proposal in recover_roll(path,report,frame,base,workspace,v,f,
+                                                                 robot_name,event,stop,progress):
+                                        yield dict(plan,contact_retry=True,order_change="MoveIt axial roll"),proposal
+                                except (ValueError,RuntimeError,OSError,ImportError) as exc:
+                                    stop()
+                                    progress(f"[F6] Roll proposal unavailable · {exc}")
+                    options=with_roll_retries(options)
                     history=[]
                     best=None
                     for index,(plan,candidate) in enumerate(options):
@@ -148,6 +164,14 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,view,event,pr
                                      event,stop,progress,motion=vertical_config[0],finalize=finish)
                         meter.cause=six.get("collision_cause")
                         retries.record(plan,candidate,six)
+                        if (six["scene"]=="COLLISION" and six.get("at2_passed")
+                                and meter.cause in ("self","wall","peer","product")
+                                and not candidate.get("roll_search") and candidate.get("rescheduled")
+                                and plan.get("percent",0)>=90 and len(tried_roll)<4):
+                            key=(meter.cause,len(plan["schedule"]))
+                            if key not in tried_roll:
+                                tried_roll.add(key)
+                                roll_queue.append((plan,candidate,six))
                         history.append(dict(schedule=index+1,seconds=float(plan["seconds"]),
                             strokes=len(plan["schedule"]),roll=plan.get("roll_offset_deg"),
                             order=plan.get("order_change","original"),

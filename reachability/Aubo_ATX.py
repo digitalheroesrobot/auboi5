@@ -524,7 +524,11 @@ def main():
                 from core.side_validation import scene_check
                 from Aubo_Batch import connect
                 scene.f_batch=connect(scene)
-                result=scene_check(scene,robot,product,request["side_six"],stop)
+                if "roll_probes" in request["side_six"]:
+                    from core.side_roll_search import probe_scene
+                    result=probe_scene(scene,robot,product,request["side_six"],stop)
+                else:
+                    result=scene_check(scene,robot,product,request["side_six"],stop)
             else:
                 backend=get_backend()
                 qualify_six_axis_backend(model,backend,stop)
