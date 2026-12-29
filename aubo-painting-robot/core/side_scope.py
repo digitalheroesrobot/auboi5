@@ -132,6 +132,8 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,view,event,pr
                     retries=CollisionRetries()
                     options=chain(options,retries.candidates(result["vertical"],speed,frame,base,
                                                              workspace,stop,progress,camera.surface))
+                    from core.side_cycle import region_trials
+                    options=region_trials(options,current.get(),result,v,f,frame,camera.surface,stop,progress)
                     history=[]
                     best=None
                     for index,(plan,candidate) in enumerate(options):
@@ -148,7 +150,7 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,view,event,pr
                         six=validate(candidate,frame,base,camera.surface,profile,v,f,robot_name,
                                      event,stop,progress,motion=vertical_config[0],finalize=finish)
                         meter.cause=six.get("collision_cause")
-                        retries.record(plan,candidate,six)
+                        if not plan.get("partial_region"):retries.record(plan,candidate,six)
                         history.append(dict(schedule=index+1,seconds=float(plan["seconds"]),
                             strokes=len(plan["schedule"]),roll=plan.get("roll_offset_deg"),
                             order=plan.get("order_change","original"),
@@ -169,6 +171,9 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,view,event,pr
                             result["replay_error"]=six["replay_error"]
                         if "_at4" in six:
                             result["at4"]=six.pop("_at4")
+                            if plan.get("partial_region"):
+                                progress("[F6] Partial region passed AT4 · remaining area unresolved")
+                                break
                             from core.side_speed import refinements,improve
                             from core.f6_retime import optimize
                             from D1_Vertical import limits

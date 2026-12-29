@@ -118,6 +118,7 @@ class SideScope(QDialog):
         six=data.get("six")
         if path:
             verdict="90% sampled target met" if path["met"] else "Below 90% · partial candidate"
+            if path.get("partial_region"):verdict="Partial robot region · remaining area unresolved"
             if path["bad_spray"].any():verdict="REJECTED · missing spray hit or outside 80–150 mm"
             if path["too_far"].any():verdict="REJECTED · CAD beyond 150 mm"
             if path["too_close"].any():
@@ -261,7 +262,7 @@ class SideScope(QDialog):
                 timing=["Single-arm estimate · "+cycle["status"],
                         "Reference uses primary vertical IK at up to 25 mm spacing. Other work reach is unknown.",
                         "Time from conveyor window entry. Transfer time estimated from nominal joints or Cartesian motion.",
-                        "Greedy search across screened settings. Transfers get no coverage credit."]
+                        "Coverage includes sampled spray-on transfers." if cycle.get("timed_transfers") else "Strokes only. Transfers get no coverage credit."]
                 if cycle["reference_s"] is not None:
                     lo,hi=cycle["reference_s"]
                     timing.append(f"Reference {lo:.2f} … {hi:.2f} s · duration {hi-lo:.2f} s")
@@ -397,6 +398,7 @@ class SideScope(QDialog):
             with open(path,"xb") as out:
                 np.savez_compressed(out,vertices_mm=self.ctx["vertices"],faces=self.ctx["faces"],
                     product=self.ctx["product"],owner=np.where(auto["covered"],self.data["multi"]["owner"],-1),
+                    phase2_json=json.dumps(self.data.get("phase2"),default=lambda a:a.tolist()),
                     six_json=json.dumps(self.data.get("six"),default=lambda a:a.tolist()),
                     trajectory_json=json.dumps(self.data.get("trajectory"),default=lambda a:a.tolist()),
                     cycle_json=json.dumps(self.data.get("cycle"),default=lambda a:a.tolist()),

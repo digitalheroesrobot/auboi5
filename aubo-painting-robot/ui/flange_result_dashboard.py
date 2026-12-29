@@ -505,6 +505,10 @@ class FlangeResultDashboard(QWidget):
         x_values = np.asarray(self.path.get("origin_x_mm", []), dtype=float)
         conveyor = float(self.data.get("motion", {}).get("workspace_conveyor_speed_mm_s", 0.0))
         if self.area: conveyor=self.area.get("conveyor",conveyor)
+        if self.report.get("conveyor_mm_s"):
+            conveyor=float(self.report["conveyor_mm_s"])
+        elif len(time_values)>1 and len(x_values)==len(time_values) and time_values[-1]>time_values[0]:
+            conveyor=float((x_values[-1]-x_values[0])/(time_values[-1]-time_values[0]))
         start_x = float(x_values[0]) / 1000.0 if len(x_values) else 0.0
         end_x = float(x_values[-1]) / 1000.0 if len(x_values) else 0.0
         duration = max(0.0, float(time_values[-1] - time_values[0])) if len(time_values) > 1 else 0.0
@@ -680,6 +684,8 @@ class FlangeResultDashboard(QWidget):
         total=a.get("original_mm2",a["selected_mm2"])
         robot=a.get("robot",self.ctx.get("robot","Robot"))
         prefix=f"{robot}   ·   Selected {total:,.1f} mm²"
+        if (self.data.get("trajectory") or {}).get("partial_region"):
+            prefix+="   ·   PARTIAL REGION"
         if self.layer==0:
             if "original_faces" in a:
                 self.plot.add_mesh(mesh.extract_cells(a["original_faces"]),color="#208dee")

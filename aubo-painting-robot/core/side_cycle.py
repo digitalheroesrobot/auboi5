@@ -394,3 +394,89 @@ def reorder(schedule,rows,start,cap,stop):
         start=t+rows[item["row"]]["seconds"]
         result.append(dict(item,up=bool(k%2==0),transfer_s=link,start_s=t,end_s=start))
     return result
+
+
+def sampled_footprint(data,path,vertices,faces,frame,surface,cone,stop):
+    """Evaluate the actual spray-on clock including connecting motions."""
+    from scipy.spatial.transform import Rotation
+    points=data["points_mm"]
+    tri=vertices[faces]
+    normals=np.cross(tri[:,1]-tri[:,0],tri[:,2]-tri[:,0])
+    normals/=np.maximum(np.linalg.norm(normals,axis=1,keepdims=True),1e-15)
+    normals=normals[data["face_ids"]]
+    rot=frame[:3,:3]
+    aims=Rotation.from_quat(path["world_quat_xyzw"]).as_matrix()[:,:,2]@rot
+    origins=(path["display_mm"]-1000*frame[:3,3])@rot
+    factor=1+np.tan(np.deg2rad(cone)/2)**2
+    mask=np.zeros(len(points),bool)
+    ids=np.flatnonzero(~data["excluded"])
+    for i in np.flatnonzero(path["spray_on"]):
+        stop()
+        if not len(ids):break
+        delta=points[ids]-origins[i]
+        d2=np.einsum("ij,ij->i",delta,delta)
+        axial=np.einsum("ij,j->i",delta,aims[i])
+        incidence=-np.einsum("ij,ij->i",delta,normals[ids])
+        check=ids[(d2>=6400-1e-6)&(d2<=22500+1e-6)&(axial>=80-1e-6)&
+                  (d2<=axial**2*factor+1e-6)&(incidence>=.5*np.sqrt(d2)-1e-8)]
+        if len(check):
+            mask[check]=clear_segments(surface,np.broadcast_to(origins[i],(len(check),3)),points[check],stop)
+            ids=ids[~mask[ids]]
+    w=data["weights_mm2"]
+    return mask,100*float(w[mask].sum())/w[~data["excluded"]].sum()
+
+
+def region_trials(options,region,data,vertices,faces,frame,surface,stop,progress):
+    """Try full schedules first, then contiguous robot-specific subpaths."""
+    from scipy.spatial.transform import Rotation
+    from core.f6_regions import runs
+    from core.side_validation import clearance,gun_test
+    fallback=None
+    for plan,path in options:
+        if region is not None and region.kind=="visible_side" and fallback is None:
+            if not path["met"] and path["spray_on"].all():
+                mask,pct=sampled_footprint(data,path,vertices,faces,frame,surface,plan["cone_deg"],stop)
+                progress(f"[F6] All spray-on samples including transfers · {pct:.3f}% of side target")
+                plan=dict(plan,mask=mask,percent=float(pct),timed_transfers=True)
+                path=dict(path,met=bool(pct>=90))
+            fallback=plan,path
+        yield plan,path
+    if fallback is None:return
+    plan,path=fallback
+    if not path["spray_on"].all():return
+    rot=frame[:3,:3]
+    local=(path["display_mm"]-1000*frame[:3,3])@rot
+    axes=Rotation.from_quat(path["world_quat_xyzw"]).as_matrix()[:,:,2]@rot
+    valid=region.hits(surface,local,axes,150.,stop)
+    probe=dict(path)
+    clearance(probe,frame,surface,stop)
+    valid &= ~(probe["too_close"]|probe["too_far"]|probe["bad_spray"]|gun_test(path,frame,surface,stop))
+    if valid.all() and plan.get("percent",0)>=90:return
+    trials=[]
+    for sl in runs(valid):
+        stop()
+        if path["transfer"][sl].all():continue
+        part={k:path[k][sl].copy() for k in ("time_s","world_mm","display_mm","world_quat_xyzw",
+                                               "origin_x_mm","transfer","spray_on")}
+        t=part["time_s"]
+        mask,pct=sampled_footprint(data,part,vertices,faces,frame,surface,plan["cone_deg"],stop)
+        if not mask.any():continue
+        # Eligibility is scoped to this continuous fragment. Keep the original
+        # target denominator and never report the full method as covered.
+        part.update(executable=False,partial_region=True,full_target_met=bool(pct>=90),
+                    met=bool(valid[sl].all() and mask.any()),rescheduled=True)
+        schedule=[]
+        for item in plan["schedule"]:
+            lo=max(t[0],item["start_s"])
+            hi=min(t[-1],item["end_s"])
+            if lo<hi:
+                prev=schedule[-1]["end_s"] if schedule else t[0]
+                schedule.append(dict(item,start_s=float(lo),end_s=float(hi),transfer_s=float(lo-prev)))
+        if not schedule:continue
+        partial=dict(plan,schedule=schedule,mask=mask,percent=float(pct),seconds=float(np.ptp(t)),
+                     partial_region=True,timed_transfers=True,status="PARTIAL_REGION",relative_speed=None)
+        trials.append((partial,part))
+    for trial,part in sorted(trials,key=lambda pair:-pair[0]["percent"]):
+        stop()
+        progress(f"[F6] Checking continuous partial region · {trial['percent']:.3f}% of side target")
+        yield trial,part

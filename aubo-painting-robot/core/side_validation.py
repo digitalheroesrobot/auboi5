@@ -63,6 +63,8 @@ def clearance(path,frame,surface,stop):
     if not len(d) or not np.isfinite(d).all():raise ValueError("Invalid CAD clearance")
     path.update(nearest_cad_mm=d,too_close=d<MIN_MM-1e-7,too_far=(d>high+1e-7)&~crossed,coverage_met=path["met"])
     path["met"]=bool(path["coverage_met"] and not path["bad_spray"].any() and not path["too_close"].any() and not path["too_far"].any())
+    if path.get("partial_region"):
+        path["coverage_met"]=path["full_target_met"]
     path["status"]=("PROXIMITY_REJECTED" if path["too_close"].any() else
                     "OUT_OF_RANGE" if path["too_far"].any() or path["bad_spray"].any() else
                     "PENDING_VALIDATION" if path["met"] else "BELOW_TARGET")
@@ -178,6 +180,8 @@ def _validate(path,frame,base,surface,profile,vertices,faces,name,event,stop,pro
             return out
         if not path["met"] or out["gun_collision"].any():
             out["scene"]="BLOCKED_BY_CAD"
+            if path.get("status")=="BELOW_TARGET" and not out["gun_collision"].any():
+                out.update(scene="BELOW_TARGET",error="Timed sampled coverage below target")
             stages["6-2"]=False if out["gun_collision"].any() else None
             return out
         from core.f6_regions import current,nonsingular
