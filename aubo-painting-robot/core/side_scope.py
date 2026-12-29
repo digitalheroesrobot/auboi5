@@ -164,23 +164,30 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,view,event,pr
                             result["replay_error"]=six["replay_error"]
                         if "_at4" in six:
                             result["at4"]=six.pop("_at4")
-                            if plan.get("relative_speed")==0:
-                                from core.side_speed import refinements,improve
-                                from D1_Vertical import limits
-                                from Axial_IK import AxialIK
-                                def check(path):
-                                    return validate(path,frame,base,camera.surface,profile,v,f,robot_name,
-                                        event,stop,progress,motion=vertical_config[0],
-                                        finalize=lambda r:finish(r,path))
-                                try:
-                                    spec,_=load_model(workspace)
-                                    model=AxialIK(spec["urdf"],spec["base"],spec["tip"],spec["joints"])
+                            from core.side_speed import refinements,improve
+                            from core.f6_retime import optimize
+                            from D1_Vertical import limits
+                            from Axial_IK import AxialIK
+                            def check(path):
+                                return validate(path,frame,base,camera.surface,profile,v,f,robot_name,
+                                    event,stop,progress,motion=vertical_config[0],
+                                    finalize=lambda r:finish(r,path))
+                            def check_clock(path):
+                                clearance(path,frame,camera.surface,stop)
+                                return check(path) if path["met"] else None
+                            try:
+                                spec,_=load_model(workspace)
+                                model=AxialIK(spec["urdf"],spec["base"],spec["tip"],spec["joints"])
+                                bounds=limits(spec)
+                                if plan.get("relative_speed")==0:
                                     trials=refinements(result["vertical"],plan,candidate,six,frame,speed,
-                                        base,model,limits(spec),vertical_config[2],stop,progress,camera.surface)
+                                        base,model,bounds,vertical_config[2],stop,progress,camera.surface)
                                     improve(result,trials,check,stop,progress)
-                                except (ValueError,RuntimeError,ImportError,OSError,KeyError) as exc:
-                                    stop()
-                                    progress(f"[F6] Keeping original validated pass · {exc}")
+                                optimize(result,frame,base,model,bounds,vertical_config[0],
+                                         vertical_config[2],stop,progress,check_clock)
+                            except (ValueError,RuntimeError,ImportError,OSError,KeyError) as exc:
+                                stop()
+                                progress(f"[F6] Keeping validated pass · {exc}")
                             break
                         if six["scene"]=="UNAVAILABLE":
                             break

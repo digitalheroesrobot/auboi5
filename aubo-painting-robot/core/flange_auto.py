@@ -200,8 +200,8 @@ def _inspect(result,routes,vertices,faces,profile,openings,product,robot_base,ve
             reason=path["status"]
             result["attempts"].append(dict(scene=reason))
             continue
-        def finish(report):
-            return prepare(path,report,spec,robot_name,robot_base,saved_bases(workspace),
+        def finish(report,source=path):
+            return prepare(source,report,spec,robot_name,robot_base,saved_bases(workspace),
                            product,motion,maximum,vertices,faces,surface,event,stop,progress)
         report=validate(path,product,robot_base,surface,profile,vertices,faces,robot_name,
                         event,stop,progress,motion=motion,finalize=finish)
@@ -211,6 +211,14 @@ def _inspect(result,routes,vertices,faces,profile,openings,product,robot_base,ve
             start_s=float(path["time_s"][0]),end_s=float(path["time_s"][-1])))
         if report.get("passed") and report["stages"].get("6-9") and "_at4" in report:
             result["at4"]=report.pop("_at4")
+            if hole or open_orbit or cavity_surface is None:
+                from core.f6_retime import optimize
+                def check(candidate):
+                    clearance(candidate,product,surface,stop)
+                    if not candidate["met"]:return None
+                    return validate(candidate,product,robot_base,surface,profile,vertices,faces,robot_name,
+                                    event,stop,progress,motion=motion,finalize=lambda r:finish(r,candidate))
+                optimize(result,product,robot_base,model,limits(spec),motion,maximum,stop,progress,check)
             return result
         meter.cause=report.get("collision_cause")
         reason=report.get("error") or report.get("replay_error") or report["scene"]

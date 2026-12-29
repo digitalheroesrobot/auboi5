@@ -435,6 +435,9 @@ class FlangeScope(QDialog):
                   f"{np.count_nonzero(path.get('opening_crossing',[]))} poses over openings "
                   "(flange plane distance, no surface hit)")
         if passed:
+            if "timing_after_s" in data:
+                before,after=data["timing_before_s"],data["timing_after_s"]
+                label(f"Validated time {before:.3f} → {after:.3f} s · {100*(1-after/before):.1f}% shorter")
             label(data["at4"]["paint_summary"])
             if data.get("mesh_warning"):
                 label("RViz replay ready · supplied triangles only · no hardware execution")

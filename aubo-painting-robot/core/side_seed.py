@@ -34,7 +34,7 @@ def reassess(seed,data,vertices,faces,frame,surface,cone,stop):
     offset[0]=0.
     shift=offset-1000*old[:3,3]
     items=[]
-    for item in source["schedule"]:
+    for item in source.get("seed_schedule",source["schedule"]):
         r=item["section"]
         if not np.isfinite(float(item["offset_x"])) or not isinstance(item["index"],int) or not isinstance(item["up"],bool):
             raise ValueError("Invalid stroke index or direction")
