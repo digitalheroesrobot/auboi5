@@ -1,0 +1,361 @@
+"""Schedule the manually assigned methods of ONE station, for simulation only."""
+from concurrent.futures import ProcessPoolExecutor, wait
+from pathlib import Path
+from queue import Empty
+from tempfile import TemporaryDirectory
+from uuid import uuid4
+import json
+import hashlib
+import multiprocessing
+import os
+
+import numpy as np
+
+
+def tasks(ctx, robot, mask, stop):
+    """Keep one continuous ON group per method. Resolve the cavity before grouping."""
+    from core.f6_regions import GROUP
+    from core.cavity_selection import interior
+    labels, faces, vertices = (ctx[k] for k in ("labels", "faces", "vertices"))
+    product = ctx["product"]
+    eye = (ctx["bases"][robot][:3, 3] - product[:3, 3]) @ product[:3, :3] * 1000
+    ids = set(map(int, np.unique(labels[mask])))
+    if not ids:
+        raise ValueError(f"{robot}: no assigned paintable surfaces")
+    kinds = {i: ctx["methods"].get(str(i)) for i in ids}
+    invalid = [i for i in ids if kinds[i] not in GROUP]
+    if invalid:
+        raise ValueError(f"Missing F6 surface types: {invalid}")
+
+    def view(i):
+        points = vertices[np.unique(faces[mask & (labels == i)])]
+        d = points.mean(axis=0) - eye
+        length = np.linalg.norm(d)
+        if not np.isfinite(length) or length < 1e-6:
+            raise ValueError(f"Surface {i}: ambiguous robot-side entrance")
+        return dict(position_mm=eye, parallel=True, direction=d / length)
+
+    work = {}
+    openings = [i for i in ids if kinds[i] == "large_opening"]
+    if len(openings) > 1:
+        raise ValueError(f"Multiple entrances {openings} require a continuous opening pass")
+    if openings:
+        i = openings[0]
+        entrance = dict(view(i), surface_offset=False)
+        shell = interior(vertices, faces, mask & (labels == i), mask, entrance, stop)
+        if shell is None or not shell.any():
+            raise ValueError(f"Surface {i}: unresolved opening interior")
+        # Do not paint the same cavity wall again with the side planner.
+        for j in set(map(int, labels[shell])):
+            if kinds[j] != "visible_side" or np.any(mask & (labels == j) & ~shell):
+                raise ValueError(f"Surface {j}: conflicting or partial cavity ownership")
+            ids.remove(j)
+        work["large_opening"] = ({i}, entrance)
+        ids.remove(i)
+    for kind in GROUP:
+        selected = {i for i in ids if kinds[i] == kind}
+        if selected:
+            views = {i: view(i) for i in selected} if kind == "hole" else {}
+            work[kind] = (selected, views)
+    return work
+
+
+def schedules(bank, tried):
+    """Enumerate at most four method groups, pruning overlaps before AT5."""
+    order = sorted(bank, key=lambda k: (len(bank[k]), k))
+
+    def visit(index, chosen):
+        if index == len(order):
+            plan = sorted(chosen, key=lambda c: c["start_mm"])
+            if tuple(c["key"] for c in plan) not in tried:
+                yield plan
+            return
+        for c in bank[order[index]]:
+            if all(c["start_mm"] > b["end_mm"] or b["start_mm"] > c["end_mm"]
+                   for b in chosen):
+                yield from visit(index + 1, chosen + [c])
+
+    def rank(plan):
+        gaps = [b["start_mm"] - a["end_mm"] for a, b in zip(plan, plan[1:])]
+        return (-min(gaps, default=0), plan[-1]["end_mm"] - plan[0]["start_mm"])
+
+    return sorted(visit(0, []), key=rank)
+
+
+def windows(bank, lo, hi):
+    """Use measured travel for proportional slots, then explore early and late placements."""
+    # Try moving only one conflicting group before recomputing all groups.
+    repairs = {}
+    for k, choices in bank.items():
+        others = {name:items for name,items in bank.items() if name != k}
+        if not others:
+            continue
+        need = min((c["end_mm"]-c["start_mm"] for c in choices), default=0)
+        for plan in schedules(others,set()):
+            left = [lo]+[c["end_mm"] for c in plan]
+            right = [c["start_mm"] for c in plan]+[hi]
+            for a,b in sorted(zip(left,right), key=lambda p:p[0]-p[1]):
+                if b-a <= need:
+                    continue
+                margin = (b-a-need)/4
+                bounds = (a+margin,b-margin)
+                if not any(bounds[0]<=c["start_mm"] and c["end_mm"]<=bounds[1] for c in choices):
+                    repairs[k] = bounds
+                    break
+            if k in repairs:
+                break
+    if repairs and len(repairs)<len(bank):
+        yield repairs
+    order = sorted(bank, key=lambda k: (bank[k][0]["start_mm"] if bank[k] else hi, k))
+    widths = [min((c["end_mm"] - c["start_mm"] for c in bank[k]),
+                  default=(hi-lo)/len(bank)) for k in order]
+    total = sum(widths)
+    slack = max(0., hi-lo-total) / len(order)
+    x = lo
+    slots = {}
+    for k, width in zip(order, widths):
+        end = min(hi, x + width + slack)
+        if end > x and total <= hi-lo:
+            slots[k] = (x+slack/4, end-slack/4)
+        x = end
+    if slots:
+        yield slots
+    for early in (True, False):
+        batch = {}
+        for k, width in zip(order, widths):
+            span = min(hi-lo, max(width*1.1, (hi-lo)*.55))
+            batch[k] = (lo, lo+span) if early else (hi-span, hi)
+        yield batch
+
+
+def complete(result, selected, robot, kind):
+    from core.cell_plan import measurement
+    record = measurement(result)
+    phase = result.get("phase2", {})
+    if not record or record["robot"] != robot or record["method"] != kind:
+        raise ValueError(result.get("reason") or phase.get("last_rejection") or "No AT4 replay")
+    if set(record["patches"]) != selected:
+        raise ValueError("AT4 target set changed")
+    hits = np.asarray(result["at4"]["region_hits"], bool)
+    passed = np.asarray(phase["passed"], bool)
+    if not hits.size or hits.shape != passed.shape or not (hits & passed).all():
+        raise ValueError(f"Unverified coverage: {phase['remaining_mm2']:.3f} mm²")
+    return record
+
+
+def _json(value):
+    def convert(x):
+        if isinstance(x, (np.ndarray, np.generic)):
+            return x.tolist()
+        if isinstance(x, set):
+            return sorted(x)
+        raise TypeError(type(x).__name__)
+    return json.dumps(value, default=convert, separators=(",", ":"))
+
+
+def _init(ctx, robot, mask, work, event, messages, lock):
+    from core.f6_cell import _init_worker
+    global _inputs
+    _init_worker(event, messages, lock)
+    event.require_full_station_coverage = True
+    _inputs = ctx, robot, mask, work
+
+
+def _compute(key, kind, bounds, root):
+    from core.f6_cell import _worker
+    ctx, robot, mask, work = _inputs
+    return _worker(_candidate, ctx, robot, (key, kind, bounds, mask, work[kind]), root)
+
+
+def _candidate(ctx, robot, job, root, event, progress):
+    from core.f6_cell import analyse_method
+    from core.f6_regions import GROUP
+    key, kind, (lo, hi), mask, (selected, views) = job
+    motion, requested, maximum = ctx["vertical_config"]
+    motion = dict(motion, workspace_x_min_m=lo/1000, workspace_x_max_m=hi/1000)
+    local = dict(ctx, vertical_config=(motion, requested, maximum))
+    progress(f"{key} {sorted(selected)} · X {lo:.1f} … {hi:.1f} mm")
+    data = analyse_method(local, robot, mask, kind, selected, views, event, progress)
+    record = complete(data, selected, robot, kind)
+    csv, joints, analysis = data["at4"]["_export_payload"]
+    groups = json.loads(joints)
+    if (len(groups) != 1 or str(groups[0]["group_id"]) != str(GROUP[kind])
+            or groups[0].get("side_coverage_status") == "PARTIAL_TARGETS_PENDING"):
+        raise ValueError("Incomplete or unexpected AT4 method")
+    xs = np.asarray(groups[0]["world_x_m"], float)*1000
+    if (not np.isfinite(xs).all() or len(xs)<2 or np.any(np.diff(xs)<=0)
+            or xs[0]<lo-1e-5 or xs[-1]>hi+1e-5):
+        raise ValueError("AT4 track outside requested interval")
+    (root / (key+".csv")).write_bytes(csv)
+    (root / (key+".csv.joints.json")).write_bytes(joints)
+    (root / (key+".analysis")).write_bytes(analysis)
+    (root / (key+".phase")).write_text(_json(data["phase2"]))
+    digest = hashlib.sha256(csv)
+    digest.update(joints)
+    return dict(record, key=key, start_mm=float(xs[0]), end_mm=float(xs[-1]),
+                payload_id=digest.hexdigest())
+
+
+def validate(ctx, robot, plan, root, folder, cancel, progress):
+    from core.at4_merge import merge_at4_pairs, _read_pair, _number
+    from core.trajectory_5 import run_at5
+    from core.f6_regions import GROUP
+    motion = ctx["vertical_config"][0]
+    speed = motion["workspace_conveyor_speed_mm_s"]
+    paths = [root / (c["key"]+".csv") for c in plan]
+    if len(paths)>1:
+        payload = merge_at4_pairs(paths, speed, robot, preserve_ids=True)
+        csv, joints = payload["csv"], payload["joints"]
+    else:
+        csv = paths[0].read_bytes()
+        joints = paths[0].with_suffix(".csv.joints.json").read_bytes()
+    target = folder / (robot+".csv")
+    target.write_bytes(csv)
+    target.with_suffix(".csv.joints.json").write_bytes(joints)
+    pair = _read_pair(target, _number(speed, "conveyor")/1000, robot)
+    if (list(pair["by_group"]) != [str(GROUP[c["method"]]) for c in plan]
+            or any(len(g["joint_names"]) != 6 for g in pair["groups"])):
+        raise ValueError("Unexpected method groups or joint order")
+    if len(paths)==1:
+        return pair, None
+    base = ctx["bases"][robot]
+    settings = dict(conveyor=speed/1000, current_x=float(ctx["product"][0,3]),
+                    axis=base[0,:3].tolist(), x_min=motion["workspace_x_min_m"],
+                    x_max=motion["workspace_x_max_m"])
+    transfers = run_at5([target], ctx["vertices"]*.001, ctx["faces"],
+        np.linalg.inv(base) @ ctx["product"], settings, Path(__file__).resolve().parents[2]/"reachability",
+        robot_name=robot, stop_event=cancel, progress_callback=progress)
+    if transfers["painting_live_limit_failures"] or transfers["transfer_live_limit_failures"]:
+        raise ValueError("AT5 live dynamics failed")
+    return pair, transfers
+
+
+def archive(ctx, robot, mask, work, bank, errors, plan, pair, transfers, root, folder):
+    groups = pair["groups"]
+    data = dict(version=1, robot=robot, executable=False, vertices_mm=ctx["vertices"],
+        faces=ctx["faces"], labels=ctx["labels"], assigned=mask, product=ctx["product"],
+        robot_base=ctx["bases"][robot], joint_names=groups[0]["joint_names"],
+        joints_rad=np.concatenate([g["joints"] for g in groups]).astype(float),
+        time_s=np.asarray(pair["times"],float), world_x_m=np.asarray(pair["positions"],float),
+        group_id=np.array([r["group_id"] for r in pair["rows"]],int),
+        tcp_xyz_quat_xyzw=np.array([[r[k] for k in ("x","y","z","qx","qy","qz","qw")]
+                                    for r in pair["rows"]],float),
+        settings_json=_json({k:v for k,v in ctx.items() if k not in ("vertices","faces","labels")}),
+        work_json=_json(work), candidates_json=_json(bank), failures_json=_json(errors),
+        schedule_json=_json(plan), transfer_checked=transfers is not None,
+        phase2_json=_json({c["method"]:json.loads((root/(c["key"]+".phase")).read_text())
+                           for c in plan}))
+    for suffix in ("csv","csv.joints.json"):
+        data["output_"+suffix.replace(".","_")] = np.frombuffer((folder/(robot+"."+suffix)).read_bytes(),np.uint8)
+    for c in plan:
+        data[c["method"]+"_analysis_csv"] = np.frombuffer((root/(c["key"]+".analysis")).read_bytes(),np.uint8)
+    for choices in bank.values():
+        for c in choices:
+            for suffix in ("csv","csv.joints.json"):
+                path = root/(c["key"]+"."+suffix)
+                data["candidate_"+path.name.replace(".","_")] = np.frombuffer(path.read_bytes(),np.uint8)
+    if transfers:
+        data["at5_joints_json"] = transfers["joints"].decode()
+        data["at5_csv"] = np.frombuffer(transfers["csv"],np.uint8)
+        # AT5 numbers phases chronologically, AT4 preserves method IDs.
+        data["at5_method_ids"] = np.asarray(list(pair["by_group"]),int)
+    np.savez_compressed(folder/(robot+".npz"), **data)
+
+
+def generate(ctx, robot, mask, parent, cancel, progress):
+    """One immutable input snapshot per spawned worker. Publish the trio together."""
+    def stop():
+        if cancel.is_set():
+            raise RuntimeError("F6 cancelled")
+
+    stop()
+    work = tasks(ctx, robot, mask, stop)
+    motion = ctx["vertical_config"][0]
+    lo, hi = (1000*motion["workspace_x_"+k+"_m"] for k in ("min","max"))
+    if not np.isfinite([lo,hi]).all() or lo>=hi:
+        raise ValueError("Invalid conveyor workspace")
+    bank = {k:[] for k in work}
+    seen, tried, errors = set(), set(), []
+    mp = multiprocessing.get_context("spawn")
+    event, messages = mp.Event(), mp.Queue()
+    workers = min(len(work), max(1,(os.cpu_count() or 2)//2))
+    progress(f"{robot} · {len(work)} continuous groups · {workers} workers")
+
+    def drain():
+        while True:
+            try:
+                progress(messages.get_nowait())
+            except Empty:
+                return
+
+    def batches():
+        yield dict.fromkeys(work,(lo,hi))
+        if not (ctx.get("plan") or {}).get("patches"):
+            yield from windows(bank,lo,hi)
+
+    with TemporaryDirectory(dir=parent, prefix=".station-") as tmp:
+        root = Path(tmp)
+        folder = root/"tracks"
+        folder.mkdir()
+        winner = None
+        try:
+            with ProcessPoolExecutor(workers, mp_context=mp, initializer=_init,
+                    initargs=(ctx,robot,mask,work,event,messages,mp.Lock())) as pool:
+                for batch in batches():
+                    stop()
+                    pending = {}
+                    for kind, bounds in batch.items():
+                        token = (kind, *np.round(bounds,6))
+                        if token in seen:
+                            continue
+                        seen.add(token)
+                        key = f"{kind}_{len(seen)}"
+                        pending[pool.submit(_compute,key,kind,bounds,root)] = kind
+                    while pending:
+                        if cancel.is_set():
+                            event.set()
+                        done,_ = wait(pending,timeout=.1)
+                        drain()
+                        for future in done:
+                            kind = pending.pop(future)
+                            try:
+                                c = future.result()
+                            except (ValueError,RuntimeError) as exc:
+                                errors.append(f"{kind} {batch[kind]}: {exc}")
+                                progress(errors[-1])
+                                continue
+                            if any(old["payload_id"]==c["payload_id"] for old in bank[kind]):
+                                continue
+                            bank[kind].append(c)
+                            progress(f"{kind}: {c['start_mm']:.2f} to {c['end_mm']:.2f} mm · {c['seconds']:.3f} s")
+                    drain()
+                    stop()
+                    for plan in schedules(bank,tried):
+                        stop()
+                        keys = tuple(c["key"] for c in plan)
+                        tried.add(keys)
+                        progress("Checking " + " → ".join(keys))
+                        try:
+                            pair, transfers = validate(ctx,robot,plan,root,folder,cancel,progress)
+                        except (ValueError,RuntimeError) as exc:
+                            stop()
+                            errors.append(f"{keys}: {exc}")
+                            progress(errors[-1])
+                            continue
+                        winner = plan
+                        break
+                    if winner:
+                        break
+        finally:
+            messages.close()
+        stop()
+        if not winner:
+            counts = {k:len(v) for k,v in bank.items()}
+            raise ValueError(f"No complete schedule in sampled windows. AT4 candidates {counts}. "
+                             f"AT5 attempts {len(tried)}. No export.\n"+"\n".join(errors[-6:]))
+        progress("Saving verified simulation tracks")
+        archive(ctx,robot,mask,work,bank,errors,winner,pair,transfers,root,folder)
+        stop()
+        output = Path(parent)/("F6_"+robot+"_"+uuid4().hex[:12])
+        folder.rename(output)
+        return output, winner

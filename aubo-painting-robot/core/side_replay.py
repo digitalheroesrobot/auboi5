@@ -112,6 +112,8 @@ def prepare(path,report,spec,station,base,bases,product,motion,maximum,vertices,
             raise ValueError("AT4 method group changed")
         hits=current.get().check(checked,product,surface,stop,dense=True)
         if not hits.any():raise ValueError("No confirmed AT4 footprint samples")
+        if getattr(event,"require_full_station_coverage",False) and not hits.all():
+            raise ValueError("Assigned F6 pass leaves target samples uncovered")
         if current.get().kind=="large_opening" and not hits[current.get().ok].all():
             raise ValueError("AT4 opening pass leaves assessed wall or floor samples uncovered")
         output["region_display"]=dict(display_mm=checked["display_mm"],world_quat_xyzw=checked["world_quat_xyzw"],

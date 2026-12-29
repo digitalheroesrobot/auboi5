@@ -2350,6 +2350,12 @@ class MainWindow(QMainWindow):
         self.import_route_csv_button.hide()
         action_layout.addWidget(self.import_route_csv_button)
 
+        self.station_f6_button = QPushButton("F6 · GENERATE ASSIGNED AREA")
+        self.station_f6_button.setShortcut("F6")
+        self.station_f6_button.setToolTip("Plan all manually assigned surfaces for the selected station. Simulation only.")
+        self.station_f6_button.clicked.connect(self._generate_station_f6)
+        self.station_f6_button.hide()
+        action_layout.addWidget(self.station_f6_button)
         self.standard_waypoints_button = QPushButton("GENERATE STANDARD WAYPOINTS")
         self.standard_waypoints_button.setObjectName("SecondaryButton")
         self.standard_waypoints_button.setToolTip("Generate and screen standard painting waypoints for Robot 1, 2 or 3.")
@@ -4652,6 +4658,9 @@ class MainWindow(QMainWindow):
             route_page and (recording or atx_pending) and not self._operation_running
         )
         self.import_route_csv_button.setVisible(route_page)
+        self.station_f6_button.setVisible(route_page)
+        self.station_f6_button.setEnabled(route_page and not self._operation_running
+            and self._stage_available(STAGE_SPRAY_TRAJECTORY))
         self.standard_waypoints_button.setVisible(route_page)
         self.atx_button.setVisible(route_page and self.selected_robot in ("robot1","robot2","robot3"))
         manual_atx=(getattr(self,"_manual_atx_mesh",None) is self.current_mesh
@@ -7942,6 +7951,69 @@ class MainWindow(QMainWindow):
         else:
             self.status_bar.showMessage(f"ATX · {len(results)} GROUP(S) SAVED · "
                 f"X={target[0,3]:.6f} m · CAD ROUTE READY · AT2 REQUIRED",15000)
+
+    def _generate_station_f6(self):
+        if (self._operation_running or self.active_stage != STAGE_SPRAY_TRAJECTORY
+                or self.current_mesh is None or not self._source_unit_ready()):
+            return
+        robot = self.selected_robot
+        try:
+            from core.f6_station import generate
+            from ui.standard_waypoints_dialog import StandardProgressDialog
+            from ui.world_robot_settings import _pose_matrix, workspace_motion_settings
+            if robot not in ("robot1","robot2","robot3"):
+                raise ValueError("Select a robot first.")
+            if not self.world_robot_settings.get("product_world_configured"):
+                raise ValueError("Confirm the product World pose first.")
+            labels = np.array(self.current_stage1_result["patch_labels"],int)
+            allowed = np.asarray(self.current_stage2_result["face_status_labels"]) == FACE_PAINTABLE_CANDIDATE
+            mask = self._robot_paintable_mask(labels, allowed & (labels>=0), f6=True)
+            if not mask.any():
+                raise ValueError(f"No paintable surfaces assigned to {robot}.")
+            profile = dict(self._get_current_spray_parameters()["sprayer_profile"])
+            profile["spray_cone_angle_deg"] = float(_calculate_spray_footprint(
+                profile,float(profile["standoff_mm"]))["included_angle_deg"])
+            ctx = dict(vertices=np.asarray(self.current_mesh.vertices,float)*MM_PER_UNIT[self.coordinate_unit],
+                faces=np.array(self.current_mesh.faces,int), labels=labels, profile=profile,
+                methods=self._geometry_surface_method_map(), plan=copy.deepcopy(self._f6_plan),
+                bases={robot:_pose_matrix(self.world_robot_settings["robots"][robot])},
+                product=self._product_world_transform_m(self.viewer.get_product_transform().copy()),
+                spacing=float(self.robot_settings["waypoint_spacing_mm"]),
+                vertical_config=(workspace_motion_settings(self.world_robot_settings),
+                    float(self.robot_settings["painting_speed_mm_s"]),
+                    float(self.robot_settings["at2_max_paint_speed_mm_s"])))
+            parent = Path(self.result_manager.part_dir(self.current_stl_path))
+            parent.mkdir(parents=True,exist_ok=True)
+            self._standard_cancel_event = threading.Event()
+            self._start_operation_ui(f"{robot.upper()} · F6 ASSIGNED AREA")
+            self.viewer.setEnabled(False)
+            self.stop_standard_waypoints_button.setEnabled(True)
+            self.stop_standard_waypoints_button.show()
+            self._standard_progress_dialog = StandardProgressDialog(self._cancel_standard_waypoints,self)
+            self._standard_progress_dialog.setWindowTitle(f"{robot.upper()} · F6 · Simulation")
+            self._standard_progress_dialog.show()
+            worker = OperationWorker(generate,ctx,robot,mask,parent,self._standard_cancel_event,
+                                     lambda line:worker.progress.emit(line))
+            worker.progress.connect(self._standard_progress_dialog.update_progress)
+            worker.succeeded.connect(self._station_f6_completed)
+            worker.failed.connect(self._standard_waypoints_failed)
+            worker.finished.connect(self._on_worker_thread_finished)
+            self._worker = worker
+            worker.start()
+        except Exception as exc:
+            self._standard_waypoints_failed(str(exc))
+
+    def _station_f6_completed(self, result):
+        folder, plan = result
+        self._finish_standard_progress()
+        self.stop_standard_waypoints_button.hide()
+        self.viewer.setEnabled(True)
+        self._standard_cancel_event = None
+        self._finish_operation_ui(True)
+        lines = [f"{c['method']} {c['patches']}  X {c['start_mm']:.1f} → {c['end_mm']:.1f} mm  {c['seconds']:.3f} s"
+                 for c in plan]
+        QMessageBox.information(self,"F6 · Simulation completed",
+            "\n".join(lines)+f"\n\nCSV + joint JSON + NPZ\n{folder}\nSimulation only. No controller commands.")
 
     def _generate_standard_waypoints(self):
         """Select approved patches with editable surface groups at the configured pose."""

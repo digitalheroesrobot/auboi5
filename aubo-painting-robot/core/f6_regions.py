@@ -239,6 +239,9 @@ def run(analyser,kind,view,vertices,faces,labels,allowed,selected,methods,profil
               allowed=target,selected=set(labels[target]),spacing_mm=float(spacing or 5.))
     xs=stations(v,f[target],robot_base,product,vertical_config[0])
     report,ok=assess(ctx,data,xs,event,progress)
+    if getattr(event,"require_full_station_coverage",False) and not np.all(ok):
+        missed = report["weights_mm2"][~ok].sum()
+        raise ValueError(f"{kind}: {missed:.3f} mm² unresolved in this F6 window")
 
     from core.cell_plan import Partition, context_key
     key = context_key(ctx,profile,vertical_config[0])
