@@ -287,11 +287,11 @@ class TestPaintingGeometry(unittest.TestCase):
 
     def test_orientation_and_recommendation_refresh(self):
         original=self.classify(*square(),classification='planar')
-        self.assertEqual(original['patches'][0]['type'],'surface')
-        self.assertEqual(recommended_methods(original,[0,1,0]),{13:'side_surface'})
+        self.assertEqual(original['patches'][0]['type'],'side_surface')
+        self.assertEqual(recommended_methods(original,[0,1,0]),{13:'visible_side'})
         side=self.classify(*square(True),classification='planar')
         self.assertEqual(side['patches'][0]['type'],'side_surface')
-        self.assertEqual(recommended_methods(side,[0,1,0]),{13:'auto'})
+        self.assertEqual(recommended_methods(side,[0,1,0]),{13:'visible_side'})
 
     def test_preserve_every_face_and_original_patch_id(self):
         v1,f1=square(True);v2,f2=disk()

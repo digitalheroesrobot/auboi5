@@ -2859,8 +2859,6 @@ class MainWindow(QMainWindow):
                 self._show_analysis_summary({**self.current_stage1_result["report"],"painting_geometry":catalogue})
             return
         if "surface_type" in edit:
-
-        if "surface_type" in edit:
             from core.painting_geometry import INSPECTION_TYPES as TYPES
             record=next(r for r in catalogue["patches"] if r["patch_id"]==patch_id)
             label,color=TYPES[record["type"]]

@@ -194,10 +194,11 @@ def classify_painting_geometry(vertices_mm,faces,labels,patches,world_vertical=(
         records.append(record)
     neighbors=geometry_patch_neighbors(v,f,labels)
     attach_small_circular_holes(records,neighbors,sprayer_diameter_mm)
+    for r in records:
+        _automatic_method_fallback(r)
     assignments=automatic_painting_groups(records,neighbors)
     for r in records:
         r['group_id']=assignments[r['patch_id']]
-        _automatic_method_fallback(r)
     return dict(patches=records,counts=dict(Counter(r['type'] for r in records)),world_vertical_local=vertical.tolist(),
                 neighbors={str(pid):sorted(adj) for pid,adj in neighbors.items()},
                 group_count=len({gid for gid in assignments.values() if gid > 0}),sprayer_diameter_mm=sprayer_diameter_mm,scope='GEOMETRY_SUGGESTIONS_ONLY')
