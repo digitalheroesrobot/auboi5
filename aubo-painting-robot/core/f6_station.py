@@ -9,6 +9,17 @@ import hashlib
 import multiprocessing
 from core.f6_parallel import capacity, lanes, ordered_map
 
+def _progress_event(progress, group, stage, message, **fields):
+    """Emit structured F6 progress, optionally scoped to one painting group."""
+    from core.standard_waypoints import PROGRESS_PREFIX
+    payload = dict(stage=stage, message=str(message))
+    if group is not None:
+        payload["group"] = group
+    payload.update(fields)
+    progress(PROGRESS_PREFIX + json.dumps(payload, allow_nan=False))
+
+
+
 import numpy as np
 
 
@@ -183,12 +194,29 @@ def _compute(key, kind, bounds, root):
 def _candidate(ctx, robot, job, root, event, progress):
     from core.f6_cell import analyse_method
     from core.f6_regions import GROUP
+    from core.standard_waypoints import PROGRESS_PREFIX
     key, kind, (lo, hi), mask, (selected, views) = job
     motion, requested, maximum = ctx["vertical_config"]
     motion = dict(motion, workspace_x_min_m=lo/1000, workspace_x_max_m=hi/1000)
     local = dict(ctx, vertical_config=(motion, requested, maximum))
-    progress(f"{key} {sorted(selected)} · X {lo:.1f} … {hi:.1f} mm")
-    data = analyse_method(local, robot, mask, kind, selected, views, event, progress)
+
+    def report(line):
+        if line.startswith(PROGRESS_PREFIX):
+            try:
+                payload = json.loads(line[len(PROGRESS_PREFIX):])
+            except (ValueError, TypeError):
+                payload = dict(stage="log", message=line)
+        else:
+            payload = dict(stage="log", message=str(line))
+        payload["group"] = kind
+        payload["candidate"] = key
+        progress(PROGRESS_PREFIX + json.dumps(payload, allow_nan=False))
+
+    _progress_event(report, kind, "candidate_start",
+        f"{key} · surfaces {sorted(map(int, selected))} · X {lo:.1f}–{hi:.1f} mm",
+        group_status="running", candidate=key, target_ids=sorted(map(int, selected)),
+        bounds_mm=[float(lo), float(hi)])
+    data = analyse_method(local, robot, mask, kind, selected, views, event, report)
     record = complete(data, selected, robot, kind)
     csv, joints, analysis = data["at4"]["_export_payload"]
     groups = json.loads(joints)
@@ -283,6 +311,11 @@ def generate(ctx, robot, mask, parent, cancel, progress):
 
     stop()
     work = tasks(ctx, robot, mask, stop)
+    for kind, (selected, _) in work.items():
+        _progress_event(progress, kind, "group_queued",
+            f"{len(selected)} selected surface(s) queued",
+            group_status="queued", target_ids=sorted(map(int, selected)),
+            candidate_count=0, attempts=0)
     motion = ctx["vertical_config"][0]
     lo, hi = (1000*motion["workspace_x_"+k+"_m"] for k in ("min","max"))
     if not np.isfinite([lo,hi]).all() or lo>=hi:
@@ -292,7 +325,12 @@ def generate(ctx, robot, mask, parent, cancel, progress):
     mp = multiprocessing.get_context("spawn")
     event, messages = mp.Event(), mp.Queue()
     workers = min(len(work), max(1,capacity()//2))
-    progress(f"{robot} · {len(work)} continuous groups · {workers} group workers · up to {lanes(workers,len(ctx['faces']))} geometry workers per group")
+    attempts = dict.fromkeys(work, 0)
+    last_errors = dict.fromkeys(work, "")
+    _progress_event(progress, None, "parallel_setup",
+        f"{robot.upper()} · {len(work)} continuous groups · {workers} group workers · "
+        f"up to {lanes(workers,len(ctx['faces']))} geometry workers per group",
+        assigned_groups=list(work), group_workers=workers)
 
     def drain():
         while True:
@@ -323,6 +361,11 @@ def generate(ctx, robot, mask, parent, cancel, progress):
                             continue
                         seen.add(token)
                         key = f"{kind}_{len(seen)}"
+                        attempts[kind] += 1
+                        _progress_event(progress, kind, "candidate_queued",
+                            f"Candidate {attempts[kind]} queued · X {bounds[0]:.1f}–{bounds[1]:.1f} mm",
+                            group_status="queued", candidate=key, attempt=attempts[kind],
+                            candidate_count=len(bank[kind]), bounds_mm=[float(bounds[0]),float(bounds[1])])
                         pending[pool.submit(_compute,key,kind,bounds,root)] = kind
                     while pending:
                         if cancel.is_set():
@@ -335,27 +378,63 @@ def generate(ctx, robot, mask, parent, cancel, progress):
                                 c = future.result()
                             except (ValueError,RuntimeError) as exc:
                                 errors.append(f"{kind} {batch[kind]}: {exc}")
+                                last_errors[kind] = str(exc)
+                                _progress_event(progress, kind, "candidate_rejected",
+                                    f"Candidate {attempts[kind]} rejected: {exc}",
+                                    group_status="retrying", attempt=attempts[kind],
+                                    candidate_count=len(bank[kind]), error=str(exc))
                                 progress(errors[-1])
                                 continue
                             if any(old["payload_id"]==c["payload_id"] for old in bank[kind]):
+                                _progress_event(progress, kind, "candidate_duplicate",
+                                    f"{c['key']} duplicates an existing candidate; continuing search",
+                                    group_status="retrying", attempt=attempts[kind],
+                                    candidate_count=len(bank[kind]), candidate=c["key"])
                                 continue
                             bank[kind].append(c)
-                            progress(f"{kind}: {c['start_mm']:.2f} to {c['end_mm']:.2f} mm · {c['seconds']:.3f} s")
+                            _progress_event(progress, kind, "candidate_ready",
+                                f"{c['key']} passed AT4 · X {c['start_mm']:.2f}–{c['end_mm']:.2f} mm · "
+                                f"painting {c['seconds']:.3f} s",
+                                group_status="candidate_ready", candidate=c["key"],
+                                candidate_count=len(bank[kind]), attempt=attempts[kind],
+                                start_mm=float(c["start_mm"]), end_mm=float(c["end_mm"]),
+                                painting_seconds=float(c["seconds"]))
                     drain()
                     stop()
                     for plan in schedules(bank,tried):
                         stop()
                         keys = tuple(c["key"] for c in plan)
                         tried.add(keys)
-                        progress("Checking " + " → ".join(keys))
+                        _progress_event(progress, None, "schedule_check",
+                            "Checking combined schedule: " + " → ".join(keys),
+                            candidate_keys=list(keys))
+                        for kind in work:
+                            _progress_event(progress, kind, "schedule_check",
+                                "Candidate ready · checking combined conveyor schedule",
+                                group_status="checking", candidate_count=len(bank[kind]))
                         try:
                             pair, transfers = validate(ctx,robot,plan,root,folder,cancel,progress)
                         except (ValueError,RuntimeError) as exc:
                             stop()
                             errors.append(f"{keys}: {exc}")
+                            _progress_event(progress, None, "schedule_retry",
+                                f"Combined schedule rejected; searching alternative placements: {exc}")
+                            for kind in work:
+                                _progress_event(progress, kind, "schedule_retry",
+                                    "Candidate retained · searching another placement",
+                                    group_status="candidate_ready", candidate_count=len(bank[kind]))
                             progress(errors[-1])
                             continue
                         winner = plan
+                        for candidate in winner:
+                            kind = candidate["method"]
+                            _progress_event(progress, kind, "group_complete",
+                                f"Final schedule accepted · X {candidate['start_mm']:.2f}–"
+                                f"{candidate['end_mm']:.2f} mm · painting {candidate['seconds']:.3f} s",
+                                group_status="complete", candidate=candidate["key"],
+                                candidate_count=len(bank[kind]), attempts=attempts[kind],
+                                start_mm=float(candidate["start_mm"]), end_mm=float(candidate["end_mm"]),
+                                painting_seconds=float(candidate["seconds"]))
                         break
                     if winner:
                         break
@@ -364,9 +443,15 @@ def generate(ctx, robot, mask, parent, cancel, progress):
         stop()
         if not winner:
             counts = {k:len(v) for k,v in bank.items()}
+            for kind in work:
+                detail = f"No accepted combined schedule · {counts[kind]} AT4 candidate(s)"
+                if last_errors[kind]:
+                    detail += f" · last candidate rejection: {last_errors[kind]}"
+                _progress_event(progress, kind, "group_failed", detail,
+                    group_status="failed", candidate_count=counts[kind], attempts=attempts[kind])
             raise ValueError(f"No complete schedule in sampled windows. AT4 candidates {counts}. "
                              f"AT5 attempts {len(tried)}. No export.\n"+"\n".join(errors[-6:]))
-        progress("Saving verified simulation tracks")
+        _progress_event(progress, None, "saving", "Saving verified simulation tracks")
         archive(ctx,robot,mask,work,bank,errors,winner,pair,transfers,root,folder)
         stop()
         output = Path(parent)/("F6_"+robot+"_"+uuid4().hex[:12])
