@@ -103,6 +103,18 @@ def build_at5_payload(phases, robot_name, source_groups):
     """Check subprocess scope and immutable painting samples before publication."""
     if not isinstance(phases,list) or len(phases)!=2*len(source_groups)-1:
         raise ValueError("AT5 result missing painting or transfer phases")
+    # Revalidate an already published pair against the same immutable paint
+    # sources. Only map IDs back if the entire sequence and both links agree.
+    if len(phases)>1 and all(g.get("group_id")==str(i+1) for i,g in enumerate(phases)):
+        phases=[dict(g) for g in phases]
+        for i,g in enumerate(phases):
+            if i%2:
+                if (g.get("before_group_id"),g.get("after_group_id"))!=(str(i),str(i+2)):
+                    raise ValueError("AT5 transfer group references differ")
+                g.update(before_group_id=source_groups[i//2]["group_id"],
+                         after_group_id=source_groups[i//2+1]["group_id"])
+            else:
+                g["group_id"]=source_groups[i//2]["group_id"]
     rows=[];previous=None;previous_world=None;count=0
     origin=source_groups[0]["world_x_m"][0]
     speed=float(phases[0]["conveyor_mm_s"])/1000.
@@ -165,7 +177,7 @@ def build_at5_payload(phases, robot_name, source_groups):
                 raise ValueError("AT5 transfer sample exceeds its declared acceleration limit")
             if not paint and g["live_dynamics_passed"] and np.any(np.abs(acc)>live_acc+1e-9):
                 raise ValueError("AT5 live transfer dynamics flag contradicts sample")
-            rows.append([t,x,*pose,g["group_id"],on]);previous=t;previous_world=x
+            rows.append([t,x,*pose,str(i+1),on]);previous=t;previous_world=x
         if not paint:
             path=np.vstack((a["poses"][-1][:3],np.asarray(g["poses"],float)[:,:3],b["poses"][0][:3]))
             average=float(np.linalg.norm(np.diff(path,axis=0),axis=1).sum()/(b["time_s"][0]-a["time_s"][-1]))
@@ -177,7 +189,11 @@ def build_at5_payload(phases, robot_name, source_groups):
     writer=csv.writer(stream);writer.writerow(AT5_COLUMNS);writer.writerows(rows)
     # Coverage provenance originates in the input pair, not the simulation
     # worker. Transfer validation cannot certify missing painting targets.
-    phases=[dict(g) for g in phases]
+    # Source paint IDs and worker transfer names are private to validation.
+    # Both files use the same one-based phase order, including OFF intervals.
+    phases=[dict(g,group_id=str(i+1)) for i,g in enumerate(phases)]
+    for i in range(1,len(phases),2):
+        phases[i].update(before_group_id=str(i),after_group_id=str(i+2))
     for i,source in enumerate(source_groups):
         if source.get("side_coverage_status")=="PARTIAL_TARGETS_PENDING":
             phases[2*i].update(side_coverage_status="PARTIAL_TARGETS_PENDING",

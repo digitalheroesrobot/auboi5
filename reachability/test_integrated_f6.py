@@ -95,9 +95,26 @@ class Integrated(unittest.TestCase):
                     groups.append(dict(metadata,group_id=gid,time_s=t,world_x_m=x,joints=[q,q],
                                    velocity="0.03",validation_scope="PAINT_ONLY_SIMULATION"))
             companion.write_text(json.dumps(groups))
+            def check_export(payload):
+                from core.at4_merge import _read_pair
+                from decimal import Decimal
+                pair=_read_pair(path,Decimal("0.03"),"robot1")
+                methods={str(v):k for k,v in flow.IDS.items()}
+                plan=[dict(method=methods[x]) for x in ids]
+                def replay(ctx,robot,file):
+                    return load_track(file,robot,spec,30.,fx.base,fx.bases,product=np.eye(4))
+                with patch.object(flow,"replay",side_effect=replay),patch.object(flow.station,"archive"):
+                    flow.package({},"robot1",None,None,None,[],plan,pair,payload,path.parent,path.parent)
+                track=replay(None,"robot1",path)
+                self.assertEqual([g.name for g in track.groups],[str(i+1) for i in range(2*len(ids)-1)])
+                if payload:
+                    self.assertEqual(path.read_bytes(),payload["csv"])
+                    self.assertEqual(companion.read_bytes(),payload["joints"])
+                    self.assertFalse(track.sample(.045)[2])
             if len(ids)==1:
                 track=load_track(path,"robot1",spec,30.,fx.base,fx.bases,product=np.eye(4))
                 self.assertEqual([g.name for g in track.groups],list(ids))
+                check_export(None)
                 return
             source=load_at5_groups([path],30.,"robot1")
             phases=[]
@@ -117,6 +134,10 @@ class Integrated(unittest.TestCase):
                     joint_velocity_rad_s=[[0.]*6]*len(g["time_s"]),
                     joint_acceleration_rad_s2=[[0.]*6]*len(g["time_s"]))
                 phases.append(g)
+            from core.trajectory_5 import build_at5_payload
+            original=path.read_bytes()
+            check_export(build_at5_payload(phases,"robot1",source))
+            path.write_bytes(original)
             groups[0]["integrated_f6_phases"]=phases
             def read():
                 companion.write_text(json.dumps(groups))

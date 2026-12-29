@@ -227,20 +227,27 @@ def windows(bank,lo,hi):
 
 
 def package(ctx,robot,mask,work,bank,failures,plan,pair,transfers,root,folder):
-    """Paint-only CSV, with the full validated transfer spline in the companion."""
-    from core.at4_merge import _read_pair,_number
+    """Publish the checked AT5 samples in both files. Keep the AT4 source in the archive."""
+    import csv
+    from core.trajectory_4 import AT4_WAYPOINT_COLUMNS
     target = folder/(robot+".csv")
     expected = [str(IDS[c["method"]]) for c in plan]
     if list(pair["by_group"]) != expected or (transfers is None) != (len(plan)==1):
         raise ValueError("Validated groups or transfer schedule missing")
+    companion = Path(str(target)+".joints.json")
     if transfers is not None:
-        groups = pair["groups"]
-        groups[0]["integrated_f6_phases"]=json.loads(transfers["joints"])
-        Path(str(target)+".joints.json").write_text(json.dumps(groups,allow_nan=False))
-        pair=_read_pair(target,_number(ctx["vertical_config"][0]["workspace_conveyor_speed_mm_s"],"conveyor")/1000,robot)
+        target.write_bytes(transfers["csv"])
+        companion.write_bytes(transfers["joints"])
+    else:
+        # No AT5 transfer exists for a single method. Preserve its AT4 format.
+        with target.open("w", newline="") as stream:
+            writer=csv.DictWriter(stream, fieldnames=AT4_WAYPOINT_COLUMNS)
+            writer.writeheader()
+            writer.writerows(dict(r,group_id="1") for r in pair["rows"])
+        companion.write_text(json.dumps([dict(pair["groups"][0],group_id="1")],allow_nan=False))
     track=replay(ctx,robot,target)
     if ([g.paint for g in track.groups] != [True,False]*(len(plan)-1)+[True]
-            or [g.name for g in track.groups if g.paint] != expected):
+            or [g.name for g in track.groups] != [str(i+1) for i in range(2*len(plan)-1)]):
         raise ValueError("Unified replay did not recover the validated method sequence")
     station.archive(ctx,robot,mask,work,bank,failures,plan,pair,transfers,root,folder)
 
