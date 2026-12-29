@@ -17,7 +17,8 @@ class FixedWindows(TestCase):
         batches = free_windows(bank, {"visible_side":"side.npz"}, -50., 5100.)
         self.assertEqual(next(batches), {"visible_side":(-50.,5100.)})
         bank["visible_side"].append(dict(start_mm=937.81,end_mm=1831.2))
-        self.assertEqual(next(batches), {"hole":(0.,922.81)})
+        self.assertEqual(next(batches), {"hole":(0.,922.81),"flange":(0.,922.81)})
+        bank["flange"].append(dict(method="flange",start_mm=600.,end_mm=800.))
         bank["hole"].append(dict(method="hole",start_mm=500.,end_mm=700.))
         self.assertGreater(next(batches)["flange"][0],700.)
         self.assertLess(next(batches)["flange"][1],500.)
@@ -32,13 +33,14 @@ class FixedWindows(TestCase):
                     retried = True
         self.assertTrue(retried)
 
-    def test_fresh_side_first_and_no_flange_if_hole_fails(self):
+    def test_fresh_side_then_parallel_probes_if_hole_fails(self):
         bank = dict(visible_side=[],hole=[],flange=[])
         batches = free_windows(bank, {}, 120., 5100.)
         self.assertEqual(next(batches), {"visible_side":(120.,5100.)})
         bank["visible_side"].append(dict(start_mm=930.,end_mm=1700.))
         for batch in batches:
-            self.assertEqual(set(batch), {"hole"})
+            self.assertEqual(set(batch), {"hole","flange"})
+            self.assertEqual(batch["hole"],batch["flange"])
             self.assertTrue(120. <= batch["hole"][0] < batch["hole"][1] <= 930.)
 
     def test_fixed_flange_after_side_is_rejected(self):

@@ -83,7 +83,11 @@ def schedules(curve,product,base,config,model,limits,stop,progress,meter=None,*,
     nominal=min(requested,maximum,350.)
     if not np.isfinite([speed,lo,hi,nominal]).all() or speed<=0 or nominal<=0 or hi<=lo:
         raise ValueError("Invalid painting speed or conveyor window.")
-    duration=curve[0]/nominal
+    strict_hole = hole and motion.get("atxx_descending", False)
+    # Hole curve[0] includes turn weights and cosine easing. Keep those
+    # phase proportions, but set total time from product-relative TCP travel.
+    travel = sum(part[1][-1] for part in curve[1]) if strict_hole else curve[0]
+    duration=travel/nominal
     if duration*speed>hi-lo:
         raise ValueError("Circular painting time exceeds the conveyor window.")
     # Centre the actual TCP envelope on the shoulder, then try nearby stations.
@@ -134,7 +138,7 @@ def schedules(curve,product,base,config,model,limits,stop,progress,meter=None,*,
                         continue
                     stretch=min(stretch,max(float(max(load)),float(max(report["velocity_ratio"])),
                                             np.sqrt(max(report["acceleration_ratio"]))))
-                if (cavity and not open_orbit) or not np.isfinite(stretch):
+                if strict_hole or (cavity and not open_orbit) or not np.isfinite(stretch):
                     break
                 dt*=1.025*stretch
 
@@ -229,7 +233,8 @@ def _inspect(result,routes,vertices,faces,profile,openings,product,robot_base,ve
             start_s=float(path["time_s"][0]),end_s=float(path["time_s"][-1])))
         if report.get("passed") and report["stages"].get("6-9") and "_at4" in report:
             result["at4"]=report.pop("_at4")
-            if saved is None and (hole or open_orbit or cavity_surface is None):
+            if (saved is None and (hole or open_orbit or cavity_surface is None)
+                    and not (hole and motion.get("atxx_descending"))):
                 from core.f6_retime import optimize
                 def check(candidate):
                     clearance(candidate,product,surface,stop)

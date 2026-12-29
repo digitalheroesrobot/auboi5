@@ -42,6 +42,18 @@ class HoleTest(unittest.TestCase):
                     PROFILE,5.,Event(),lambda _:None,product=cls.pose,robot_base=cls.base,
                     vertical_config=cls.config,robot_name="robot1",entry_views={1:view}))
 
+    def test_atxx_hole_product_mean(self):
+        curve=hole_curve(self.results[0]["holes"])
+        config=dict(self.motion,atxx_descending=True),150.,350.
+        # Isolate clock generation from robot feasibility.
+        with patch("core.flange_auto.ranked",return_value=[(None,[1.])]), \
+             patch("core.flange_auto.spline_bounds",return_value=(None,dict(position_ok=True,dynamics_ok=True))):
+            path=next(schedules(curve,self.pose,self.base,config,None,None,
+                                lambda:None,lambda _:None,hole=True))
+        length=np.linalg.norm(np.diff(path["display_mm"],axis=0),axis=1).sum()
+        self.assertAlmostEqual(length/np.ptp(path["time_s"]),150.,places=6)
+        self.assertTrue(path["spray_on"].all())
+
     def test_both_views_and_inspection(self):
         for data,z in zip(self.results,[100.,0.]):
             self.assertNotIn("at4",data)

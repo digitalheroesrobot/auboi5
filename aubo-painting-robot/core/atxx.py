@@ -102,7 +102,7 @@ def _gaps(lo, hi, occupied):
 
 
 def before_side(bank, fixed, lo, hi, speed):
-    """Lock the side, then search holes before allocating the flange."""
+    """Lock the side, probe both circular groups, then refine residual gaps."""
     if not set(fixed) <= bank.keys():
         raise ValueError("NPZ supplied for an unselected or absorbed group")
     if fixed:
@@ -155,11 +155,20 @@ def before_side(bank, fixed, lo, hi, speed):
                 if bank[kind] and right-left < min(c["end_mm"]-c["start_mm"] for c in bank[kind])-1e-5:
                     continue
                 prior = len(bank[kind])
-                yield {kind:(left,right)}
+                batch = {kind:(left,right)}
+                # Probe independently until one flange is available. Only
+                # schedules() and AT5 may accept a pair for serial execution.
+                if index == 0 and missing[:2] == ["hole","flange"] and not bank["flange"]:
+                    batch["flange"] = (left,right)
+                yield batch
                 for choice in bank[kind][prior:]:
                     yield from place(index+1, occupied+[choice])
 
     yield from place(0, locked if "visible_side" in fixed else locked+[side])
+                    if index == 0 and missing[:2] == ["hole","flange"] and len(missing)>2:
+                        for flange in bank["flange"]:
+                            if flange["end_mm"] < choice["start_mm"] or choice["end_mm"] < flange["start_mm"]:
+                                yield from place(2, occupied+[choice,flange])
 
 
 def free_windows(bank, fixed, lo, hi, speed=30.):
@@ -251,7 +260,7 @@ def generate(ctx, robot, mask, parent, cancel, progress):
     work = station.tasks(ctx, robot, mask, stop)
     if "visible_side" in work and ("hole" in work or "flange" in work):
         ctx = dict(ctx, atxx_descending=True)
-        progress("ATXX · side first · hole then flange · decreasing X toward zero")
+        progress("ATXX · side first · parallel hole and flange probes · decreasing X toward zero")
     if "hole" in work:
         selected, views = work["hole"]
         views.update({p:v for p,v in (ctx.get("bore_views") or {}).items() if p in selected})
