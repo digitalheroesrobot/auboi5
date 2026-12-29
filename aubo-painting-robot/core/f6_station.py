@@ -9,6 +9,9 @@ import hashlib
 import multiprocessing
 from core.f6_parallel import capacity, lanes, ordered_map
 
+import numpy as np
+
+
 def _progress_event(progress, group, stage, message, **fields):
     """Emit structured F6 progress, optionally scoped to one painting group."""
     from core.standard_waypoints import PROGRESS_PREFIX
@@ -17,10 +20,6 @@ def _progress_event(progress, group, stage, message, **fields):
         payload["group"] = group
     payload.update(fields)
     progress(PROGRESS_PREFIX + json.dumps(payload, allow_nan=False))
-
-
-
-import numpy as np
 
 
 def tasks(ctx, robot, mask, stop):
