@@ -188,17 +188,18 @@ class TestPaintingGeometry(unittest.TestCase):
         toggle(window,2)
         window._show_full_product_view.assert_called_once()
 
-    def test_assignment_state_roundtrip_restores_robot_owners_review_and_surface_types(self):
+    def test_robot_assignment_state_roundtrip_is_separate_from_surface_methods(self):
         import ast
         import json
         import tempfile
-        from types import SimpleNamespace
+        from types import MethodType, SimpleNamespace
         from unittest.mock import Mock
         path=Path(__file__).with_name("main_window.py")
         if not path.exists():path=Path(__file__).resolve().parents[1]/"aubo-painting-robot/app/main_window.py"
         tree=ast.parse(path.read_text(encoding="utf-8"))
         names={"_painting_area_storage","_save_painting_areas","_restore_painting_areas"}
-        methods=[n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name in names]
+        main_class=next(n for n in tree.body if isinstance(n,ast.ClassDef) and n.name=="MainWindow")
+        methods=[n for n in main_class.body if isinstance(n,ast.FunctionDef) and n.name in names]
         ns={"Path":Path,"json":json,"DECISION_TO_FACE_STATUS":{
             "paint":0,"no_paint":1,"requires_inspection":2},
             "DECISION_REQUIRES_INSPECTION":"requires_inspection"}
@@ -209,31 +210,29 @@ class TestPaintingGeometry(unittest.TestCase):
             manager=SimpleNamespace(result_path=lambda *args,**kwargs:target)
             window=SimpleNamespace(
                 current_mesh=SimpleNamespace(vertices=vertices.copy(),faces=faces.copy()),
-                current_stage1_result={"patch_labels":np.array([1,2]),"report":{
-                    "painting_group_overrides":{"1":{"surface_type":"flange"}}}},
+                current_stage1_result={"patch_labels":np.array([1,2]),"report":{}},
                 current_report=None,current_stl_path=Path(folder)/"part.step",coordinate_unit="mm",
                 result_manager=manager,painting_area_assignments={1:("robot1","robot3")},
                 patch_inspection={1:{"inspected":True,"decision":"paint"},
                                   2:{"inspected":False,"decision":"requires_inspection"}},
                 _f6_plan=None,_f6_history=[],status_bar=Mock(),
                 _build_patch_rows=Mock(),_refresh_patch_progress=Mock())
+            for name in names:setattr(window,name,MethodType(ns[name],window))
             self.assertTrue(ns["_save_painting_areas"](window))
             saved=json.loads(target.read_text(encoding="utf-8"))
-            self.assertEqual(saved["schema_version"],3)
-            self.assertEqual(saved["painting_group_overrides"],{"1":{"surface_type":"flange"}})
+            self.assertEqual(saved["schema_version"],4)
+            self.assertNotIn("painting_group_overrides",saved)
             self.assertEqual(saved["patch_inspection"]["2"],
                              {"inspected":False,"decision":"requires_inspection"})
 
             window.painting_area_assignments={}
             window.patch_inspection={1:{"inspected":True,"decision":"no_paint"},
                                      2:{"inspected":True,"decision":"paint"}}
-            window.current_stage1_result["report"]["painting_group_overrides"]={}
             self.assertTrue(ns["_restore_painting_areas"](window))
             self.assertEqual(window.painting_area_assignments,{1:("robot1","robot3")})
             self.assertEqual(window.patch_inspection[1],{"inspected":True,"decision":"paint"})
             self.assertEqual(window.patch_inspection[2],{"inspected":False,"decision":"requires_inspection"})
-            self.assertEqual(window.current_stage1_result["report"]["painting_group_overrides"],
-                             {"1":{"surface_type":"flange"}})
+            self.assertEqual(window.current_stage1_result["report"],{})
             window._build_patch_rows.assert_called_once_with()
             window._refresh_patch_progress.assert_called_once_with()
 
@@ -245,6 +244,109 @@ class TestPaintingGeometry(unittest.TestCase):
             self.assertEqual(window.painting_area_assignments,{})
             self.assertEqual(window.patch_inspection[1],
                              {"inspected":False,"decision":"requires_inspection"})
+
+    def test_geometry_surface_methods_create_restore_and_reject_changed_mesh(self):
+        import ast
+        import json
+        import tempfile
+        from types import MethodType, SimpleNamespace
+        from unittest.mock import Mock
+        path=Path(__file__).with_name("main_window.py")
+        if not path.exists():path=Path(__file__).resolve().parents[1]/"aubo-painting-robot/app/main_window.py"
+        tree=ast.parse(path.read_text(encoding="utf-8"))
+        names={"_geometry_surface_method_storage","_geometry_surface_method_map",
+               "_save_geometry_surface_methods","_restore_or_initialize_geometry_surface_methods"}
+        main_class=next(n for n in tree.body if isinstance(n,ast.ClassDef) and n.name=="MainWindow")
+        methods=[n for n in main_class.body if isinstance(n,ast.FunctionDef) and n.name in names]
+        ns={"Path":Path,"json":json}
+        exec(compile(ast.Module(body=methods,type_ignores=[]),str(path),"exec"),ns)
+        vertices,faces=square()
+        labels=np.array([1,2])
+        defaults={"1":"visible_side","2":"hole"}
+
+        def make_window(folder,report,mesh_vertices):
+            target=Path(folder)/"results"/"part"/"stage1"/"painting_surface_methods.json"
+            manager=SimpleNamespace(result_path=lambda *args,**kwargs:target)
+            def catalogue():
+                overrides=report.setdefault("painting_group_overrides",{})
+                return {"patches":[
+                    {"patch_id":1,"surface_type":overrides.get("1",{}).get("surface_type",defaults["1"])},
+                    {"patch_id":2,"surface_type":overrides.get("2",{}).get("surface_type",defaults["2"])},
+                ]}
+            window=SimpleNamespace(
+                current_mesh=SimpleNamespace(vertices=mesh_vertices.copy(),faces=faces.copy()),
+                current_stage1_result={"patch_labels":labels.copy(),"report":report},
+                current_stl_path=Path(folder)/"part.step",coordinate_unit="mm",
+                result_manager=manager,_effective_geometry_groups=catalogue,
+                status_bar=Mock(),current_report=None)
+            for name in names:setattr(window,name,MethodType(ns[name],window))
+            return window,target
+
+        with tempfile.TemporaryDirectory() as folder:
+            first,stage1_path=make_window(folder,{"painting_group_overrides":{}},vertices)
+            self.assertTrue(first._restore_or_initialize_geometry_surface_methods())
+            self.assertTrue(stage1_path.exists())
+            initial=json.loads(stage1_path.read_text(encoding="utf-8"))
+            self.assertEqual(initial["schema_version"],1)
+            self.assertEqual(initial["surface_methods"],defaults)
+            self.assertEqual(stage1_path.parent.name,"stage1")
+
+            first.current_stage1_result["report"]["painting_group_overrides"]["1"]={
+                "surface_type":"large_opening"}
+            self.assertTrue(first._save_geometry_surface_methods())
+            edited=json.loads(stage1_path.read_text(encoding="utf-8"))
+            self.assertEqual(edited["surface_methods"],{"1":"large_opening","2":"hole"})
+
+            second,second_path=make_window(folder,{"painting_group_overrides":{}},vertices)
+            self.assertTrue(second._restore_or_initialize_geometry_surface_methods())
+            self.assertEqual(second.current_stage1_result["report"]["painting_group_overrides"],{
+                "1":{"surface_type":"large_opening"},"2":{"surface_type":"hole"}})
+            self.assertEqual(json.loads(second_path.read_text(encoding="utf-8"))["surface_methods"],
+                             {"1":"large_opening","2":"hole"})
+
+            changed=vertices.copy()
+            changed[0,0]+=1.0
+            third,_=make_window(folder,{"painting_group_overrides":{}},changed)
+            self.assertTrue(third._restore_or_initialize_geometry_surface_methods())
+            self.assertEqual(third.current_stage1_result["report"]["painting_group_overrides"],{
+                "1":{"surface_type":"visible_side"},"2":{"surface_type":"hole"}})
+
+    def test_geometry_method_restore_runs_before_face_rows_are_built(self):
+        import ast
+        path=Path(__file__).with_name("main_window.py")
+        if not path.exists():path=Path(__file__).resolve().parents[1]/"aubo-painting-robot/app/main_window.py"
+        tree=ast.parse(path.read_text(encoding="utf-8"))
+        method=next(n for n in ast.walk(tree)
+                    if isinstance(n,ast.FunctionDef) and n.name=="_on_geometry_analysis_complete")
+        calls={n.func.attr:n.lineno for n in ast.walk(method)
+               if isinstance(n,ast.Call) and isinstance(n.func,ast.Attribute)}
+        self.assertLess(calls["_restore_or_initialize_geometry_surface_methods"],
+                        calls["_initialize_patch_inspection"])
+        self.assertNotIn("_restore_painting_areas",calls)
+
+    def test_robot_assignment_restore_occurs_only_after_stage2(self):
+        import ast
+        path=Path(__file__).with_name("main_window.py")
+        if not path.exists():path=Path(__file__).resolve().parents[1]/"aubo-painting-robot/app/main_window.py"
+        tree=ast.parse(path.read_text(encoding="utf-8"))
+        method=next(n for n in ast.walk(tree)
+                    if isinstance(n,ast.FunctionDef) and n.name=="_on_surface_identification_complete")
+        calls={n.func.attr:n.lineno for n in ast.walk(method)
+               if isinstance(n,ast.Call) and isinstance(n.func,ast.Attribute)}
+        self.assertLess(calls["_initialize_patch_inspection"],calls["_restore_painting_areas"])
+        self.assertLess(calls["_restore_painting_areas"],calls["_apply_manual_patch_decisions"])
+
+    def test_geometry_type_edit_uses_stage1_method_file_only(self):
+        import ast
+        path=Path(__file__).with_name("main_window.py")
+        if not path.exists():path=Path(__file__).resolve().parents[1]/"aubo-painting-robot/app/main_window.py"
+        tree=ast.parse(path.read_text(encoding="utf-8"))
+        method=next(n for n in ast.walk(tree)
+                    if isinstance(n,ast.FunctionDef) and n.name=="_persist_geometry_group_edits")
+        calls={n.func.attr for n in ast.walk(method)
+               if isinstance(n,ast.Call) and isinstance(n.func,ast.Attribute)}
+        self.assertIn("_save_geometry_surface_methods",calls)
+        self.assertNotIn("_save_painting_areas",calls)
 
     def test_assign_painting_area_action_checkpoints_before_navigation(self):
         import ast
@@ -267,10 +369,11 @@ class TestPaintingGeometry(unittest.TestCase):
         ns={}
         exec(compile(ast.Module(body=[method],type_ignores=[]),str(path),"exec"),ns)
         window=SimpleNamespace(current_mesh=object(),current_stage1_result={},current_stl_path="part.step",
-            current_stage2_result=None,_save_painting_areas=Mock(return_value=True),
-            _persist_patch_inspection=Mock(return_value=True))
+            current_stage2_result=None,_save_geometry_surface_methods=Mock(return_value=True),
+            _save_painting_areas=Mock(),_persist_patch_inspection=Mock(return_value=True))
         self.assertTrue(ns["_checkpoint_surface_assignment_state"](window))
-        window._save_painting_areas.assert_called_once_with()
+        window._save_geometry_surface_methods.assert_called_once_with()
+        window._save_painting_areas.assert_not_called()
         window._persist_patch_inspection.assert_not_called()
         window.current_stage2_result={}
         self.assertTrue(ns["_checkpoint_surface_assignment_state"](window))

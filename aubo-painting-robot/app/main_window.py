@@ -2888,6 +2888,104 @@ class MainWindow(QMainWindow):
         return inspection_catalogue(report,world_vertical,
                                             sprayer_diameter_mm=float(self.sprayer_profile.get("gun_body_diameter_mm",45.)))
 
+    def _geometry_surface_method_storage(self):
+        """Stage-1 storage for face-to-method choices; never uses robot assignments."""
+        from core.painting_geometry import painting_area_fingerprint
+        path=Path(self.result_manager.result_path(
+            self.current_stl_path,stage_number=1,filename="painting_surface_methods.json"
+        ))
+        fingerprint=painting_area_fingerprint(
+            self.current_mesh.vertices,self.current_mesh.faces,
+            self.current_stage1_result["patch_labels"],self.coordinate_unit
+        )
+        return path,fingerprint
+
+    def _geometry_surface_method_map(self):
+        """Return the effective F6 method for every valid geometry patch."""
+        from core.f6_surfaces import SURFACES
+        catalogue=self._effective_geometry_groups()
+        return {
+            str(int(record["patch_id"])):record["surface_type"]
+            for record in catalogue.get("patches",[])
+            if record.get("surface_type") in SURFACES
+        }
+
+    def _save_geometry_surface_methods(self):
+        """Persist the complete face -> one-of-four-method map under Stage 1."""
+        try:
+            path,fingerprint=self._geometry_surface_method_storage()
+            methods=self._geometry_surface_method_map()
+            path.parent.mkdir(parents=True,exist_ok=True)
+            payload={
+                "schema_version":1,
+                "source_file":str(self.current_stl_path),
+                "coordinate_unit":self.coordinate_unit,
+                "mesh_sha256":fingerprint,
+                "patch_count":len(methods),
+                "surface_methods":methods,
+            }
+            temporary=path.with_suffix(".tmp")
+            temporary.write_text(json.dumps(payload,indent=2,ensure_ascii=False,allow_nan=False),encoding="utf-8")
+            temporary.replace(path)
+            return True
+        except Exception as exc:
+            self.status_bar.showMessage(f"GEOMETRY SURFACE METHOD SAVE FAILED: {exc}",15000)
+            return False
+
+    def _restore_or_initialize_geometry_surface_methods(self):
+        """Load saved face methods, or create a first snapshot from Stage-1 suggestions."""
+        from core.f6_surfaces import SURFACES
+        try:
+            path,fingerprint=self._geometry_surface_method_storage()
+            methods=self._geometry_surface_method_map()
+            loaded=False
+            if path.exists():
+                try:
+                    data=json.loads(path.read_text(encoding="utf-8"))
+                except Exception as exc:
+                    self.status_bar.showMessage(
+                        f"SAVED GEOMETRY METHODS COULD NOT BE READ; REBUILDING DEFAULTS: {exc}",12000
+                    )
+                    data={}
+                if data.get("mesh_sha256")==fingerprint:
+                    loaded=True
+                    saved=data.get("surface_methods",{})
+                    if isinstance(saved,dict):
+                        for raw_pid,surface_type in saved.items():
+                            try:
+                                pid=str(int(raw_pid))
+                            except (TypeError,ValueError):
+                                continue
+                            if pid in methods and surface_type in SURFACES:
+                                methods[pid]=surface_type
+                elif data:
+                    self.status_bar.showMessage(
+                        "SAVED GEOMETRY METHODS DO NOT MATCH THIS PRODUCT; NEW FACE MAP CREATED",12000
+                    )
+
+            report=self.current_stage1_result["report"]
+            overrides=report.setdefault("painting_group_overrides",{})
+            for patch_id,surface_type in methods.items():
+                edit=overrides.get(patch_id)
+                if not isinstance(edit,dict):
+                    edit={}
+                    overrides[patch_id]=edit
+                edit["surface_type"]=surface_type
+            self.current_report=report
+
+            # Create the file on first Geometry Inspection and always keep a
+            # complete map, including detector defaults for valid faces.
+            saved_ok=self._save_geometry_surface_methods()
+            if saved_ok:
+                self.status_bar.showMessage(
+                    "GEOMETRY SURFACE METHODS LOADED" if loaded
+                    else "GEOMETRY SURFACE METHOD FILE CREATED",8000
+                )
+            return saved_ok
+        except Exception as exc:
+            self.status_bar.showMessage(f"GEOMETRY SURFACE METHOD RESTORE FAILED: {exc}",15000)
+            return False
+
     def _persist_geometry_group_edits(self, changes, *, refresh_view=False):
         if not changes or not self.current_stage1_result:
             return
@@ -2899,7 +2997,8 @@ class MainWindow(QMainWindow):
             self.result_manager.save_json(self.current_stl_path,1,"geometry_analysis.json",report)
         except Exception as exc:
             self.status_bar.showMessage(f"WARNING: GROUP EDIT SAVE FAILED: {exc}")
-        self._save_painting_areas()
+        if any("surface_type" in edit for edit in changes.values()):
+            self._save_geometry_surface_methods()
         if refresh_view:
             self.viewer.update_painting_catalogue(self._effective_geometry_groups())
 
@@ -3323,13 +3422,6 @@ class MainWindow(QMainWindow):
         try:
             path,fingerprint=self._painting_area_storage()
             path.parent.mkdir(parents=True,exist_ok=True)
-            report=(self.current_stage1_result or {}).get("report",{})
-            overrides=report.get("painting_group_overrides",{})
-            surface_type_overrides={
-                str(pid):{"surface_type":edit["surface_type"]}
-                for pid,edit in overrides.items()
-                if isinstance(edit,dict) and edit.get("surface_type")
-            }
             patch_inspection={
                 str(pid):{
                     "inspected":bool(state.get("inspected",False)),
@@ -3339,11 +3431,10 @@ class MainWindow(QMainWindow):
                 if isinstance(state,dict)
             }
             payload={
-                "schema_version":3,
+                "schema_version":4,
                 "mesh_sha256":fingerprint,
                 "assignments":self.painting_area_assignments,
                 "patch_inspection":patch_inspection,
-                "painting_group_overrides":surface_type_overrides,
                 "f6_plan":getattr(self,"_f6_plan",None),
                 "f6_history":getattr(self,"_f6_history",[]),
             }
@@ -3369,25 +3460,6 @@ class MainWindow(QMainWindow):
                 return False
 
             from core.painting_geometry import assigned_robots
-            from core.f6_surfaces import SURFACES
-
-            report=(self.current_stage1_result or {}).setdefault("report",{})
-            current_overrides=report.setdefault("painting_group_overrides",{})
-            overrides_restored=False
-            saved_overrides=data.get("painting_group_overrides",{})
-            if isinstance(saved_overrides,dict):
-                for raw_pid,edit in saved_overrides.items():
-                    try:
-                        pid=int(raw_pid)
-                    except (TypeError,ValueError):
-                        continue
-                    if pid not in self.patch_inspection or not isinstance(edit,dict):
-                        continue
-                    surface_type=edit.get("surface_type")
-                    if surface_type in SURFACES:
-                        current_overrides[str(pid)]={"surface_type":surface_type}
-                        overrides_restored=True
-            self.current_report=report
 
             inspection_restored=False
             saved_inspection=data.get("patch_inspection",{})
@@ -3424,7 +3496,7 @@ class MainWindow(QMainWindow):
             self._f6_plan=data.get("f6_plan")
             self._f6_history=data.get("f6_history",[])
 
-            if overrides_restored or inspection_restored:
+            if inspection_restored:
                 self._build_patch_rows()
                 self._refresh_patch_progress()
             return True
@@ -3433,13 +3505,13 @@ class MainWindow(QMainWindow):
             return False
 
     def _checkpoint_surface_assignment_state(self):
-        """Save the current product's complete surface state before leaving this page."""
+        """Checkpoint the current stage without mixing geometry methods and robot ownership."""
         if (self.current_mesh is None or self.current_stage1_result is None
                 or self.current_stl_path is None):
             return True
         if self.current_stage2_result is not None:
             return self._persist_patch_inspection()
-        return self._save_painting_areas()
+        return self._save_geometry_surface_methods()
 
     def _refresh_area_display(self):
         from core.painting_geometry import assigned_robots, robot_area_color, painting_area_counts
@@ -5419,10 +5491,10 @@ class MainWindow(QMainWindow):
 
             self.active_stage = STAGE_GEOMETRY_INSPECTION
 
-            # Present the grouped surface list immediately, before Stage 2.
-            # Existing Stage 2 validation remains mandatory.
+            # Restore the independent face -> F6 method map before building rows.
+            # Geometry Inspection does not read or write robot assignments.
+            self._restore_or_initialize_geometry_surface_methods()
             self._initialize_patch_inspection()
-            self._restore_painting_areas()
             self.viewer.update_painting_catalogue(self._effective_geometry_groups())
             self._sync_surface_selection_colors()
             self._expand_patch_inspection_section()
@@ -5542,6 +5614,9 @@ class MainWindow(QMainWindow):
 
             # Create a row for every actual Stage 1 patch.
             self._initialize_patch_inspection(preserve=True)
+            # Robot ownership and Stage-2 review decisions are loaded only now,
+            # after entering the robot-allocation stage.
+            self._restore_painting_areas()
 
             # Keep the patch-color view while the operator
             # inspects individual patches.
