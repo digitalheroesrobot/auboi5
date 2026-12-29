@@ -534,6 +534,9 @@ class FlangeScope(QDialog):
         lines.extend(f"{i} · {entry}" for i,entry in enumerate(data["attempts"],1))
         diagnostics.setPlainText("\n".join(lines))
         tabs.addTab(diagnostics,"IK, collision and timing checks")
+        if data.get("region_backs"):
+            from ui.flange_region_view import RegionView
+            tabs.addTab(RegionView(self,ctx,data),"MoveIt · paintable regions")
         save=QPushButton("Save local inspection data · includes CAD (.npz)")
         save.clicked.connect(self.save_inspection)
         layout.addWidget(save)
