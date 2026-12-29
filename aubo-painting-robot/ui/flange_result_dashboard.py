@@ -541,7 +541,7 @@ class FlangeResultDashboard(QWidget):
         selected_area = max(0.0, float(self.data.get("selected_area_mm2", 0.0)))
         raw_painted_area = max(0.0, float(self.data.get("represented_area_mm2", 0.0)))
         if self.area:
-            selected_area=self.area.get("original_mm2",self.area["selected_mm2"])
+            selected_area=self.area.get("assessed_mm2",self.area["selected_mm2"])
             raw_painted_area=self.area["verified_mm2"] or 0.
         painted_area = min(selected_area, raw_painted_area) if selected_area > 0 else 0.0
         missed_area = max(0.0, selected_area - painted_area)
@@ -572,7 +572,7 @@ class FlangeResultDashboard(QWidget):
             title_label.setStyleSheet(f"color:{color};font-size:11px;font-weight:800;")
             area_label = QLabel(f"{area:,.1f} mm²")
             area_label.setStyleSheet("color:#f2f8fa;font-size:17px;font-weight:800;")
-            percent_label = QLabel(f"{percent:.2f}% of selected area")
+            percent_label = QLabel(f"{percent:.2f}% of assessed area" if self.area else f"{percent:.2f}% of selected area")
             percent_label.setStyleSheet("color:#9fb4be;font-size:10px;")
             details.addWidget(title_label)
             details.addWidget(area_label)
@@ -693,6 +693,10 @@ class FlangeResultDashboard(QWidget):
                 self.plot.add_points(preview_world_points(a["points_mm"],product),color="#208dee")
             self.legend.setText(prefix+"   ·   Blue shows the original selection before filtering")
             return False
+        total=a.get("assessed_mm2",a["selected_mm2"])
+        prefix=f"{robot}   ·   Assessed {total:,.1f} mm²"
+        if (self.data.get("trajectory") or {}).get("partial_region"):
+            prefix+="   ·   PARTIAL REGION"
         prefix+=f"   ·   Robot point checks {a['paintable_mm2']:,.1f} mm² ({100*a['paintable_mm2']/total:.2f}%)"
         xyz=preview_world_points(a["points_mm"],product)
         def dots(mask,color):

@@ -88,8 +88,24 @@ def synchronized_samples(tracks,starts,origin,duration,speed,*,max_samples=30000
     from core.aubo_rviz import replay_pose
     if not np.isfinite([origin,duration,speed]).all() or duration<=0 or speed<=0:
         raise ValueError("Invalid synchronized clock")
+    if not tracks or set(starts) != set(STATIONS) or not set(tracks).issubset(STATIONS):
+        raise ValueError("Incomplete three-robot clock context")
+    for q in starts.values():
+        if np.shape(q) != (6,) or not np.isfinite(q).all():
+            raise ValueError("Invalid held station joints")
     events=[0.,duration]
-    for track in tracks.values():
+    for name, track in tracks.items():
+        if (name != track.station or not track.groups or not np.isfinite(track.speed)
+                or abs(track.speed-speed)>1e-12):
+            raise ValueError("Station or conveyor speed mismatch")
+        # Clipping the validation clock must never discard part of a paint group.
+        if track.start < origin-1e-9 or track.end > origin+duration*speed+1e-9:
+            raise ValueError("Incomplete conveyor clock for "+name)
+        for group in track.groups:
+            if (not np.isfinite(group.world_x).all() or np.any(np.diff(group.world_x)<=0)
+                    or np.shape(group.joints)!=(len(group.world_x),6)
+                    or not np.isfinite(group.joints).all()):
+                raise ValueError("Invalid synchronized samples for "+name)
         for a,b in zip(track.groups,track.groups[1:]):
             if not hasattr(track,"spline") and not np.allclose(a.joints[-1],b.joints[0],atol=1e-9,rtol=0):
                 raise ValueError(f"{track.station}: unplanned AT4 transfer; generate AT5 before simultaneous replay")

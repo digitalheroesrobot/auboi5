@@ -426,7 +426,17 @@ class StandardWaypointDialog(QDialog):
             dialog.setWindowTitle("Paintable area · " + robot)
             dialog.resize(1150, 800)
             layout = QVBoxLayout(dialog)
-            layout.addWidget(RegionView(dialog, ctx, data))
+            from PySide6.QtWidgets import QTabWidget
+            from ui.world_robot_settings import workspace_motion_settings
+            tabs = QTabWidget()
+            layout.addWidget(tabs)
+            tabs.addTab(RegionView(dialog, ctx, data), robot)
+            catalogue = self.parent()._effective_geometry_groups()
+            links = [(int(p["patch_id"]), int(p["attached_to"]))
+                     for p in catalogue.get("patches", []) if p.get("attached_to") is not None]
+            cell = dict(data, comparison_only=True, links=links,
+                        motion=workspace_motion_settings(self.parent().world_robot_settings))
+            tabs.addTab(RegionView(dialog, ctx, cell), "Compare 3 robots · selected surfaces")
             dialog.exec()
             dialog.deleteLater()
         except Exception as exc:

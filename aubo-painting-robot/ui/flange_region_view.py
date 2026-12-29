@@ -1,4 +1,4 @@
-"""On-demand diagnostics for a single station and product X."""
+"""Single-station diagnostics and three-robot F6 comparison."""
 from concurrent.futures import ThreadPoolExecutor
 from queue import Empty, Queue
 from threading import Event
@@ -21,13 +21,15 @@ class RegionView(QWidget):
         layout = QVBoxLayout(self)
         bar = QHBoxLayout()
         layout.addLayout(bar)
-        bar.addWidget(QLabel(data["robot_name"] + " · Product world X"))
+        self.cell = "motion" in data and "links" in data
+        bar.addWidget(QLabel("All robots · conveyor scan" if self.cell else data["robot_name"] + " · Product world X"))
         self.x = QDoubleSpinBox()
         self.x.setRange(-1e6, 1e6)
         self.x.setDecimals(3)
         self.x.setSuffix(" mm")
         self.x.setValue(1000 * np.asarray(ctx["product"])[0, 3])
         bar.addWidget(self.x)
+        self.x.setVisible(not self.cell)
         self.button = QPushButton("Check MoveIt")
         bar.addWidget(self.button)
         self.button.clicked.connect(self.toggle)
@@ -47,6 +49,18 @@ class RegionView(QWidget):
             bar.addWidget(self.save_button)
             self.status.setText("Each selected triangle is sampled. Spacing may increase for large meshes. Point checks only.")
         self.status.setWordWrap(True)
+        if self.cell:
+            from PySide6.QtWidgets import QComboBox
+            self.layer = QComboBox()
+            self.layer.addItems(["Combined", "Assignments", "Robot 1", "Robot 2", "Robot 3", "Split preview"])
+            self.layer.currentIndexChanged.connect(self.draw_cell)
+            bar.addWidget(self.layer)
+            self.apply = QPushButton("Apply assignments")
+            self.apply.setEnabled(False)
+            self.apply.clicked.connect(dialog.accept)
+            bar.addWidget(self.apply)
+            self.apply.setVisible(not data.get("comparison_only", False))
+            self.status.setText("Independent MoveIt samples across conveyor positions. Overlap may occur at different X positions.")
         layout.addWidget(self.status)
         self.plot = QtInteractor(self)
         layout.addWidget(self.plot.interactor, 1)
@@ -70,10 +84,12 @@ class RegionView(QWidget):
 
     def clear_result(self):
         self.report = None
+        if self.cell:
+            self.apply.setEnabled(False)
         if self.save_button is not None:
             self.save_button.setEnabled(False)
         self.plot.clear()
-        self.status.setText("Run Check MoveIt for the selected X")
+        self.status.setText("Run Check MoveIt for the conveyor scan" if self.cell else "Run Check MoveIt for the selected X")
 
     def shutdown(self, *_):
         self.timer.stop()
@@ -98,6 +114,9 @@ class RegionView(QWidget):
             inspect = inspect_selection
             self.data["spacing_mm"] = self.spacing.value()
             self.spacing.setEnabled(False)
+        if self.cell:
+            from core.cell_areas import compare
+            inspect = compare
         self.future = pool.submit(inspect, self.ctx, self.data, self.x.value(),
                                   self.cancel, self.messages.put)
         pool.shutdown(wait=False)
@@ -123,10 +142,17 @@ class RegionView(QWidget):
         try:
             self.render_result(*future.result())
         except Exception as exc:
-            self.plot.clear()
+            self.clear_result()
             self.status.setText("Inspection failed · " + str(exc)[-450:])
 
     def render_result(self, product, points, checks, report=None):
+        if self.cell:
+            self.report = dict(report, vertices_mm=self.ctx["vertices"], faces=self.ctx["faces"],
+                               spacing_requested_mm=self.spacing.value())
+            self.draw_cell()
+            self.save_button.setEnabled(True)
+            self.apply.setEnabled(not np.any(report["owner_index"] < 0))
+            return
         faces = np.asarray(self.ctx["faces"], int)
         mesh = pv.PolyData(preview_world_points(self.ctx["vertices"], product),
                            np.c_[np.full(len(faces), 3), faces].ravel())
@@ -166,3 +192,49 @@ class RegionView(QWidget):
             return
         self.status.setText(f"{len(points)} independent points · no path approval. "
                             "Collision causes may overlap. " + causes)
+
+    def draw_cell(self, *_):
+        if self.report is None:
+            return
+        r = self.report
+        faces = np.asarray(r["faces"], int)
+        pose = r["product_reference"]
+        mesh = pv.PolyData(preview_world_points(r["vertices_mm"], pose),
+                           np.c_[np.full(len(faces), 3), faces].ravel())
+        camera = self.plot.camera_position if getattr(self, "_cell_drawn", False) else None
+        self.plot.clear()
+        self.plot.add_mesh(mesh, color="lightgrey", opacity=.2)
+        passed, owner, w = r["passed"], r["owner_index"], r["weights_mm2"]
+        mode = self.layer.currentIndex()
+        colors = ["#4BA8FF", "#2AC5A0", "#F59E42"]
+        if mode == 0:
+            code = np.minimum(passed.sum(axis=0), 2)
+            legend = [("No pass", "#ed4853"), ("One robot", "#27bb82"), ("Shared", "#f6b93b")]
+        elif mode in (1, 5):
+            code = (owner if mode == 1 else r["draft_owner_index"]) + 1
+            legend = [("Review", "#ed4853")] + [(f"R{i+1}", c) for i,c in enumerate(colors)]
+        else:
+            code = passed[mode-2].astype(int)
+            legend = [("No pass", "#ed4853"), ("Passed", colors[mode-2])]
+        points = preview_world_points(r["points_mm"], pose)
+        for index, (name, color) in enumerate(legend):
+            mask = code == index
+            if mask.any():
+                self.plot.add_points(points[mask], color=color, point_size=8,
+                                     render_points_as_spheres=True, label=f"{name} {w[mask].sum():,.1f} mm²")
+        self.plot.add_legend()
+        self._cell_drawn = True
+        if camera is None:
+            self.plot.reset_camera()
+        else:
+            self.plot.camera_position = camera
+        area = r["draft_load_mm2"] if mode == 5 else r["load_mm2"]
+        loads = " · ".join(f"R{i+1} {a:,.1f}" for i,a in enumerate(area))
+        label = "Split preview only" if mode == 5 else "Whole groups"
+        advice = ("Preview only. Apply whole groups in Surface Identification." if self.data.get("comparison_only")
+                  else "Resolve pending groups before applying. Run F6 for each robot.")
+        self.status.setText(
+            f"Total {w.sum():,.1f} · Union {r['union_mm2']:,.1f} · Shared across X {r['overlap_mm2']:,.1f} · "
+            f"No pass {r['missing_mm2']:,.1f} mm²\n{label} (mm²) · {loads} · "
+            f"Whole groups pending {r['pending_mm2']:,.1f}. "
+            + advice)

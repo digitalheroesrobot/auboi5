@@ -31,7 +31,13 @@ def neighbors(v,f,ids):
 
 
 def merge(scans):
+    if not scans:
+        raise ValueError("Missing Phase 1 scans")
     first = scans[0]
+    for scan in scans:
+        result = np.asarray(scan["passed"])
+        if result.dtype != bool or result.shape != (len(scan["face_ids"]),):
+            raise ValueError("Invalid Phase 1 point mask")
     for other in scans[1:]:
         for key in ("model_sha256","workplace_sha256","robot_name","joint_names",
                     "face_ids","points_mm","weights_mm2","robot_base","patch_ids","standoff_mm"):
@@ -185,7 +191,8 @@ class Regions:
                 pass
             finally:
                 self.reject=previous
-        total=getattr(self,"selection",{}).get("original_mm2",total)
+        # An entrance patch can be much smaller than its evaluated walls and floor.
+        # All fractions must use the same domain as the quadrature weights.
         return dict(weights_mm2=w,candidate_hits=preview,**getattr(self,"selection",{}),
                     method=self.kind,group=GROUP[self.kind],stations_mm=self.positions,
                     assessed_mm2=w.sum(),selected_mm2=total,paintable_mm2=passed,unresolved_mm2=total-passed,
@@ -224,7 +231,7 @@ def run(analyser,kind,view,vertices,faces,labels,allowed,selected,methods,profil
     progress(f"[F6] {ok.sum()}/{len(ok)} passing samples · {len(region.components)} connected face regions")
     region.selection=dict(original_faces=original,original_mm2=float(area),robot=robot_name,
                           conveyor=vertical_config[0]["workspace_conveyor_speed_mm_s"])
-    progress(f"[F6] Robot point checks · {report['weights_mm2'][ok].sum():,.1f} mm² of {area:,.1f} mm² selected")
+    progress(f"[F6] Robot point checks · {report['weights_mm2'][ok].sum():,.1f} mm² of {report['selected_area_mm2']:,.1f} mm² assessed")
     region.requested=float(vertical_config[1])
     token=current.set(region)
     try:
@@ -363,12 +370,14 @@ def metrics(data):
     report=data.get("six") or {}
     path=data.get("trajectory")
     lines=[f"Group {a['group']} · {a['regions']} connected face regions · sampled X (mm) {np.round(a['stations_mm'],1)}",
-           f"Selected {area(a['selected_mm2'])}   ·   Paintable {area(a['paintable_mm2'])} ({a['paintability_percent']:.2f}%)",
+           f"Assessed {area(a['selected_mm2'])}   ·   Paintable {area(a['paintable_mm2'])} ({a['paintability_percent']:.2f}%)",
            f"Unreachable or unresolved in search {area(a['unresolved_mm2'])}",
-           f"AT4 sampled footprint {area(verified)}   ·   Remaining selected {area(a['remaining_mm2'])}",
+           f"AT4 sampled footprint {area(verified)}   ·   Remaining assessed {area(a['remaining_mm2'])}",
            "Coating thickness and physical painting remain unverified."]
-    if verified is not None:
-        lines.append(f"Coverage of selection {a['coverage_percent']:.2f}% · of paintable {100*verified/a['paintable_mm2']:.2f}%")
+    if a.get("method") == "large_opening" and "original_mm2" in a:
+        lines.insert(1, f"Original entrance selection {area(a['original_mm2'])}")
+    if verified is not None and a["paintable_mm2"] > 0:
+        lines.append(f"Coverage of assessed area {a['coverage_percent']:.2f}% · of paintable {100*verified/a['paintable_mm2']:.2f}%")
     lines.append("   ·   ".join(name+(" passed" if ok else " not cleared") for name,ok in
                  (("AT2",report.get("at2_passed")),("AT3",report.get("at3_samples")),("AT4",verified is not None))))
     if path is not None:

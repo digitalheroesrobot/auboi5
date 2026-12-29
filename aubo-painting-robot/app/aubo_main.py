@@ -34,6 +34,9 @@ class AuboWindow(MainWindow):
             self._atx_handoff=None
             self._confirmed_x_export_state=None
             self.status_bar.showMessage("AUBO installation updated. Verify Robot 1 Y before use. Regenerate ATX–AT5 if mounts changed.",20000)
+        compare = QPushButton("Compare 3 robots · Auto assign")
+        compare.clicked.connect(self._compare_painting_areas)
+        self.robot_area_controls.layout().addWidget(compare)
         self.product_file_settings = QSettings("DigitalHeroesRobot","AuboI5PaintingRobot")
         # The live simulation profile already applies the requested 5% margin.
         # Migrate the old AUBO defaults once; future explicit user settings
@@ -142,6 +145,66 @@ class AuboWindow(MainWindow):
             progress.close()
             QMessageBox.warning(self,"Cell installation optimization",str(exc))
         finally:progress.close()
+
+    def _compare_painting_areas(self):
+        from PySide6.QtWidgets import QDialog, QVBoxLayout
+        from app.main_window import FACE_PAINTABLE_CANDIDATE, STAGE_SURFACE_IDENTIFICATION
+        from core.aubo_workplace import STATIONS, saved_bases
+        from ui.flange_region_view import RegionView
+        from ui.world_robot_settings import workspace_motion_settings
+        try:
+            if not self._painting_area_editable() or self.active_stage != STAGE_SURFACE_IDENTIFICATION:
+                raise ValueError("Clear active spray paths before assigning areas.")
+            selected = self._eligible_painting_areas()
+            if not selected or not self._all_patches_inspected():
+                raise ValueError("Finish surface review and approve the surfaces to paint first.")
+            if not self.world_robot_settings.get("product_world_configured"):
+                raise ValueError("Confirm the product world pose first.")
+            labels = np.asarray(self.current_stage1_result["patch_labels"], int)
+            allowed = np.asarray(self.current_stage2_result["face_status_labels"]) == FACE_PAINTABLE_CANDIDATE
+            ctx = dict(vertices=np.asarray(self.current_mesh.vertices, float)*float(MM_PER_UNIT[self.coordinate_unit]),
+                       faces=np.asarray(self.current_mesh.faces, int),
+                       product=self._product_world_transform_m(self.viewer.get_product_transform().copy()))
+            links = [(int(p["patch_id"]), int(p["attached_to"]))
+                     for p in self._effective_geometry_groups().get("patches", [])
+                     if p.get("attached_to") is not None]
+            data = dict(profile=dict(self._get_current_spray_parameters()["sprayer_profile"]),
+                        motion=workspace_motion_settings(self.world_robot_settings), links=links,
+                        labels=labels, allowed=allowed, selected=selected)
+            dialog = QDialog(self)
+            dialog.setWindowTitle("F6 · Three-robot paintable areas")
+            dialog.resize(1200, 800)
+            view = RegionView(dialog, ctx, data)
+            QVBoxLayout(dialog).addWidget(view)
+            try:
+                if dialog.exec() != QDialog.Accepted:
+                    return
+                r = view.report
+            finally:
+                dialog.deleteLater()
+            if r is None or np.any(r["owner_index"] < 0):
+                return
+            bases = saved_bases(WORKSPACE)
+            if not np.array_equal(r["bases"], np.stack([bases[s] for s in STATIONS])):
+                raise ValueError("Robot placement changed. Repeat the comparison.")
+            proposed = {int(p): (STATIONS[int(i)],) for p,i in zip(r["patch_ids"], r["owner_index"])}
+            if set(proposed) != selected or not self._painting_area_editable():
+                raise ValueError("Incomplete assignment or changed scene")
+            if self.painting_area_assignments and QMessageBox.question(
+                    self, "Replace assignments", "Replace existing manual and shared assignments with this proposal?",
+                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+                return
+            self.painting_area_assignments = proposed
+            self.stage_completed[STAGE_SURFACE_IDENTIFICATION] = False
+            self._atx_handoff = self._confirmed_x_export_state = None
+            self._side_optimization_handoff = self._manual_atx_mesh = None
+            self._invalidate_replay_assignment()
+            self._save_painting_areas()
+            self._refresh_patch_progress()
+            self._refresh_workflow_ui()
+            self._show_surface_identification_summary()
+        except Exception as exc:
+            QMessageBox.warning(self, "Three-robot assessment", str(exc))
 
     def _assign_selected_painting_area(self, robot):
         import copy
