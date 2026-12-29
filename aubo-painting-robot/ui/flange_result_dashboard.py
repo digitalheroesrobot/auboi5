@@ -304,9 +304,9 @@ class FlangeResultDashboard(QWidget):
             meta.append(f"Bolt openings verified: <b>{int(self.data['bolt_openings'])} / {crossings} poses</b>")
         if "timing_before_s" in self.data and "timing_after_s" in self.data:
             before, after = float(self.data["timing_before_s"]), float(self.data["timing_after_s"])
-            change = 100.0 * (1.0 - after / before) if before > 0 else 0.0
+            change = 100.0 * (after / before - 1.0) if before > 0 else 0.0
             meta.append(f"Validated time: <b>{before:.3f} → {after:.3f} s</b> "
-                        f"<span style='color:#45e487;font-weight:800'>({change:+.1f}%)</span>")
+                        f"<span style='color:#45e487;font-weight:800'>({change:.1f}%)</span>")
         self.meta_label = QLabel("　 |　 ".join(meta))
         self.meta_label.setObjectName("MetaLine")
         self.meta_label.setTextFormat(Qt.RichText)
