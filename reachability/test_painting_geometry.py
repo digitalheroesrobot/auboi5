@@ -528,6 +528,35 @@ class TestPaintingGeometry(unittest.TestCase):
         ns["_on_viewer_background_clicked"](window)
         window._show_full_product_view.assert_not_called()
 
+    def test_assignment_total_is_visible_only_on_surface_identification_page(self):
+        import ast
+        path=Path(__file__).with_name("main_window.py")
+        if not path.exists():path=Path(__file__).resolve().parents[1]/"aubo-painting-robot/app/main_window.py"
+        tree=ast.parse(path.read_text(encoding="utf-8"))
+        refresh=next(n for n in ast.walk(tree)
+                     if isinstance(n,ast.FunctionDef) and n.name=="_refresh_workflow_ui")
+        calls=[n for n in ast.walk(refresh) if isinstance(n,ast.Call)
+               and isinstance(n.func,ast.Attribute) and n.func.attr=="setVisible"
+               and isinstance(n.func.value,ast.Attribute)
+               and n.func.value.attr=="patch_progress_label"]
+        self.assertEqual(len(calls),1)
+        self.assertIsInstance(calls[0].args[0],ast.Compare)
+        self.assertIsInstance(calls[0].args[0].left,ast.Attribute)
+        self.assertEqual(calls[0].args[0].left.attr,"active_stage")
+        self.assertIsInstance(calls[0].args[0].comparators[0],ast.Name)
+        self.assertEqual(calls[0].args[0].comparators[0].id,"STAGE_SURFACE_IDENTIFICATION")
+        build=next(n for n in ast.walk(tree) if isinstance(n,ast.FunctionDef) and n.name=="_build_right_panel")
+        label_create=next(n for n in ast.walk(build) if isinstance(n,ast.Assign)
+                          and any(isinstance(t,ast.Attribute) and t.attr=="patch_progress_label"
+                                  for t in n.targets))
+        create_line=label_create.lineno
+        hide_calls=[n for n in ast.walk(build) if isinstance(n,ast.Call)
+                    and isinstance(n.func,ast.Attribute) and n.func.attr=="hide"
+                    and isinstance(n.func.value,ast.Attribute)
+                    and n.func.value.attr=="patch_progress_label"]
+        self.assertEqual(len(hide_calls),1)
+        self.assertGreater(hide_calls[0].lineno,create_line)
+
     def test_surface_panel_explains_face_selection_and_four_painting_types(self):
         path=Path(__file__).with_name("main_window.py")
         if not path.exists():path=Path(__file__).resolve().parents[1]/"aubo-painting-robot/app/main_window.py"

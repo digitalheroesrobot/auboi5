@@ -2038,6 +2038,7 @@ class MainWindow(QMainWindow):
             "PAINTING AREAS ASSIGNED: 0 / 0"
         )
         self.patch_progress_label.setObjectName("MetricValue")
+        self.patch_progress_label.hide()
         patch_layout.addWidget(self.patch_progress_label)
         # Clear operator guidance: select a face, then assign exactly one of
         # the four supported painting surface types in that face's Surface Type field.
@@ -4257,6 +4258,11 @@ class MainWindow(QMainWindow):
     def _refresh_workflow_ui(self):
         route_generation_page = self.active_stage == STAGE_SPRAY_TRAJECTORY
         simulation_page = self.active_stage == STAGE_SPRAY_SIMULATION
+        # Assignment totals belong to the following Assign Painting Area page,
+        # never to Geometry Inspection / surface-type selection.
+        self.patch_progress_label.setVisible(
+            self.active_stage == STAGE_SURFACE_IDENTIFICATION
+        )
         self.spray_settings_section.setVisible(route_generation_page)
         self.viewer.interaction_mode_panel.setVisible(route_generation_page)
         # The same Recorded Spray Path accordion is used on both route
