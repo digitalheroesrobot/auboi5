@@ -528,6 +528,24 @@ class TestPaintingGeometry(unittest.TestCase):
         ns["_on_viewer_background_clicked"](window)
         window._show_full_product_view.assert_not_called()
 
+    def test_surface_panel_explains_face_selection_and_four_painting_types(self):
+        path=Path(__file__).with_name("main_window.py")
+        if not path.exists():path=Path(__file__).resolve().parents[1]/"aubo-painting-robot/app/main_window.py"
+        source=path.read_text(encoding="utf-8")
+        self.assertNotIn("Click a surface to select it. Shift-click",source)
+        for text in (
+            "PAINTING SURFACE TYPE",
+            "1  SELECT A FACE",
+            "2  CHOOSE ONE TYPE",
+            "01  LARGE OPENING",
+            "02  CIRCULAR BORE",
+            "03  FLANGE",
+            "04  CURVED SURFACE",
+            "CURVED SURFACE (the default type)",
+        ):
+            self.assertIn(text,source)
+        self.assertIn('edit_row.addWidget(QLabel("Surface Type"),0,0)',source)
+
     def test_surface_panel_omits_redundant_full_view_button_and_percent_bar(self):
         path=Path(__file__).with_name("main_window.py")
         if not path.exists():path=Path(__file__).resolve().parents[1]/"aubo-painting-robot/app/main_window.py"

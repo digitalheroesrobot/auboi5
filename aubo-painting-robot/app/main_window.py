@@ -2039,9 +2039,113 @@ class MainWindow(QMainWindow):
         )
         self.patch_progress_label.setObjectName("MetricValue")
         patch_layout.addWidget(self.patch_progress_label)
-        surface_hint=QLabel("Click a surface to select it. Shift-click adds/removes surfaces; double-click selects its Group ID. Click one or more robot buttons to add the selection to each robot. Remaining approved surfaces are assigned to the nearest selected area when you continue.")
-        surface_hint.setWordWrap(True)
-        patch_layout.addWidget(surface_hint)
+        # Clear operator guidance: select a face, then assign exactly one of
+        # the four supported painting surface types in that face's Surface Type field.
+        surface_instruction_card=QFrame()
+        surface_instruction_card.setObjectName("SurfaceInstructionCard")
+        surface_instruction_card.setStyleSheet("""
+            QFrame#SurfaceInstructionCard {
+                background: #0F202C;
+                border: 1px solid #294B5E;
+                border-radius: 8px;
+            }
+            QLabel#SurfaceInstructionTitle {
+                color: #39D9A3;
+                font-size: 12px;
+                font-weight: 800;
+                letter-spacing: 1px;
+                background: transparent;
+                border: none;
+            }
+            QLabel#SurfaceInstructionStep {
+                color: #D5E2EA;
+                font-size: 11px;
+                background: transparent;
+                border: none;
+            }
+            QFrame#SurfaceTypeOption {
+                background: #142A38;
+                border: 1px solid #315365;
+                border-radius: 6px;
+            }
+            QLabel#SurfaceTypeName {
+                color: #7BE6C0;
+                font-size: 10px;
+                font-weight: 800;
+                background: transparent;
+                border: none;
+            }
+            QLabel#SurfaceTypeDescription {
+                color: #C2D0DA;
+                font-size: 10px;
+                background: transparent;
+                border: none;
+            }
+            QLabel#SurfaceInstructionNote {
+                color: #91A9B8;
+                font-size: 10px;
+                background: transparent;
+                border: none;
+            }
+        """)
+        instruction_layout=QVBoxLayout(surface_instruction_card)
+        instruction_layout.setContentsMargins(10,9,10,9)
+        instruction_layout.setSpacing(7)
+
+        instruction_title=QLabel("PAINTING SURFACE TYPE")
+        instruction_title.setObjectName("SurfaceInstructionTitle")
+        instruction_layout.addWidget(instruction_title)
+
+        select_step=QLabel(
+            "<b>1  SELECT A FACE</b>  ·  Click a face in the 3D view "
+            "or select its Surface row."
+        )
+        select_step.setObjectName("SurfaceInstructionStep")
+        select_step.setWordWrap(True)
+        instruction_layout.addWidget(select_step)
+
+        type_step=QLabel(
+            "<b>2  CHOOSE ONE TYPE</b>  ·  In that face's "
+            "<b>Surface Type</b> field, choose the matching type below."
+        )
+        type_step.setObjectName("SurfaceInstructionStep")
+        type_step.setWordWrap(True)
+        instruction_layout.addWidget(type_step)
+
+        surface_type_grid=QGridLayout()
+        surface_type_grid.setContentsMargins(0,0,0,0)
+        surface_type_grid.setHorizontalSpacing(6)
+        surface_type_grid.setVerticalSpacing(6)
+        surface_type_options=(
+            ("01  LARGE OPENING","Large recessed opening or cavity"),
+            ("02  CIRCULAR BORE","Inner wall of a round bore"),
+            ("03  FLANGE","Flange face or rim"),
+            ("04  CURVED SURFACE","General curved exterior surface"),
+        )
+        for option_index,(name,description) in enumerate(surface_type_options):
+            option_card=QFrame()
+            option_card.setObjectName("SurfaceTypeOption")
+            option_layout=QVBoxLayout(option_card)
+            option_layout.setContentsMargins(7,6,7,6)
+            option_layout.setSpacing(3)
+            name_label=QLabel(name)
+            name_label.setObjectName("SurfaceTypeName")
+            description_label=QLabel(description)
+            description_label.setObjectName("SurfaceTypeDescription")
+            description_label.setWordWrap(True)
+            option_layout.addWidget(name_label)
+            option_layout.addWidget(description_label)
+            surface_type_grid.addWidget(option_card,option_index//2,option_index%2)
+        instruction_layout.addLayout(surface_type_grid)
+
+        instruction_note=QLabel(
+            "If a face is not clearly an opening, bore, or flange, use "
+            "CURVED SURFACE (the default type)."
+        )
+        instruction_note.setObjectName("SurfaceInstructionNote")
+        instruction_note.setWordWrap(True)
+        instruction_layout.addWidget(instruction_note)
+        patch_layout.addWidget(surface_instruction_card)
         from core.painting_geometry import ROBOT_AREA_COLORS
         self.robot_area_controls=QWidget()
         area_layout=QVBoxLayout(self.robot_area_controls)
