@@ -130,7 +130,7 @@ def flange_stage_statuses(data):
         at3_state = "NOT_REACHED"
         at3_detail = "AT3 was not reached because AT2 did not pass."
 
-    at4_present = data.get("at4") is not None
+    at4_present = bool(data.get("at4"))
     if stages.get("6-9") is True and at4_present:
         at4_state = "PASS"
         at4_detail = "AT4 replay payload was validated and imported."
