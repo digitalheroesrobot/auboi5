@@ -318,6 +318,50 @@ def automatic_painting_groups(records,neighbors=None):
     return assignments
 
 
+
+
+def filter_painting_catalogue(catalogue, excluded_patch_ids):
+    """Prune excluded Stage 1 fragments without repeating geometric recognition."""
+    excluded = set(map(int, excluded_patch_ids))
+    records = [
+        dict(record)
+        for record in catalogue.get("patches", [])
+        if int(record["patch_id"]) not in excluded
+    ]
+    retained_ids = {int(record["patch_id"]) for record in records}
+    for record in records:
+        parent = record.get("attached_to")
+        if parent is not None and int(parent) not in retained_ids:
+            raise ValueError(
+                f"Retained small-feature patch {record['patch_id']} lost its parent surface {parent}."
+            )
+
+    neighbors = {}
+    for raw_id, adjacent in catalogue.get("neighbors", {}).items():
+        patch_id = int(raw_id)
+        if patch_id not in retained_ids:
+            continue
+        neighbors[str(patch_id)] = sorted(
+            int(other) for other in adjacent if int(other) in retained_ids
+        )
+    neighbor_map = {
+        int(patch_id): set(adjacent)
+        for patch_id, adjacent in neighbors.items()
+    }
+    assignments = automatic_painting_groups(records, neighbor_map)
+    for record in records:
+        record["group_id"] = assignments[int(record["patch_id"])]
+
+    return {
+        **catalogue,
+        "patches": records,
+        "neighbors": neighbors,
+        "counts": dict(Counter(record["type"] for record in records)),
+        "group_count": len({gid for gid in assignments.values() if gid > 0}),
+        "excluded_patch_ids": sorted(excluded),
+    }
+
+
 def effective_painting_catalogue(catalogue, world_vertical=None, overrides=None, *, sprayer_diameter_mm=None):
     """Apply surface edits and derive Group IDs exclusively from the four surface types.
 
