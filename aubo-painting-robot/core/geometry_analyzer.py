@@ -464,14 +464,16 @@ def filter_small_surface_patches(
     for patch_id, area, record in sorted(small, key=lambda item: item[0]):
         if patch_id not in excluded_ids:
             continue
-        face_count = int(np.count_nonzero(values == patch_id))
-        filtered[values == patch_id] = EXCLUDED_PATCH_LABEL
+        face_indices = np.flatnonzero(values == patch_id)
+        face_count = int(len(face_indices))
+        filtered[face_indices] = EXCLUDED_PATCH_LABEL
         excluded_area += area
         excluded_faces += face_count
         excluded_records.append({
             "patch_id": int(patch_id),
             "area_coordinate_units2": float(area),
             "face_count": face_count,
+            "face_indices": face_indices.tolist(),
             "classification": str(record.get("classification", "unknown")),
             "reason": "Below the minimum surface patch area; retained in CAD collision geometry but excluded from painting surfaces.",
         })
@@ -495,6 +497,39 @@ def filter_small_surface_patches(
         "preserved_small_patch_ids": preserved_small,
         "fallback_kept_largest_patch_id": fallback_kept,
     }
+
+
+
+
+def restore_pre_filter_patch_labels(filtered_labels, excluded_patches):
+    """Reconstruct original Stage 1 labels for safe saved-setting migration."""
+    values = np.asarray(filtered_labels, dtype=np.int32)
+    if values.ndim != 1 or np.any(values < -1):
+        return None
+    restored = values.copy()
+    seen = np.zeros(len(restored), dtype=bool)
+    records = list(excluded_patches or [])
+    for record in records:
+        try:
+            patch_id = int(record["patch_id"])
+            face_indices = np.asarray(record["face_indices"], dtype=np.int64)
+        except (KeyError, TypeError, ValueError, OverflowError):
+            return None
+        if (
+            face_indices.ndim != 1
+            or not len(face_indices)
+            or np.any(face_indices < 0)
+            or np.any(face_indices >= len(restored))
+            or len(np.unique(face_indices)) != len(face_indices)
+            or np.any(seen[face_indices])
+            or np.any(restored[face_indices] != EXCLUDED_PATCH_LABEL)
+        ):
+            return None
+        seen[face_indices] = True
+        restored[face_indices] = patch_id
+    if np.any(restored == EXCLUDED_PATCH_LABEL):
+        return None
+    return restored
 
 
 def _get_valid_face_mask(mesh, area_epsilon):
