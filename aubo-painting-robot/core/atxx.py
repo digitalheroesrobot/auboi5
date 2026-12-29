@@ -162,13 +162,13 @@ def before_side(bank, fixed, lo, hi, speed):
                     batch["flange"] = (left,right)
                 yield batch
                 for choice in bank[kind][prior:]:
-                    yield from place(index+1, occupied+[choice])
-
-    yield from place(0, locked if "visible_side" in fixed else locked+[side])
                     if index == 0 and missing[:2] == ["hole","flange"] and len(missing)>2:
                         for flange in bank["flange"]:
                             if flange["end_mm"] < choice["start_mm"] or choice["end_mm"] < flange["start_mm"]:
                                 yield from place(2, occupied+[choice,flange])
+                    yield from place(index+1, occupied+[choice])
+
+    yield from place(0, locked if "visible_side" in fixed else locked+[side])
 
 
 def free_windows(bank, fixed, lo, hi, speed=30.):
