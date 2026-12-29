@@ -560,8 +560,15 @@ class FlangeScope(QDialog):
         from PySide6.QtWidgets import QHBoxLayout
         from ui.flange_result_dashboard import FlangeResultDashboard
         self.setWindowTitle("F6 · Flange Painting Simulation — Automatic Trajectory Result")
-        self.resize(1484,1060)
-        self.setMinimumSize(1180,840)
+        screen=self.screen()
+        if screen is not None:
+            available=screen.availableGeometry()
+            width=min(1484,max(900,available.width()-32))
+            height=min(1060,max(680,available.height()-48))
+        else:
+            width,height=1484,1060
+        self.setMinimumSize(min(1180,width),min(840,height))
+        self.resize(width,height)
         self.setSizeGripEnabled(True)
         self.setStyleSheet("""
             QDialog { background:#07131d; color:#edf5f8; }
