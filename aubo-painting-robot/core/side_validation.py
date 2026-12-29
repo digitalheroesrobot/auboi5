@@ -99,6 +99,9 @@ def kinematics(path,base,model,stop,progress):
         from Trajectory_Search import ranked
         routes=[q for q,_ in ranked(model,positions,rotations,path["time_s"],path["joint_limits"],stop)]
         if routes:
+            if "roll_family" in path:
+                from core.side_roll_search import families
+                routes.sort(key=lambda q: families(model,q[:1],stop)[0]!=path["roll_family"])
             return dict(ik_counts=np.full(len(positions),len(routes)),first_break=None,
                         jump_limit_deg=15.,continuous=True,joints_rad=routes[0],alternatives=routes[1:],
                         peak_step_deg=float(np.rad2deg(np.max(abs(np.diff(routes[0],axis=0))))))

@@ -57,3 +57,38 @@ class RollTests(unittest.TestCase):
             self.assertFalse(result["executable"])
             with self.assertRaises(ValueError):
                 scene_check(scene,np.eye(4),np.eye(4),dict(joints_rad=q,origin_x_mm=x),lambda:None)
+
+    def test_disjoint_families_cannot_supply_one_corridor(self):
+        from core.side_roll_search import corridors
+        def search(labels):
+            return list(corridors(np.zeros((3,6)),np.arange(3),np.zeros(3),
+                                  np.ones(3,bool),np.arange(3),np.array(labels),lambda:None))
+        self.assertFalse(search([1,2,1]))
+        self.assertEqual([row[0] for row in search([2,2,2])],[2])
+
+    def test_conveyor_placements(self):
+        from core.side_roll_search import placements
+        plan=dict(relative_speed=0,reference_s=(1,10),schedule=[dict(start_s=1,end_s=3)])
+        path=dict(time_s=np.arange(1.,4.),origin_x_mm=np.arange(1.,4.)*30,
+                  world_mm=np.ones((3,3)),spray_on=np.ones(3,bool))
+        options=list(placements(plan,path,30))
+        self.assertEqual(len(options),4)
+        for shifted,p in options:
+            np.testing.assert_allclose(p['origin_x_mm'],30*p['time_s'])
+            np.testing.assert_allclose(p['world_mm'][:,0]-p['origin_x_mm'],[ -29,-59,-89])
+            np.testing.assert_array_equal(p['world_mm'][:,1:],1)
+            np.testing.assert_array_equal(p['spray_on'],True)
+            row=shifted['schedule'][0]
+            np.testing.assert_allclose([row['start_s'],row['end_s']],p['time_s'][::2])
+            self.assertTrue(1<=row['start_s']<row['end_s']<=10)
+        self.assertEqual(plan['schedule'][0]['start_s'],1)
+        self.assertEqual(len(list(placements(dict(plan,relative_speed=1),path,30))),1)
+
+    def test_smoothed_collision_between_knots(self):
+        from core.side_roll_search import screen_curves
+        def screen(q,x):
+            np.testing.assert_allclose(x,np.repeat([0,15,30,60,90],2))
+            return ~((q[:,0]==1)&(x==60))
+        curves=[lambda t:np.zeros((len(t),6)),lambda t:np.ones((len(t),6))]
+        passed=screen_curves(curves,np.array([0.,1.,3.]),[0,30,90],np.array([0,2]),screen)
+        np.testing.assert_array_equal(passed,[True,False])

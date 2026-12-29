@@ -131,7 +131,7 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,view,event,pr
                     retries=CollisionRetries()
                     options=chain(options,retries.candidates(result["vertical"],speed,frame,base,
                                                              workspace,stop,progress,camera.surface))
-                    from core.side_roll_search import recover as recover_roll
+                    from core.side_roll_search import recover as recover_roll, placements
                     roll_queue=[]
                     tried_roll=set()
                     def with_roll_retries(original):
@@ -140,9 +140,12 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,view,event,pr
                             while roll_queue:
                                 plan,path,report=roll_queue.pop()
                                 try:
-                                    for proposal in recover_roll(path,report,frame,base,workspace,v,f,
-                                                                 robot_name,event,stop,progress):
-                                        yield dict(plan,contact_retry=True,order_change="MoveIt axial roll"),proposal
+                                    for shifted,trial_path in placements(plan,path,speed):
+                                        stop()
+                                        progress(f"[F6] Wrist search at X {trial_path['origin_x_mm'][0]:.2f} mm")
+                                        for proposal in recover_roll(trial_path,report,frame,base,workspace,v,f,
+                                                                     robot_name,event,stop,progress):
+                                            yield dict(shifted,contact_retry=True,order_change="MoveIt axial roll"),proposal
                                 except (ValueError,RuntimeError,OSError,ImportError) as exc:
                                     stop()
                                     progress(f"[F6] Roll proposal unavailable · {exc}")
@@ -174,7 +177,7 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,view,event,pr
                                 roll_queue.append((plan,candidate,six))
                         history.append(dict(schedule=index+1,seconds=float(plan["seconds"]),
                             strokes=len(plan["schedule"]),roll=plan.get("roll_offset_deg"),
-                            order=plan.get("order_change","original"),
+                            order=plan.get("order_change","original"),roll_family=candidate.get("roll_family"),
                             branch_retimed=plan.get("branch_retimed",False),
                             local_roll_deg=plan.get("local_roll_deg",0),
                             start_x_mm=float(candidate["origin_x_mm"][0]),
