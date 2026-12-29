@@ -512,7 +512,10 @@ def main():
             scene.valid_many=lambda qs:collision_requests(node,scene,scene.valid_client,scene.request,qs,stop)
             # The existing solver, exact FK checks, pose ordering and grid are
             # unchanged. Qualify the actual live model/device before CUDA.
-            if f_at3:
+            if "flange_regions" in request:
+                from core.flange_regions import live_regions
+                result=live_regions(scene,model,robot,product,request["flange_regions"],stop)
+            elif f_at3:
                 from core.side_validation import scene_check
                 from Aubo_Batch import connect
                 scene.f_batch=connect(scene)
