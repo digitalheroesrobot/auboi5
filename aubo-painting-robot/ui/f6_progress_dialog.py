@@ -21,7 +21,7 @@ _GROUP_TITLES = {
 _STATUS_LABELS = {
     "queued": "Queued",
     "running": "Running",
-    "candidate_ready": "Calculated · schedule pending",
+    "candidate_ready": "Calculated",
     "retrying": "Retrying",
     "checking": "Checking combined schedule",
     "complete": "Completed",
@@ -173,7 +173,7 @@ class _GroupPanel:
         elif status == "candidate_ready":
             self.progress.setRange(0, 100)
             self.progress.setValue(100)
-            self.progress.setFormat("Group calculation complete · combined schedule pending")
+            self.progress.setFormat("Group calculation complete · final merge pending")
         elif status == "checking":
             self.progress.setRange(0, 100)
             self.progress.setValue(100)
