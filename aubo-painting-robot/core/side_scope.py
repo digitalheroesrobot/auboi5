@@ -213,6 +213,9 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,view,event,pr
                             result["replay_error"]=six["replay_error"]
                         if "_at4" in six:
                             result["at4"]=six.pop("_at4")
+                            if six.get("saved_side_joints"):
+                                progress("[F6] Saved Side joints passed AT4 · keeping original conveyor clock")
+                                break
                             from core.side_speed import refinements,improve
                             from core.f6_retime import optimize
                             from D1_Vertical import limits

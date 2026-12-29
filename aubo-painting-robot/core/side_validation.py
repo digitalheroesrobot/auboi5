@@ -158,6 +158,34 @@ def _serial(scene,robot,frame,q,x,stop,*,early):
     return dict(executable=False,joint_names=scene.model["joints"],blocked=blocked,checked=i+1)
 
 
+def saved_solution(raw,path,base,model,stop):
+    """A saved joint vector is a candidate only after full pose agreement at every knot."""
+    from Compute_Backend import batch_poses_cpu
+    from core.side_motion import RESERVE_RAD
+    q=np.asarray(raw)
+    n=len(path["time_s"])
+    if q.shape!=(n,6) or n<2 or q.dtype.kind not in "fiu":
+        raise ValueError("expected six numeric joints at each knot")
+    q=q.astype(float,copy=False)
+    if (not np.isfinite(q).all() or np.any(q<model.lower+RESERVE_RAD)
+            or np.any(q>model.upper-RESERVE_RAD)):
+        raise ValueError("non-finite joints or insufficient joint reserve")
+    peak=float(np.max(np.abs(np.diff(q,axis=0))))
+    if peak>JUMP:
+        raise ValueError(f"joint step {np.rad2deg(peak):.3f} deg")
+    points,frames=batch_poses_cpu(model,q,stop)
+    xyz=(np.asarray(path["world_mm"])/1000-base[:3,3])@base[:3,:3]
+    target=base[:3,:3].T@Rotation.from_quat(path["world_quat_xyzw"]).as_matrix()
+    error=np.linalg.norm(points-xyz,axis=1)
+    rotation=np.linalg.norm(frames-target,axis=(1,2))
+    if (not np.isfinite(error).all() or not np.isfinite(rotation).all()
+            or error.max()>1e-6 or rotation.max()>1.5e-6):
+        raise ValueError(f"FK mismatch · max {1000*error.max():.5f} mm · rotation matrix error {rotation.max():.3g}")
+    return dict(saved_side_joints=True,continuous=True,first_break=None,
+                ik_counts=np.ones(n,int),jump_limit_deg=15.,joints_rad=q,
+                peak_step_deg=float(np.rad2deg(peak)))
+
+
 def _validate(path,frame,base,surface,profile,vertices,faces,name,event,stop,progress,*,motion,solution=None):
     from core.aubo_preview import load_model
     from core.aubo_atx import run_scan,validate_profile
@@ -187,6 +215,26 @@ def _validate(path,frame,base,surface,profile,vertices,faces,name,event,stop,pro
         model=AxialIK(spec["urdf"],spec["base"],spec["tip"],spec["joints"])
         from D1_Vertical import limits
         request=dict(path,joint_limits=limits(spec)) if path.get("rescheduled") else path
+        if solution is not None and "_side_joints" in solution:
+            try:
+                solution=saved_solution(solution["_side_joints"],path,base,model,stop)
+            except (ValueError,TypeError,OverflowError) as exc:
+                stop()
+                progress(f"[F6] Saved Side joints rejected · {exc} · solving IK")
+                solution=None
+            else:
+                progress(f"[F6] Saved Side FK passed at {len(path['time_s'])} knots · checking AT2–AT4")
+        if solution is not None and "_failed_side" in solution:
+            failed=solution["_failed_side"]
+            solution=kinematics(request,base,model,stop,progress)
+            if solution["continuous"]:
+                routes=[solution["joints_rad"],*solution.get("alternatives",[])]
+                routes=[q for q in routes if not np.allclose(q,failed["joints_rad"],rtol=0,atol=1e-10)]
+                if not routes:
+                    progress("[F6] No distinct IK branch on the saved clock")
+                    return dict(failed,_no_alternative=True)
+                solution=dict(solution,joints_rad=routes[0],alternatives=routes[1:],
+                              peak_step_deg=float(np.rad2deg(np.max(abs(np.diff(routes[0],axis=0))))))
         out.update(solution if solution is not None else kinematics(request,base,model,stop,progress))
         stages["6-3"]=bool(np.all(out["ik_counts"]>0))
         stages["6-4"]=bool(out["continuous"] and out["peak_step_deg"]<=15.+1e-8)
@@ -286,13 +334,19 @@ def _validate(path,frame,base,surface,profile,vertices,faces,name,event,stop,pro
 
 def validate(path,frame,base,surface,profile,vertices,faces,name,event,stop,progress,*,motion,finalize=None):
     """Try each eligible IK branch through the requested final validation."""
-    solution=None
+    raw=path.pop("_side_joints",None)
+    solution={"_side_joints":raw} if raw is not None else None
+    budget=8
     final_rejection=None
     history=[]
-    for attempt in range(8):
+    for attempt in range(9):
+        if attempt>=budget:
+            break
         stop()
         out=_validate(path,frame,base,surface,profile,vertices,faces,name,event,stop,progress,
                       motion=motion,solution=solution)
+        if out.pop("_no_alternative",False):
+            return out
         pending=out.pop("_pending",[])
         out["branches_checked"]=attempt+1
         history.append(dict(cause=out.get("collision_cause"),checked=out.get("checked_samples"),
@@ -317,10 +371,18 @@ def validate(path,frame,base,surface,profile,vertices,faces,name,event,stop,prog
                 out["stages"]["6-9"]=True
                 progress("[F AT4] PASS · replay verified")
                 return out
+        if (out.get("saved_side_joints") and out["scene"]!="UNAVAILABLE"
+                and not out["gun_collision"].any() and path["met"]):
+            budget=9  # The saved trial must not consume a normal IK branch.
+            history[-1]["saved_side_joints"]=True
+            reason=out.get("replay_error") or out.get("collision_cause") or out["scene"]
+            progress(f"[F6] Saved Side validation failed · {reason} · solving alternative IK")
+            solution={"_failed_side":out}
+            continue
         if (not pending or out["scene"]=="UNAVAILABLE"
                 or out["gun_collision"].any() or not path["met"]):
             break
-        if attempt<7:
+        if attempt+1<budget:
             progress(f"[F] Trying IK branch {attempt+2} on the same conveyor clock")
         prioritize(pending,out)
         solution=dict(continuous=True,first_break=None,ik_counts=out["ik_counts"],

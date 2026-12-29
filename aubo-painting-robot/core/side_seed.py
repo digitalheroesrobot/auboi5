@@ -1,4 +1,4 @@
-"""Reuse product-locked stroke geometry only. Never restore a validation result."""
+"""Reuse product-locked geometry and proposed joints, never a certificate."""
 import json
 import numpy as np
 from scipy.spatial.transform import Rotation
@@ -16,8 +16,7 @@ def snapshot(result, frame):
 
 def read_seed(filename):
     with np.load(filename,allow_pickle=False) as archive:
-        # A proposal supplies strokes only. Rebuild them on the active clock,
-        # remeasure coverage and solve fresh IK, even when preview joints exist.
+        # Rebuild on the active clock. Joint hints only survive a matching preview.
         if "side_stroke_proposal_v1" in archive:
             source=json.loads(str(archive["side_stroke_proposal_v1"]))
             if not isinstance(source,dict) or not isinstance(source.get("schedule"),list) or not source["schedule"]:
@@ -26,14 +25,23 @@ def read_seed(filename):
             if "display_mm" in archive:
                 source["_preview"]={k:archive[k] for k in
                     ("time_s","origin_x_mm","world_mm","display_mm","world_quat_xyzw","transfer","spray_on")}
+                if "joints_rad" in archive:
+                    try:
+                        source["_preview"]["_side_joints"]=archive["joints_rad"]
+                    except ValueError:
+                        pass  # Unreadable optional hint. Keep the ordinary IK route.
             return archive["product"],source,np.empty((0,4))
         report=json.loads(str(archive["six_json"]))
         if not report.get("passed") or not report["stages"].get("6-9"):
             raise ValueError("Choose a successful side inspection with AT4 replay")
         cycle=json.loads(str(archive["cycle_json"]))
         cycle.pop("_preview",None)
-        return (archive["product"],cycle,
-                np.asarray(json.loads(str(archive["trajectory_json"]))["world_quat_xyzw"],float))
+        raw=json.loads(str(archive["trajectory_json"]))
+        keys=("time_s","origin_x_mm","world_mm","display_mm","world_quat_xyzw","transfer","spray_on")
+        if report.get("joints_rad") is not None and all(k in raw for k in keys):
+            cycle["_preview"]={k:np.asarray(raw[k]) for k in keys}
+            cycle["_preview"]["_side_joints"]=report["joints_rad"]
+        return archive["product"],cycle,np.asarray(raw["world_quat_xyzw"],float)
 
 
 def _matching_preview(raw,path,frame,speed,world_x0):
@@ -70,7 +78,9 @@ def reassess(seed,data,vertices,faces,frame,surface,cone,stop):
     offset[0]=0.
     shift=offset-1000*old[:3,3]
     items=[]
-    for item in source.get("seed_schedule",source["schedule"]):
+    matching=isinstance(seed,str) and "_preview" in source and np.allclose(old,frame,rtol=0,atol=1e-8)
+    rows=source["schedule"] if matching else source.get("seed_schedule",source["schedule"])
+    for item in rows:
         r=item["section"]
         if not np.isfinite(float(item["offset_x"])) or not isinstance(item["index"],int) or not isinstance(item["up"],bool):
             raise ValueError("Invalid stroke index or direction")
@@ -101,7 +111,7 @@ def reassess(seed,data,vertices,faces,frame,surface,cone,stop):
     if q.shape==quat.shape and np.allclose(Rotation.from_quat(q).as_matrix()[:,:,2],
                                           Rotation.from_quat(quat).as_matrix()[:,:,2],atol=1e-7):
         path["world_quat_xyzw"]=Rotation.from_quat(quat).as_quat()
-    if isinstance(seed,str) and "_preview" in source and np.allclose(old,frame,rtol=0,atol=1e-8):
+    if matching:
         try:
             path=_matching_preview(source["_preview"],path,frame,speed,plan["world_x0"])
         except (ValueError,TypeError,IndexError):

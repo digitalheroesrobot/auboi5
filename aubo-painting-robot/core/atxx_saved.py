@@ -53,7 +53,7 @@ def prepare_side(ctx, mask, work, progress):
         if preview:
             from core.side_seed import read_seed
             read_seed(name)
-            detail = "unverified stroke preview · rechecking coverage and solving IK"
+            detail = "unverified preview · checking coverage and saved joints before IK"
         else:
             read_path(name, "visible_side", ctx, mask, work["visible_side"][0])
             return ctx
@@ -134,6 +134,8 @@ def read_path(filename, kind, ctx, mask, selected):
             return _replan_clock(path,z["atxx_proposed_x_mm"],ctx["product"],motion)
         if changed:
             raise SideSelectionChanged(changed)
+        if kind == "visible_side" and report.get("joints_rad") is not None:
+            path["_side_joints"] = report["joints_rad"]
         return path
 
 
@@ -165,7 +167,7 @@ def validate_side(path, vertices, faces, profile, frame, base, config, robot, ev
     from core.side_validation import clearance, validate
     root = Path(__file__).resolve().parents[2]
     surface = VTKSurface(vertices, faces, profile, 1., solid_gun=True)
-    progress("ATXX · saved side path · checking CAD, IK, AT2–AT4")
+    progress("ATXX · saved side path · checking CAD, saved joints and AT2–AT4")
     clearance(path, frame, surface, stop)
     def finish(report):
         spec, _ = load_model(root)
