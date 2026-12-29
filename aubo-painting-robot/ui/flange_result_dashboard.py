@@ -146,25 +146,22 @@ def flange_stage_statuses(data):
 
     spray = np.asarray(path.get("spray_on", []))
     clock = np.asarray(path.get("time_s", []))
-    if spray.size:
-        if spray.dtype != np.bool_ or spray.ndim != 1 or spray.shape != clock.shape:
-            spray_state = "FAIL"
-            spray_detail = "Spray-state samples do not match the trajectory clock."
-        elif spray.all():
-            spray_state = "PASS"
-            spray_detail = "Spray remained ON for every trajectory sample."
-        else:
-            spray_state = "FAIL"
-            spray_detail = f"Spray OFF detected at {int(np.count_nonzero(~spray))} trajectory samples."
-    elif stages.get("6-8") is True:
-        spray_state = "PASS"
-        spray_detail = "Continuous-spray validation passed."
-    elif stages.get("6-8") is False:
+    spray_stage = stages.get("6-8")
+    if spray.size and (spray.dtype != np.bool_ or spray.ndim != 1 or spray.shape != clock.shape):
+        spray_state = "FAIL"
+        spray_detail = "Spray-state samples do not match the trajectory clock."
+    elif spray.size and not spray.all():
+        spray_state = "FAIL"
+        spray_detail = f"Spray OFF detected at {int(np.count_nonzero(~spray))} trajectory samples."
+    elif spray_stage is False:
         spray_state = "FAIL"
         spray_detail = "Continuous-spray validation failed."
+    elif spray_stage is True:
+        spray_state = "PASS"
+        spray_detail = "Spray remained ON for the complete validated trajectory."
     else:
         spray_state = "NOT_REACHED"
-        spray_detail = "Continuous-spray validation was not reached."
+        spray_detail = "The continuous-spray validation stage was not reached."
 
     return [
         ("AT2", at2_state, at2_detail),
