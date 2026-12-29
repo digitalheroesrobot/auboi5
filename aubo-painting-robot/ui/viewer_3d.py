@@ -4987,6 +4987,8 @@ class ProductViewer(QWidget):
             raise RuntimeError("Surfaces have not been loaded.")
         if patch_id is not None:
             patch_id=int(patch_id)
+            if patch_id < 0:
+                raise ValueError("Excluded small CAD fragments are not selectable painting surfaces.")
             if not np.any(self.patch_labels==patch_id):
                 raise ValueError(f"Surface {patch_id} does not exist.")
         changed=self.selected_patch_id!=patch_id or getattr(self,"_selected_surface_group",None) is not None
@@ -12540,6 +12542,7 @@ class ProductViewer(QWidget):
         return sorted(
             int(patch_id)
             for patch_id in np.unique(self.patch_labels)
+            if int(patch_id) >= 0
         )
 
     def show_surface_classification(self, mesh, labels):
@@ -14878,6 +14881,7 @@ class ProductViewer(QWidget):
                                  dtype=np.uint8)
                 _,inverse=np.unique(self.patch_labels,return_inverse=True)
                 base=palette[inverse.reshape(-1)%len(palette)]
+                base[self.patch_labels < 0] = [101,108,115]
             self._surface_selection_base_rgb=base
             if getattr(self,"_surface_robot_assignments",None) is not None:
                 from core.painting_geometry import robot_area_colors
