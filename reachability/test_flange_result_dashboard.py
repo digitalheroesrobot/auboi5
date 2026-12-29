@@ -2,7 +2,7 @@
 import unittest
 import numpy as np
 
-from ui.flange_result_dashboard import trajectory_segment_speeds, quaternion_z_axes
+from ui.flange_result_dashboard import trajectory_segment_profile, trajectory_segment_speeds, quaternion_z_axes
 
 
 class FlangeResultDashboardDataTests(unittest.TestCase):
@@ -10,15 +10,39 @@ class FlangeResultDashboardDataTests(unittest.TestCase):
         path = {
             "display_mm": np.array([[0., 0., 0.], [3., 0., 0.], [3., 4., 0.]]),
             "time_s": np.array([10., 11., 13.]),
+            "origin_x_mm": np.array([100., 110., 130.]),
         }
+        x_positions, speeds = trajectory_segment_profile(path)
+        np.testing.assert_allclose(x_positions, [105.0, 120.0])
+        np.testing.assert_allclose(speeds, [3.0, 2.0])
         np.testing.assert_allclose(trajectory_segment_speeds(path), [3.0, 2.0])
 
     def test_invalid_or_zero_duration_intervals_are_ignored(self):
         path = {
             "display_mm": np.array([[0., 0., 0.], [1., 0., 0.], [3., 0., 0.]]),
             "time_s": np.array([0., 0., 1.]),
+            "origin_x_mm": np.array([200., 201., 203.]),
         }
         np.testing.assert_allclose(trajectory_segment_speeds(path), [2.0])
+
+    def test_x_profile_uses_midpoint_product_position_for_each_interval(self):
+        path = {
+            "display_mm": np.array([[0., 0., 0.], [0., 2., 0.], [0., 5., 0.]]),
+            "time_s": np.array([0., 1., 2.]),
+            "origin_x_mm": np.array([800., 810., 830.]),
+        }
+        x_positions, speeds = trajectory_segment_profile(path)
+        np.testing.assert_allclose(x_positions, [805., 820.])
+        np.testing.assert_allclose(speeds, [2., 3.])
+
+    def test_missing_product_x_data_returns_empty_profile(self):
+        path = {
+            "display_mm": np.array([[0., 0., 0.], [1., 0., 0.]]),
+            "time_s": np.array([0., 1.]),
+        }
+        x_positions, speeds = trajectory_segment_profile(path)
+        self.assertEqual(x_positions.size, 0)
+        self.assertEqual(speeds.size, 0)
 
     def test_tool_positive_z_axis_is_used_for_spray_posture(self):
         # 180 degrees about X: tool +Z points toward world -Z / the surface.
