@@ -3,7 +3,11 @@ import unittest
 import numpy as np
 import trimesh
 
-from core.geometry_analyzer import analyze_geometry, filter_small_surface_patches
+from core.geometry_analyzer import (
+    analyze_geometry,
+    filter_small_surface_patches,
+    restore_pre_filter_patch_labels,
+)
 from stages.stage2_surface_identification import FACE_EXCLUDED, identify_paintable_surfaces
 from core.painting_geometry import (
     classify_painting_geometry,
@@ -31,6 +35,7 @@ class SmallPatchFilterTests(unittest.TestCase):
         self.assertEqual(report["excluded_face_count"], 1)
         self.assertEqual(report["excluded_patch_ids"], [1])
         self.assertEqual(report["preserved_small_patch_ids"], [2])
+        self.assertEqual(report["excluded_patches"][0]["face_indices"], [2])
 
     def test_largest_patch_is_retained_when_all_patches_are_below_threshold(self):
         labels = np.array([0, 1, 1], dtype=np.int32)
@@ -70,6 +75,20 @@ class SmallPatchFilterTests(unittest.TestCase):
         )
         colors = face_type_colors(labels, catalogue)
         np.testing.assert_array_equal(colors[0], [101, 108, 115])
+
+    def test_original_patch_labels_can_be_reconstructed_for_saved_setting_migration(self):
+        filtered = np.array([0, -1, 2, -1], dtype=np.int32)
+        excluded = [
+            {"patch_id": 1, "face_indices": [1]},
+            {"patch_id": 3, "face_indices": [3]},
+        ]
+
+        restored = restore_pre_filter_patch_labels(filtered, excluded)
+
+        np.testing.assert_array_equal(restored, [0, 1, 2, 3])
+        self.assertIsNone(
+            restore_pre_filter_patch_labels(filtered, [{"patch_id": 1, "face_indices": [1]}])
+        )
 
     def test_catalogue_pruning_removes_only_excluded_ids_and_keeps_links_valid(self):
         catalogue = {
