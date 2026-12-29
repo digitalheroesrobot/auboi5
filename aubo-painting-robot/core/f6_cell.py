@@ -13,7 +13,7 @@ import numpy as np
 from core.aubo_workplace import STATIONS
 from core.at4_merge import merge_at4_pairs, _read_pair, _number
 from core.cell_plan import measurement
-from core.f6_regions import run, GROUP
+from core.f6_groups import run_method, GROUP
 from core.painting_geometry import robot_painting_mask
 
 
@@ -56,18 +56,18 @@ def analyse_method(ctx, robot, mask, kind, selected, views, event, progress):
         from core.side_scope import analyse
     else:
         raise ValueError(f"Unknown F6 surface {kind}")
-    return run(analyse, kind, views if kind == "large_opening" else None,
+    return run_method(kind, selected, analyse,
                ctx["vertices"], ctx["faces"], ctx["labels"], mask, selected,
                dict.fromkeys(selected, kind), ctx["profile"],
                None if kind == "visible_side" else ctx["spacing"], event, progress,
                product=ctx["product"], robot_base=ctx["bases"][robot],
-               vertical_config=ctx["vertical_config"], robot_name=robot, cell_plan=ctx["plan"])
+               vertical_config=ctx["vertical_config"], robot_name=robot)
 
 
 def station(ctx, robot, job, folder, event, progress):
     mask, methods = job
     speed = ctx["vertical_config"][0]["workspace_conveyor_speed_mm_s"]
-    paths, records, phases = [], [], {}
+    paths, records = [], []
     with TemporaryDirectory(dir=folder) as tmp:
         for kind, (selected, views) in methods.items():
             if event.is_set():
@@ -79,7 +79,6 @@ def station(ctx, robot, job, folder, event, progress):
                 reason = result.get("reason") or (result.get("six") or {}).get("error") or (result.get("six") or {}).get("scene")
                 raise ValueError(f"{kind}: {reason or 'No verified AT4 replay'}")
             records.append(record)
-            phases[kind] = result["phase2"]
             csv, joints, _ = result["at4"]["_export_payload"]
             path = Path(tmp) / (kind + ".csv")
             path.write_bytes(csv)
@@ -106,7 +105,7 @@ def station(ctx, robot, job, folder, event, progress):
         group_id=np.array([r["group_id"] for r in rows], int),
         tcp_xyz_quat_xyzw=np.array([[r[k] for k in ("x","y","z","qx","qy","qz","qw")]
                                     for r in rows], float),
-        phase2_json=json.dumps(phases, default=lambda a: a.tolist()))
+        group_summary_json=json.dumps(records, default=lambda a: a.tolist()))
     return records
 
 
