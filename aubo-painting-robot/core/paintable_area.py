@@ -41,6 +41,14 @@ def summarize(ids, patches, weights, checks):
 
 
 def inspect_selection(ctx, data, x_mm, event, progress):
+    return inspect_positions(ctx,data,[x_mm],event,progress)[0]
+
+
+def inspect_positions(ctx, data, positions, event, progress):
+    """One immutable product-local CAD calculation per sampling resolution."""
+    positions = [float(x) for x in positions]
+    if not positions or not np.isfinite(positions).all():
+        raise ValueError("Missing or invalid product X")
     from core.fast_paint_coverage import VTKSurface, _triangle_samples
     from core.aubo_atx import run_scan, validate_profile
 
@@ -60,7 +68,7 @@ def inspect_selection(ctx, data, x_mm, event, progress):
     if target.shape != (len(f),) or not target.any():
         raise ValueError("Select allowed surfaces")
     product = _pose(ctx["product"]).copy()
-    product[0, 3] = x_mm / 1000.
+    product[0, 3] = positions[0] / 1000.
     base = _pose(data["robot_base"])
     progress("Sampling selected surfaces…")
     points, ids, weights, cross, areas = _triangle_samples(
@@ -81,13 +89,25 @@ def inspect_selection(ctx, data, x_mm, event, progress):
     stop()
     request = dict(product=product.tolist(), robot=base.tolist(), robot_name=data["robot_name"],
                    flange_regions=dict(rows=rows, distance=distance))
+    if len(positions)>1:
+        request["flange_regions"]["stations_mm"] = positions
     result = run_scan(request, v, f, Path(__file__).resolve().parents[2]/"reachability",
                       event, progress)
     stop()
-    checks = result["checks"]
-    report = summarize(ids, labels[ids], weights, checks)
-    report.update(product=product, robot_base=base, robot_name=data["robot_name"],
-                  model_sha256=result["robot_model_sha256"], workplace_sha256=result["workplace_sha256"],
-                  joint_names=result["joint_names"], standoff_mm=distance, normals=normals,
-                  points_mm=points, passed_points_mm=points[report["passed"]])
-    return product, points, checks, report
+    stations = (result["stations"] if len(positions)>1 else
+                [dict(x_mm=positions[0],checks=result["checks"])])
+    if [s["x_mm"] for s in stations] != positions:
+        raise RuntimeError("Incomplete or misordered F6 station assessment")
+    reports = []
+    for station in stations:
+        stop()
+        pose = product.copy()
+        pose[0,3] = station["x_mm"]/1000.
+        checks = station["checks"]
+        report = summarize(ids, labels[ids], weights, checks)
+        report.update(product=pose, robot_base=base, robot_name=data["robot_name"],
+                      model_sha256=result["robot_model_sha256"], workplace_sha256=result["workplace_sha256"],
+                      joint_names=result["joint_names"], standoff_mm=distance, normals=normals,
+                      points_mm=points, passed_points_mm=points[report["passed"]])
+        reports.append((pose,points,checks,report))
+    return reports

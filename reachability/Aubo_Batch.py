@@ -103,3 +103,31 @@ def check_at4(points,axis,service,serial,stop):
             if bool(flags[i])!=reference:
                 raise RuntimeError(f"AT4 batch/serial MoveIt disagreement at X={position:.9f}m")
     return flags
+
+
+def check_station(scene, service, q, stop):
+    """All joint candidates see the same product pose; no conveyor displacement."""
+    stop()
+    if q.ndim != 2 or q.shape[1] != 6 or not 0 < len(q) <= SIZE or not np.isfinite(q).all():
+        raise ValueError("Invalid F6 station batch")
+    if service is None or len(q) <= 2:
+        flags = []
+        for row in q:
+            stop()
+            flags.append(scene.valid(row))
+        return flags
+    first = scene.valid(q[0])
+    stop()
+    flags, workers = service(q, np.zeros((len(q), 3)))
+    stop()
+    flags = np.asarray(flags)
+    if (flags.shape != (len(q),) or flags.dtype.kind not in "iu"
+            or not np.isin(flags, [0,1]).all() or type(workers) is not int
+            or not 1 <= workers <= min(4,len(q))):
+        raise RuntimeError("Incomplete or malformed F6 MoveIt batch")
+    compare = os.environ.get("AUBO_AT3_COMPARE") == "1"
+    for i in (range(len(q)) if compare else (0,len(q)-1)):
+        stop()
+        if bool(flags[i]) != (first if i == 0 else scene.valid(q[i])):
+            raise RuntimeError(f"F6 batch/serial MoveIt disagreement at candidate {i+1}")
+    return flags

@@ -513,8 +513,13 @@ def main():
             # The existing solver, exact FK checks, pose ordering and grid are
             # unchanged. Qualify the actual live model/device before CUDA.
             if "flange_regions" in request:
-                from core.flange_regions import live_regions
-                result=live_regions(scene,model,robot,product,request["flange_regions"],stop)
+                from core.flange_regions import scan_stations
+                from Aubo_Batch import connect
+                batch=connect(scene,stage="F6 regions")
+                if batch is not None:
+                    print("[F6 regions] Verified MoveIt batch checks enabled",flush=True)
+                result=scan_stations(scene,model,robot,product,request["flange_regions"],
+                                     stop,batch,get_backend())
             elif f_at3:
                 from core.side_validation import scene_check
                 from Aubo_Batch import connect

@@ -73,11 +73,11 @@ class TestRegions(unittest.TestCase):
             if not data["allowed"][1]:
                 for key in ("points_mm","face_ids","normals","patch_ids","weights_mm2","passed"):
                     r[key]=r[key][:2]
-            return None,None,None,r
+            return [(None,None,None,r) for _ in x]
         def analyse(*args,**kwargs):
             self.assertIsNotNone(current.get())
             return dict(status="FLANGE_INSPECTION")
-        with patch("core.paintable_area.inspect_selection",inspect):
+        with patch("core.paintable_area.inspect_positions",inspect):
             result=run(analyse,"flange",None,V,F,np.array([1,2]),np.ones(2,bool),{1,2},{},
                 dict(spray_cone_angle_deg=60),5.,Event(),lambda _:None,product=np.eye(4),
                 robot_base=np.eye(4),vertical_config=(M,100,300),robot_name="robot2")

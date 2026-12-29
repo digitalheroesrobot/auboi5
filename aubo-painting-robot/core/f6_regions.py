@@ -41,12 +41,10 @@ def merge(scans):
 
 
 def assess(ctx,data,positions,event,progress):
-    from core.paintable_area import inspect_selection
+    from core.paintable_area import inspect_positions
     def scan(config):
-        reports=[]
-        for x in positions:
-            progress(f"[F6] {config['robot_name']} · Phase 1 at product X {x:.1f} mm")
-            reports.append(inspect_selection(ctx,config,x,event,progress)[3])
+        progress(f"[F6] {config['robot_name']} · Phase 1 at {len(positions)} stations")
+        reports=[entry[3] for entry in inspect_positions(ctx,config,positions,event,progress)]
         return reports[0],merge(reports)
     r,ok=scan(data)
     ids=r["face_ids"]

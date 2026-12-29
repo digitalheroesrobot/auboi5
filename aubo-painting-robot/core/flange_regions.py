@@ -52,32 +52,50 @@ def visible_axes(point, directions, distance, surface, stop):
 
 def solve_point(point, normal, axes, distance, product, base, ik, seeds,
                 scene_check, stop, failures):
+    worker = _candidates(point, normal, axes, distance, product, base, ik, seeds,
+                         stop, failures, scene_check is not None)
+    verdict = None
+    while True:
+        try:
+            q = worker.send(verdict)
+        except StopIteration as done:
+            return done.value
+        verdict = scene_check(product, q)
+
+
+def _candidates(point, normal, axes, distance, product, base, ik, seeds,
+                stop, failures, check=True, proposal=None):
+    """Suspend only at collision checks. Resume each row in its own seed order."""
     local = np.linalg.inv(_pose(base)) @ _pose(product)
     rotation = local[:3, :3]
     target = rotation @ (point / 1000.) + local[:3, 3]
     facing = float(-(rotation @ normal) @ target / max(np.linalg.norm(target), 1e-12))
     result = dict(facing=facing, failures=failures, status="unresolved")
-    for axis in axes:
+    for index, axis in enumerate(axes):
         nozzle = point - distance * axis
         position = rotation @ (nozzle / 1000.) + local[:3, 3]
         orientation = _frame(rotation @ axis)
-        for seed in seeds:
+        # Optional additional start. A failed proposal never displaces a
+        # baseline seed or changes its diagnostic counts.
+        warm = index == 0 and proposal is not None
+        for i, seed in enumerate([proposal, *seeds] if warm else seeds):
+            extra = warm and i == 0
             stop()
             solution = ik.solve(position, orientation, seed)
             if solution is None:
-                failures["ik"] += 1
+                if not extra: failures["ik"] += 1
                 continue
             q = np.asarray(solution[0])
             margin = np.minimum(q - ik.lower, ik.upper - q)
             if not np.isfinite(margin).all() or margin.min() < 0:
-                failures["limits"] += 1
+                if not extra: failures["limits"] += 1
                 continue
-            if scene_check is not None:
-                verdict = scene_check(product, q)
+            if check:
+                verdict = yield q
                 if isinstance(verdict, str) or not verdict:
-                    failures[verdict or "scene"] += 1
+                    if not extra: failures[verdict or "scene"] += 1
                     continue
-            result.update(status="ik_only" if scene_check is None else "point_pass",
+            result.update(status="ik_only" if not check else "point_pass",
                           q_rad=q.tolist(), margin_rad=float(margin.min()),
                           nozzle_mm=nozzle.tolist(), axis=axis.tolist())
             return result
@@ -124,29 +142,96 @@ def analyze_back_regions(vertices, faces, labels, allowed, selected, profile,
     return dict(robot=robot_name, executable=False, samples=samples)
 
 
-def live_regions(scene, model, robot, product, payload, stop):
-    """Called under the ATX scene lock. All samples share one product pose."""
+def _warm_starts(rows, distance, local, model, seeds, backend, stop):
+    """Try qualified device proposals only. AxialIK.solve still certifies FK on CPU."""
+    if backend is None or backend.cp is None or not seeds:
+        return {}
+    from Compute_Backend import axial_gpu_seed_batch, batch_poses_cpu
+    indices = [i for i,row in enumerate(rows) if len(row["axes"])]
+    if len(indices) < 8:
+        return {}
+    rotation = local[:3,:3]
+    axes = np.array([rows[i]["axes"][0] for i in indices])
+    tips = np.array([rows[i]["point"] for i in indices]) - distance*axes
+    goals = (tips/1000.) @ rotation.T + local[:3,3]
+    frames = np.array([_frame(rotation @ axis) for axis in axes])
+    initial = np.repeat(np.asarray(seeds[:1],float), len(indices), axis=0)
+    proposed = axial_gpu_seed_batch(model, goals, frames, initial, backend, stop)
+    if not len(proposed):
+        return {}
+    q = np.asarray(proposed,float)
+    if q.shape != initial.shape or not np.isfinite(q).all():
+        return {}
+    # Discard poor starts before spending a nonlinear CPU solve on them.
+    pos, rot = batch_poses_cpu(model, q, stop)
+    close = ((np.linalg.norm(pos-goals,axis=1) <= .001) &
+             (np.linalg.norm(rot[:,:,2]-frames[:,:,2],axis=1) <= .01))
+    return {i:seed for i,seed,ok in zip(indices,q,close) if ok}
+
+
+def live_regions(scene, model, robot, product, payload, stop, *, batch=None, backend=None):
+    """Batch independent rows at one exact, verified CAD placement."""
+    from Aubo_Batch import SIZE, check_station
     stop()
-    scene.place(np.linalg.inv(robot) @ product)
+    local = np.linalg.inv(_pose(robot)) @ _pose(product)
+    scene.place(local)
     seeds = list(model.seeds(scene.arm, 3))
-
-    def check(_, q):
-        if not scene.waypoint_wall_clear(q):
-            return "wall"
-        if scene.valid(q):
-            return True
-        return scene.collision_cause(q) or "scene"
-
-    checks = []
-    for i, row in enumerate(payload["rows"]):
+    rows = payload["rows"]
+    distance = payload["distance"]
+    checks = [None]*len(rows)
+    for begin in range(0,len(rows),SIZE):
         stop()
-        if i % 10 == 0:
-            print(f"[F6 regions] MoveIt {i}/{len(payload['rows'])}", flush=True)
-        checks.append(solve_point(np.array(row["point"]), np.array(row["normal"]),
-                                  np.array(row["axes"]), payload["distance"], product,
-                                  robot, model, seeds, check, stop, Counter(row["failures"])))
+        chunk = rows[begin:begin+SIZE]
+        starts = _warm_starts(chunk,distance,local,model,seeds,backend,stop)
+        pending = []
+        for i,row in enumerate(chunk):
+            worker = _candidates(np.array(row["point"]),np.array(row["normal"]),
+                                 np.array(row["axes"]),distance,product,robot,model,seeds,
+                                 stop,Counter(row["failures"]),proposal=starts.get(i))
+            pending.append((begin+i,worker,None))
+        while pending:
+            active = []
+            joints = []
+            for i,worker,verdict in pending:
+                stop()
+                try:
+                    q = worker.send(verdict)
+                    while not scene.waypoint_wall_clear(q):
+                        stop()
+                        q = worker.send("wall")
+                except StopIteration as done:
+                    checks[i] = done.value
+                    continue
+                active.append((i,worker))
+                joints.append(q)
+            pending = []
+            if joints:
+                flags = check_station(scene,batch,np.asarray(joints),stop)
+                for (i,worker),q,ok in zip(active,joints,flags):
+                    stop()
+                    verdict = True if ok else (scene.collision_cause(q) or "scene")
+                    pending.append((i,worker,verdict))
+        print(f"[F6 regions] MoveIt {begin+len(chunk)}/{len(rows)} · CUDA starts {len(starts)}",flush=True)
+    stop()
     scene.verify()
-    return dict(executable=False, joint_names=scene.model["joints"], checks=checks)
+    return dict(executable=False,joint_names=scene.model["joints"],checks=checks)
+
+
+def scan_stations(scene,model,robot,product,payload,stop,batch,backend):
+    positions = payload.get("stations_mm")
+    if positions is None:
+        return live_regions(scene,model,robot,product,payload,stop,batch=batch,backend=backend)
+    if not positions or not np.isfinite(positions).all():
+        raise ValueError("Invalid F6 station positions")
+    results = []
+    for x in positions:
+        stop()
+        pose = product.copy()
+        pose[0,3] = x/1000.
+        print(f"[F6 regions] Assessing X {x:.3f} mm",flush=True)
+        report = live_regions(scene,model,robot,pose,payload,stop,batch=batch,backend=backend)
+        results.append(dict(x_mm=x,checks=report["checks"]))
+    return dict(executable=False,joint_names=scene.model["joints"],stations=results)
 
 
 def inspect_regions(ctx, data, x_mm, event, progress):
