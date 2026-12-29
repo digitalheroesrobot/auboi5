@@ -139,9 +139,15 @@ def classify_painting_geometry(vertices_mm,faces,labels,patches,world_vertical=(
     tri=v[f]; cross=np.cross(tri[:,1]-tri[:,0],tri[:,2]-tri[:,0]); norms=np.linalg.norm(cross,axis=1)
     tol=max(float(np.linalg.norm(np.ptp(v,axis=0)))*1e-9,1e-7)
     report={int(p['patch_id']):p for p in patches}
-    order=np.argsort(labels,kind='stable'); splits=np.flatnonzero(np.diff(labels[order]))+1
     records=[]
-    for ids in np.split(order,splits):
+    valid_order=np.flatnonzero(labels>=0)
+    if len(valid_order):
+        order=valid_order[np.argsort(labels[valid_order],kind='stable')]
+        splits=np.flatnonzero(np.diff(labels[order]))+1
+        patch_groups=np.split(order,splits)
+    else:
+        patch_groups=[]
+    for ids in patch_groups:
         if not len(ids):continue
         pid=int(labels[ids[0]]);p=report.get(pid,{})
         record=dict(patch_id=pid,type='side_surface',recommended_method=DEFAULT_SURFACE,face_count=int(len(ids)),reason='Default Curved Surface')
@@ -226,6 +232,9 @@ def face_type_colors(labels,catalogue):
     unique,inverse=np.unique(labels,return_inverse=True)
     palette=np.empty((len(unique),3),np.uint8)
     for j,k in enumerate(unique):
+        if int(k)<0:
+            palette[j]=[101,108,115]
+            continue
         h=colors.get(int(k),fallback);palette[j]=[int(h[i:i+2],16) for i in (1,3,5)]
     return palette[inverse]
 
