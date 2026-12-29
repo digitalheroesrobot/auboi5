@@ -66,6 +66,27 @@ def prepare_side(ctx, mask, work, progress):
     return dict(ctx, atxx_files=remaining, atxx_side_seed=str(name) if preview else None)
 
 
+OPENING_SET = frozenset(("large_opening", "hole", "flange"))
+
+
+def opening_conflict(files):
+    """Suggest placement from saved clocks only. Workers still validate every path."""
+    if set(files) != OPENING_SET:
+        return ""
+    windows = []
+    for kind, filename in files.items():
+        with np.load(filename, allow_pickle=False) as z:
+            raw = json.loads(str(z["trajectory_json"]))
+            x = np.asarray(z["atxx_proposed_x_mm"] if "atxx_proposed_x_mm" in z
+                           else raw["origin_x_mm"], dtype=float)
+        if x.ndim != 1 or len(x) < 2 or not np.isfinite(x).all() or np.any(np.diff(x) <= 0):
+            raise ValueError(f"Invalid {kind} conveyor clock")
+        windows.append((x[0], x[-1], kind))
+    windows.sort()
+    return ", ".join(f"{a[2]} / {b[2]}" for i, a in enumerate(windows)
+                     for b in windows[i+1:] if b[0] <= a[1])
+
+
 def opening_views(ctx, mask, selected):
     """Reuse only the product-local entrance choice, never a saved robot pose."""
     name = ctx["atxx_files"]["large_opening"]

@@ -4,6 +4,7 @@ from functools import partial
 from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QGridLayout,
                                QLabel, QPushButton)
 from core.f6_groups import GROUP
+from core.atxx_saved import OPENING_SET, opening_conflict
 from core.f6_surfaces import SURFACES
 
 
@@ -12,6 +13,7 @@ class InspectionFiles(QDialog):
         super().__init__(parent)
         self.setWindowTitle("ATXX · Group trajectories")
         self.files = {}
+        self.opening_set = kinds == OPENING_SET
         grid = QGridLayout(self)
         policy = "ATXX rechecks saved paths, then plans the other groups in free intervals."
         if "visible_side" in kinds and kinds.intersection({"hole","flange"}):
@@ -23,8 +25,12 @@ class InspectionFiles(QDialog):
                       "Side runs last. AT5 validates both transfers.")
         if "visible_side" in kinds:
             policy += "\nA changed Side selection triggers a fresh Side F6. Preview joints are checked before new IK."
-        grid.addWidget(QLabel("Optional NPZ per group. Loaded paths stay fixed by default.\n"
-                              + policy),0,0,1,4)
+        if self.opening_set:
+            policy = ("Big Hole stays fixed. Load all three NPZ files to detect overlapping windows.\n"
+                      "ATXX suggests repositioning Hole and Flange when needed. AT5 checks both transfers.")
+        if not self.opening_set:
+            policy = "Optional NPZ per group. Loaded paths stay fixed by default.\n" + policy
+        grid.addWidget(QLabel(policy),0,0,1,4)
         for row, kind in enumerate(GROUP, 1):
             if kind not in kinds:
                 continue
@@ -44,7 +50,10 @@ class InspectionFiles(QDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         self.relocate = QCheckBox("Allow automatic repositioning of loaded Hole and Flange NPZ files",self)
-        if kinds == {"large_opening","hole","flange"}:
+        if self.opening_set:
+            self.relocate.setEnabled(False)
+            self.conflict = QLabel("")
+            grid.addWidget(self.conflict,7,0,1,4)
             self.relocate.setToolTip("Load all three inspections. Big Hole stays fixed. Hole and Flange are checked at new positions.")
         if kinds in ({"visible_side","hole","flange"}, {"large_opening","hole","flange"}):
             grid.addWidget(self.relocate,5,0,1,4)
@@ -66,3 +75,13 @@ class InspectionFiles(QDialog):
         label.setText(Path(path).name if path else "Calculate")
         label.setToolTip(path or "")
         clear.setEnabled(bool(path))
+        if self.opening_set:
+            self.relocate.setEnabled(set(self.files) == OPENING_SET)
+            try:
+                conflict = opening_conflict(self.files)
+            except (OSError, KeyError, ValueError, TypeError, IndexError) as exc:
+                self.relocate.setChecked(False)
+                self.conflict.setText(f"Cannot read saved windows · {exc}")
+                return
+            self.relocate.setChecked(bool(conflict))
+            self.conflict.setText(f"Overlapping windows · {conflict}" if conflict else "")

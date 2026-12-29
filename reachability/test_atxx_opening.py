@@ -74,3 +74,36 @@ class OpenOrbit(TestCase):
             self.assertAlmostEqual(np.ptp(trial["flange"]), 120.)
             a, b, c = sorted([*trial.values(), (537., 666.)])
             self.assertTrue(0 <= a[0] < a[1] < b[0] < b[1] < c[0] < c[1] <= 1200)
+
+    def test_overlap_detection_preserves_clear_and_partial_files(self):
+        import json
+        from core.atxx_saved import opening_conflict
+        with TemporaryDirectory() as tmp:
+            files = {}
+            def save(kind, start, end, **extra):
+                files[kind] = Path(tmp)/(kind+".npz")
+                np.savez(files[kind], trajectory_json=json.dumps(dict(origin_x_mm=[start,end])), **extra)
+            save("hole",329.55,550.29)
+            save("flange",418.10,486.84)
+            self.assertFalse(opening_conflict(files))
+            save("large_opening",537.53,666.36)
+            self.assertEqual(opening_conflict(files), "hole / flange, hole / large_opening")
+            save("hole",100,418.10)
+            self.assertEqual(opening_conflict(files), "hole / flange")
+            save("hole",329.55,550.29,atxx_proposed_x_mm=[100.,350.])
+            self.assertFalse(opening_conflict(files))
+
+    def test_explicit_fixed_overlap_stops_before_workers(self):
+        from threading import Event
+        from unittest.mock import patch
+        from core import atxx_saved
+        files = dict.fromkeys(atxx_saved.OPENING_SET, "unused.npz")
+        motion = dict(workspace_x_min_m=0.,workspace_x_max_m=5.1,workspace_conveyor_speed_mm_s=30.)
+        ctx = dict(atxx_files=files,atxx_relocate=False,vertical_config=(motion,100.,250.))
+        with patch("core.aubo_motion.enabled", return_value=True), \
+                patch.object(f6_station, "tasks", return_value=files), \
+                patch.object(atxx_saved, "opening_conflict", return_value="hole / flange"), \
+                patch.object(atxx, "ProcessPoolExecutor") as pool:
+            with self.assertRaisesRegex(ValueError, "Enable automatic repositioning"):
+                atxx.generate(ctx, "robot2", None, None, Event(), lambda line: None)
+            pool.assert_not_called()

@@ -262,7 +262,15 @@ def generate(ctx, robot, mask, parent, cancel, progress):
     ctx = atxx_saved.prepare_side(ctx, mask, work, progress)
     stop()
     fixed = ctx.get("atxx_files") or {}
-    opening_anchor = (set(work)=={"large_opening","hole","flange"} and ctx.get("atxx_relocate"))
+    opening_anchor = False
+    if set(work) == atxx_saved.OPENING_SET:
+        conflict = atxx_saved.opening_conflict(fixed)
+        opening_anchor = ctx.get("atxx_relocate", bool(conflict))
+        if conflict and not opening_anchor:
+            raise ValueError(f"Fixed NPZ windows overlap or touch ({conflict}). "
+                             "Enable automatic repositioning of Hole and Flange to keep Big Hole fixed.")
+        if conflict:
+            progress(f"ATXX · overlapping saved windows ({conflict}) · searching for transfer gaps")
     if opening_anchor and set(fixed) != set(work):
         raise ValueError("Load all three inspections to reposition around Big Hole, or uncheck automatic repositioning.")
     if opening_anchor or (set(work)=={"visible_side","hole","flange"} and ctx.get("atxx_relocate")):
