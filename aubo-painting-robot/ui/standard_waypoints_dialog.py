@@ -224,6 +224,14 @@ class StandardWaypointDialog(QDialog):
             self.seed_button.clicked.connect(self.choose_side_seed)
             layout.view_row.addWidget(self.seed_button)
         self.group_id.valueChanged.connect(self.change_group_id)
+        self.region_button = None
+        if self.f6 and not self.atx:
+            self.region_button = QPushButton("Paintable area")
+            self.region_button.setToolTip("Check selected surfaces for this robot before planning")
+            self.region_button.clicked.connect(lambda: self.inspect_area(
+                vertices_local, faces, world_product, robot_bases[robot], robot))
+            vertices_local = vertices
+            layout.view_row.addWidget(self.region_button)
         vertices=preview_world_points(vertices,world_product)
         self.mesh=pv.PolyData(vertices,np.column_stack((np.full(len(faces),3),faces)).ravel())
         self.mesh.cell_data["selection"]=np.zeros(len(faces),dtype=np.uint8)
@@ -405,6 +413,24 @@ class StandardWaypointDialog(QDialog):
         for patch in self.visible_patches:
             self.items[patch].setCheckState(Qt.Checked)
         self.list.blockSignals(False); self.refresh()
+
+    def inspect_area(self, vertices, faces, product, base, robot):
+        from PySide6.QtWidgets import QMessageBox
+        from ui.flange_region_view import RegionView
+        try:
+            profile = dict(self.parent()._get_current_spray_parameters()["sprayer_profile"])
+            ctx = dict(vertices=vertices, faces=faces, product=product)
+            data = dict(robot_name=robot, robot_base=base, profile=profile,
+                        selected=self.selected(), labels=self.labels, allowed=self.allowed)
+            dialog = QDialog(self)
+            dialog.setWindowTitle("Paintable area · " + robot)
+            dialog.resize(1150, 800)
+            layout = QVBoxLayout(dialog)
+            layout.addWidget(RegionView(dialog, ctx, data))
+            dialog.exec()
+            dialog.deleteLater()
+        except Exception as exc:
+            QMessageBox.warning(self, "Paintable area", str(exc))
 
     def selected(self):
         return {patch for patch,item in self.items.items() if item.checkState()==Qt.Checked}
@@ -596,6 +622,8 @@ class StandardWaypointDialog(QDialog):
             valid=valid and not unresolved and not mixed
         self.summary.setWordWrap(True)
         self.summary.setText(message)
+        if self.region_button is not None:
+            self.region_button.setEnabled(bool(selected))
         self.ok.setEnabled(valid)
 
     def on_list_highlight(self,*_):
