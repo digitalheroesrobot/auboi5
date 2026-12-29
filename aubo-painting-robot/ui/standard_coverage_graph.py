@@ -2,6 +2,7 @@
 import numpy as np
 from PySide6.QtCore import Qt,QPointF,QRectF,QAbstractTableModel,QModelIndex
 from PySide6.QtGui import QColor,QPainter,QPainterPath,QPen
+from PySide6.QtWidgets import (QWidget,QVBoxLayout,QLabel,QTableView,QHeaderView,QToolTip)
 
 from core.standard_x_coverage import coverage_text
 
