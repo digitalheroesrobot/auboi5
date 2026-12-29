@@ -437,10 +437,13 @@ def filter_small_surface_patches(
     small = []
     for patch_id, record in records.items():
         area = _safe_float(record.get("area"))
-        if area is not None and area < threshold and patch_id not in preserve:
+        if area is not None and area < threshold:
             small.append((patch_id, area, record))
 
-    excluded_ids = {patch_id for patch_id, _, _ in small}
+    excluded_ids = {
+        patch_id for patch_id, _, _ in small
+        if patch_id not in preserve
+    }
     fallback_kept = None
     if len(excluded_ids) == len(records) and records:
         # Keep one representative surface on genuinely small products.
