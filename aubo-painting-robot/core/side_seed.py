@@ -16,11 +16,47 @@ def snapshot(result, frame):
 
 def read_seed(filename):
     with np.load(filename,allow_pickle=False) as archive:
+        # A proposal supplies strokes only. Rebuild them on the active clock,
+        # remeasure coverage and solve fresh IK, even when preview joints exist.
+        if "side_stroke_proposal_v1" in archive:
+            source=json.loads(str(archive["side_stroke_proposal_v1"]))
+            if not isinstance(source,dict) or not isinstance(source.get("schedule"),list) or not source["schedule"]:
+                raise ValueError("Invalid side stroke proposal")
+            source.pop("_preview",None)
+            if "display_mm" in archive:
+                source["_preview"]={k:archive[k] for k in
+                    ("time_s","origin_x_mm","world_mm","display_mm","world_quat_xyzw","transfer","spray_on")}
+            return archive["product"],source,np.empty((0,4))
         report=json.loads(str(archive["six_json"]))
         if not report.get("passed") or not report["stages"].get("6-9"):
             raise ValueError("Choose a successful side inspection with AT4 replay")
-        return (archive["product"],json.loads(str(archive["cycle_json"])),
+        cycle=json.loads(str(archive["cycle_json"]))
+        cycle.pop("_preview",None)
+        return (archive["product"],cycle,
                 np.asarray(json.loads(str(archive["trajectory_json"]))["world_quat_xyzw"],float))
+
+
+def _matching_preview(raw,path,frame,speed,world_x0):
+    """Keep a refined clock only for the same strokes and conveyor."""
+    from core.side_motion import conveyor
+    t=raw["time_s"]
+    ref=path["time_s"]
+    if (t.ndim!=1 or not 2<=len(t)<=30000 or not np.allclose(t[[0,-1]],ref[[0,-1]],rtol=0,atol=1e-7)
+            or any(raw[k].shape!=t.shape or raw[k].dtype!=bool for k in ("spray_on","transfer"))
+            or not raw["spray_on"].all()):
+        raise ValueError("Invalid side proposal timing or spray state")
+    conveyor(raw,frame,dict(workspace_x_min_m=world_x0/1000,
+                           workspace_x_max_m=path["origin_x_mm"][-1]/1000,
+                           workspace_conveyor_speed_mm_s=speed))
+    def deviation(a,b):
+        interpolated=np.column_stack([np.interp(t,ref,col) for col in b.T])
+        return np.linalg.norm(a-interpolated,axis=1).max()
+    def axis(p):
+        return Rotation.from_quat(p["world_quat_xyzw"]).as_matrix()[:,:,2]
+    # This is a seed similarity filter only. All CAD and motion gates still run.
+    if deviation(raw["display_mm"],path["display_mm"])>3 or deviation(axis(raw),axis(path))>.03:
+        raise ValueError("Side proposal differs from rebuilt strokes")
+    return dict(path,**raw)
 
 
 def reassess(seed,data,vertices,faces,frame,surface,cone,stop):
@@ -65,6 +101,11 @@ def reassess(seed,data,vertices,faces,frame,surface,cone,stop):
     if q.shape==quat.shape and np.allclose(Rotation.from_quat(q).as_matrix()[:,:,2],
                                           Rotation.from_quat(quat).as_matrix()[:,:,2],atol=1e-7):
         path["world_quat_xyzw"]=Rotation.from_quat(quat).as_quat()
+    if isinstance(seed,str) and "_preview" in source and np.allclose(old,frame,rtol=0,atol=1e-8):
+        try:
+            path=_matching_preview(source["_preview"],path,frame,speed,plan["world_x0"])
+        except (ValueError,TypeError,IndexError):
+            pass  # Different clock or geometry. Keep the freshly rebuilt strokes.
     path["rescheduled"]=True
     points=data["points_mm"]
     xyz=points@rot.T+offset

@@ -206,10 +206,29 @@ def constant_profiles(path,safe):
                    rescheduled=True,roll_search=True)
 
 
-def recover(path,report,frame,base,workspace,vertices,faces,name,event,stop,progress):
+def make_screen(spec,report,frame,base,workspace,vertices,faces,name,event,stop,progress):
     from core.aubo_atx import run_scan
-    from core.aubo_preview import load_model
     from auboi5_painting_moveit.tcp import model_identity
+    def screen(q,x):
+        stop()
+        req = dict(product=frame.tolist(),robot=base.tolist(),robot_name=name,
+                   side_six=dict(roll_probes=q.tolist(),origin_x_mm=x.tolist()))
+        def probe_log(line):
+            progress(line.replace("[F AT3","[F6 wrist probe"))
+        result = run_scan(req,vertices,faces,workspace/"reachability",event,probe_log)
+        if (result.get("proposal_only") is not True or result["checked"]!=len(q)
+                or result["robot_model_sha256"]!=model_identity(spec)
+                or result["workplace_sha256"]!=report["workplace_sha256"]
+                or any(type(j)!=int or not 0<=j<len(q) for j in result["blocked"])):
+            raise ValueError("Incomplete or stale F6 roll probes")
+        clear = np.ones(len(q),bool)
+        clear[result["blocked"]] = False
+        return clear
+    return screen
+
+
+def recover(path,report,frame,base,workspace,vertices,faces,name,event,stop,progress):
+    from core.aubo_preview import load_model
     from Axial_IK import AxialIK
     from D1_Vertical import limits
     from Trajectory_Search import branches,spline_bounds
@@ -229,21 +248,7 @@ def recover(path,report,frame,base,workspace,vertices,faces,name,event,stop,prog
     progress(f"[F6 wrist] Screening {keep.sum()}/{len(q)} poses at {len(idx)} positions · proposals only")
     q,layer,roll,labels = q[keep],layer[keep],roll[keep],labels[keep]
     x = np.asarray(path["origin_x_mm"])[idx[layer]]
-    def screen(q,x):
-        stop()
-        req = dict(product=frame.tolist(),robot=base.tolist(),robot_name=name,
-                   side_six=dict(roll_probes=q.tolist(),origin_x_mm=x.tolist()))
-        def probe_log(line):
-            progress(line.replace("[F AT3","[F6 wrist probe"))
-        result = run_scan(req,vertices,faces,workspace/"reachability",event,probe_log)
-        if (result.get("proposal_only") is not True or result["checked"]!=len(q)
-                or result["robot_model_sha256"]!=model_identity(spec)
-                or result["workplace_sha256"]!=report["workplace_sha256"]
-                or any(type(j)!=int or not 0<=j<len(q) for j in result["blocked"])):
-            raise ValueError("Incomplete or stale F6 roll probes")
-        clear = np.ones(len(q),bool)
-        clear[result["blocked"]] = False
-        return clear
+    screen=make_screen(spec,report,frame,base,workspace,vertices,faces,name,event,stop,progress)
     clear=screen(q,x)
     t = np.asarray(path["time_s"])
     missing=np.flatnonzero(np.bincount(layer[clear],minlength=len(idx))==0)
