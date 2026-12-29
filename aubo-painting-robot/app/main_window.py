@@ -2658,7 +2658,7 @@ class MainWindow(QMainWindow):
 
         self.patch_inspection_panel.show()
 
-        from core.painting_geometry import TYPES
+        from core.painting_geometry import INSPECTION_TYPES as TYPES
         catalogue=self._effective_geometry_groups()
         by_id={int(p["patch_id"]):p for p in catalogue.get("patches",[])}
         group_choices=_surface_group_choices(catalogue)
@@ -2772,7 +2772,7 @@ class MainWindow(QMainWindow):
             edit_row.setHorizontalSpacing(6)
             edit_row.setVerticalSpacing(3)
             if suggested:
-                from core.standard_spray_patterns import PREVIEW_METHOD_LABELS
+                from core.f6_surfaces import SURFACES, HINTS
                 group_label=QLabel("Group")
                 group_label.setToolTip("Painting Group ID")
                 row_layout.addWidget(group_label)
@@ -2784,14 +2784,16 @@ class MainWindow(QMainWindow):
                 group_editor.setFixedHeight(30)
                 row_layout.addWidget(group_editor)
                 method_editor=SurfaceListComboBox()
-                method_editor.setAccessibleName("Surface type and painting method")
+                method_editor.setAccessibleName("F6 Surface Type")
                 if suggested["type"]=="invalid":
                     method_editor.addItem("Invalid geometry",None)
                 else:
-                    for method,label in PREVIEW_METHOD_LABELS.items():
+                    for method,label in SURFACES.items():
                         method_editor.addItem(label,method)
-                    method_editor.setCurrentIndex(max(0,method_editor.findData(suggested.get("recommended_method") or "auto")))
-                method_editor.setToolTip("Painting surface type / method; existing CAD and ATX checks still apply.")
+                        method_editor.setItemData(method_editor.count()-1,HINTS[method],Qt.ToolTipRole)
+                    method_editor.setPlaceholderText("Select type")
+                    method_editor.setCurrentIndex(method_editor.findData(suggested.get("surface_type")))
+                method_editor.setToolTip("Choose the F6 surface type for this face.")
                 method_editor.setMinimumWidth(0)
                 method_editor.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Fixed)
                 method_editor.setFixedHeight(30)
@@ -2800,17 +2802,16 @@ class MainWindow(QMainWindow):
                 group_editor.setEnabled(not attached)
                 if attached:
                     group_editor.setToolTip(suggested["reason"])
-                    method_editor.clear()
-                    method_editor.addItem("Small hole · linked",None)
+                    method_editor.setAccessibleName("Surface type linked to parent")
                     method_editor.setToolTip(suggested["reason"])
-                edit_row.addWidget(QLabel("Method"),0,0)
+                edit_row.addWidget(QLabel("Surface Type"),0,0)
                 edit_row.addWidget(method_editor,1,0)
                 edit_row.setColumnStretch(0,5)
                 edit_row.setColumnStretch(1,4)
                 group_editor.currentIndexChanged.connect(lambda index,pid=patch_id,combo=group_editor:
                     self._edit_geometry_group(pid,group_id=combo.currentData()) if index>=0 else None)
                 method_editor.currentIndexChanged.connect(lambda _,pid=patch_id,combo=method_editor:
-                    self._edit_geometry_group(pid,method=combo.currentData()))
+                    self._edit_geometry_group(pid,surface_type=combo.currentData()))
             decision_column=1 if suggested else 0
             edit_row.addWidget(QLabel("Paintable"),0,decision_column)
             edit_row.addWidget(decision_selector,1,decision_column)
@@ -2834,10 +2835,9 @@ class MainWindow(QMainWindow):
 
 
     def _effective_geometry_groups(self, world_vertical=None):
-        from core.painting_geometry import effective_painting_catalogue
+        from core.painting_geometry import inspection_catalogue
         report=(self.current_stage1_result or {}).get("report",{})
-        return effective_painting_catalogue(report.get("painting_geometry",{}),world_vertical,
-                                            report.get("painting_group_overrides",{}),
+        return inspection_catalogue(report,world_vertical,
                                             sprayer_diameter_mm=float(self.sprayer_profile.get("gun_body_diameter_mm",45.)))
 
     def _persist_geometry_group_edits(self, changes, *, refresh_view=False):
@@ -2855,13 +2855,13 @@ class MainWindow(QMainWindow):
             self.viewer.update_painting_catalogue(self._effective_geometry_groups())
 
     def _edit_geometry_group(self, patch_id, **edit):
-        if self._operation_running or self.active_stage!=STAGE_SURFACE_IDENTIFICATION:
+        if not self._painting_area_editable() or self.active_stage not in (STAGE_GEOMETRY_INSPECTION, STAGE_SURFACE_IDENTIFICATION):
             return
-        self._persist_geometry_group_edits({patch_id:edit},refresh_view="method" in edit)
+        self._persist_geometry_group_edits({patch_id:edit},refresh_view="surface_type" in edit)
         catalogue=self._effective_geometry_groups()
         if any(r.get("attached_to")==patch_id for r in catalogue["patches"]):
             QTimer.singleShot(0,self._refresh_surface_catalogue_rows)
-            if self.current_stage2_result is None:
+            if self.active_stage==STAGE_GEOMETRY_INSPECTION or self.current_stage2_result is None:
                 self._show_analysis_summary({**self.current_stage1_result["report"],"painting_geometry":catalogue})
             return
         if "group_id" in edit:
@@ -2876,8 +2876,8 @@ class MainWindow(QMainWindow):
                 widgets=self.patch_row_widgets.get(record["patch_id"])
                 if widgets and widgets["group"] is not None:
                     _fill_surface_group_selector(widgets["group"],choices,record["group_id"])
-        if "method" in edit:
-            from core.painting_geometry import TYPES
+        if "surface_type" in edit:
+            from core.painting_geometry import INSPECTION_TYPES as TYPES
             record=next(r for r in catalogue["patches"] if r["patch_id"]==patch_id)
             label,color=TYPES[record["type"]]
             marker=self.patch_row_widgets[patch_id]["type_marker"]
@@ -2885,11 +2885,11 @@ class MainWindow(QMainWindow):
             marker.setStyleSheet(f"color: {color}; font-size: 13px; font-weight: 600;")
             marker.setToolTip(record["reason"])
             self.patch_row_widgets[patch_id]["select_button"].setToolTip(f"{label} | Surface {patch_id}")
-        if self.current_stage2_result is None:
+        if self.active_stage==STAGE_GEOMETRY_INSPECTION or self.current_stage2_result is None:
             self._show_analysis_summary({**self.current_stage1_result["report"],"painting_geometry":catalogue})
 
     def _refresh_surface_catalogue_rows(self):
-        if self.active_stage!=STAGE_SURFACE_IDENTIFICATION or not self.current_stage1_result:
+        if self.active_stage not in (STAGE_GEOMETRY_INSPECTION, STAGE_SURFACE_IDENTIFICATION) or not self.current_stage1_result:
             return
         focused=getattr(self,"_highlighted_patch_row_id",None)
         group_focused=len(getattr(self,"_highlighted_patch_row_ids",()))>1
@@ -2898,7 +2898,7 @@ class MainWindow(QMainWindow):
         self.viewer.update_painting_catalogue(catalogue)
         if self.current_stage2_result is not None:
             self._refresh_patch_progress()
-        if self.current_stage2_result is None:
+        if self.active_stage==STAGE_GEOMETRY_INSPECTION or self.current_stage2_result is None:
             self._show_analysis_summary({**self.current_stage1_result["report"],"painting_geometry":catalogue})
         if focused is not None:
             if group_focused:self._on_viewer_surface_reclicked(focused)
@@ -4172,8 +4172,13 @@ class MainWindow(QMainWindow):
             self._show_surface_identification_summary()
 
         elif stage_index == STAGE_GEOMETRY_INSPECTION:
-            if self.current_report is not None:
-                self._show_analysis_summary(self.current_report)
+            if self.current_stage1_result:
+                self._expand_patch_inspection_section()
+                if self._painting_area_editable():
+                    self.viewer.show_surface_patches(self.current_mesh,self.current_stage1_result["patch_labels"],
+                        painting_catalogue=self._effective_geometry_groups())
+                    self._sync_surface_selection_colors()
+                self._show_analysis_summary(self.current_stage1_result["report"])
 
         elif stage_index == STAGE_SPRAY_TRAJECTORY:
             self.viewer.set_recorded_path_page("route")
@@ -4289,8 +4294,8 @@ class MainWindow(QMainWindow):
             # Painting patch selection is locked once spray trajectory
             # simulation begins. Stage 2 remains the editing stage.
             self._set_patch_inspection_readonly(True)
-        elif self.active_stage == STAGE_SURFACE_IDENTIFICATION:
-            self._set_patch_inspection_readonly(not self._painting_area_editable() if self.current_stage2_result is not None else False)
+        elif self.active_stage in (STAGE_GEOMETRY_INSPECTION, STAGE_SURFACE_IDENTIFICATION):
+            self._set_patch_inspection_readonly(not self._painting_area_editable())
 
         # ----------------------------------------------------
         # MAIN ACTION BUTTON
@@ -4310,11 +4315,8 @@ class MainWindow(QMainWindow):
 
             if self.stage_completed[STAGE_GEOMETRY_INSPECTION]:
 
-                self.start_analysis_button.setText(
-                    "GEOMETRY INSPECTION COMPLETE"
-                )
-
-                self.start_analysis_button.setEnabled(False)
+                self.start_analysis_button.setText("ASSIGN PAINTING AREA")
+                self.start_analysis_button.setEnabled(not self._operation_running)
 
             else:
 
@@ -4773,7 +4775,12 @@ class MainWindow(QMainWindow):
 
         elif self.active_stage == STAGE_GEOMETRY_INSPECTION:
 
-            self.run_geometry_analysis()
+            if self.stage_completed[STAGE_GEOMETRY_INSPECTION]:
+                self._select_workflow_stage(STAGE_SURFACE_IDENTIFICATION)
+                if self.active_stage == STAGE_SURFACE_IDENTIFICATION and self.current_stage2_result is None:
+                    self.run_surface_identification()
+            else:
+                self.run_geometry_analysis()
             return
 
         # ----------------------------------------------------
@@ -5239,12 +5246,13 @@ class MainWindow(QMainWindow):
                 STAGE_GEOMETRY_INSPECTION
             ] = True
 
-            self.active_stage = STAGE_SURFACE_IDENTIFICATION
+            self.active_stage = STAGE_GEOMETRY_INSPECTION
 
             # Present the grouped surface list immediately, before Stage 2.
             # Existing Stage 2 validation remains mandatory.
             self._initialize_patch_inspection()
             self._restore_painting_areas()
+            self.viewer.update_painting_catalogue(self._effective_geometry_groups())
             self._sync_surface_selection_colors()
             self._expand_patch_inspection_section()
             self._show_analysis_summary(report)
@@ -9326,15 +9334,16 @@ class MainWindow(QMainWindow):
     def _show_analysis_summary(self, report):
         catalogue=report.get("painting_geometry")
         if catalogue is not None:
-            from core.painting_geometry import TYPES
+            from core.painting_geometry import INSPECTION_TYPES as TYPES
             self.summary_chart.hide()
+            catalogue=self._effective_geometry_groups()
             counts=catalogue["counts"]
             self.analysis_summary.setStyleSheet("QLabel { color: #D8E5ED; font-size: 9pt; }")
             self.analysis_summary.setText(
                 f"<b style='color:#00E5FF'>{len(catalogue['patches']):,} SURFACES · {catalogue.get('group_count',len(catalogue['patches'])):,} GROUPS</b><br>"+
                 "<br>".join(f"<span style='color:{color}'>● {label.upper()}: {counts.get(kind,0):,}</span>"
                             for kind,(label,color) in TYPES.items())+
-                "<br><br>Geometry suggestions only. Confirm paintable surfaces and validate with ATX.")
+                "<br><br>Set Surface Type for each face, then assign painting areas.")
             return
         segmentation = report.get("surface_segmentation", {})
         patches = segmentation.get("patches", [])

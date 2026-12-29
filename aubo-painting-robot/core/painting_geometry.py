@@ -4,10 +4,44 @@ import numpy as np
 from core.standard_spray_patterns import circular_pattern
 from core.internal_bore import detect_bore
 
+from core.f6_surfaces import SURFACES
+
 # Stable colors shared by the viewer and summary, independent of patch id.
 TYPES={"hole":("Hole / bore", "#F59E42"), "circle":("Circle / round surface", "#3B9CFF"),
        "side_surface":("Vertical side surface", "#2AC5A0"), "surface":("Automatic surface", "#B59AF5"),
-       "review":("Automatic surface (unclassified)", "#F4D35E"), "invalid":("Invalid geometry", "#E65C63")}
+       "review":("Unclassified", "#F4D35E"), "invalid":("Invalid geometry", "#E65C63")}
+
+
+F6_TYPES = {"hole":"hole", "flange":"circle", "visible_side":"side_surface", "large_opening":"surface"}
+INSPECTION_TYPES = {key:(SURFACES[kind], TYPES[key][1]) for kind,key in F6_TYPES.items()}
+INSPECTION_TYPES.update(review=TYPES["review"], invalid=TYPES["invalid"])
+
+
+def inspection_catalogue(report, world_vertical=None, *, sprayer_diameter_mm=None):
+    """Keep CAD recognition intact. Only project its suggestions onto F6 for inspection."""
+    edits = report.get("painting_group_overrides", {})
+    result = effective_painting_catalogue(report.get("painting_geometry", {}), world_vertical,
+                                         edits, sprayer_diameter_mm=sprayer_diameter_mm)
+    aliases = {"internal_circular":"hole", "internal_helical":"hole", "circular":"flange",
+               "flange_side":"visible_side", "side_surface":"visible_side"}
+    records = result["patches"]
+    by_id = {r["patch_id"]:r for r in records}
+    for r in records:
+        if r["type"] == "invalid" or r.get("attached_to") is not None:
+            continue
+        explicit = edits.get(str(r["patch_id"]), {}).get("surface_type")
+        method = r.get("recommended_method")
+        kind = explicit or aliases.get(method, method)
+        r["surface_type"] = kind if kind in SURFACES else None
+        r["type"] = F6_TYPES.get(kind, "review")
+        if explicit in SURFACES:
+            r["reason"] = "Selected in Geometry Inspection: " + SURFACES[kind]
+    for r in records:
+        if r.get("attached_to") is not None:
+            parent = by_id[r["attached_to"]]
+            r.update(type=parent["type"], surface_type=parent.get("surface_type"))
+    result["counts"] = dict(Counter(r["type"] for r in records))
+    return result
 
 
 def _vertical(value):

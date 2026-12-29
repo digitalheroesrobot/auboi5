@@ -257,6 +257,10 @@ class StandardWaypointDialog(QDialog):
         self.show_all.toggled.connect(self.refresh)
         self.default_method=layout.default_method
         if self.f6:
+            self.inspected_types = {}
+            if hasattr(parent, "_effective_geometry_groups"):
+                self.inspected_types = {r["patch_id"]:r["surface_type"]
+                    for r in parent._effective_geometry_groups()["patches"] if r.get("surface_type")}
             self.default_method.setAccessibleName("F6 Surface Type")
             for index,kind in enumerate(SURFACES):
                 self.default_method.setItemData(index,HINTS[kind],Qt.ToolTipRole)
@@ -280,6 +284,9 @@ class StandardWaypointDialog(QDialog):
         buttons=layout.buttons
         self.ok=buttons.button(QDialogButtonBox.Ok)
         if self.f6:
+            if len(inspected) > 1:
+                valid=False
+                message="Select one Geometry Inspection surface type per pass."
             self.ok.setText("Analyse F6")
         for button in buttons.buttons():
             button.installEventFilter(self)
@@ -576,6 +583,14 @@ class StandardWaypointDialog(QDialog):
                 self._hole_entry_views.update({p:view for p in missing})
         if not self.geometry_group_mode:
             self.group_assignments=sync_surface_groups(selected,self.group_assignments)
+        inspected = set()
+        if self.f6:
+            inspected = {self.inspected_types[p] for p in selected if p in self.inspected_types}
+            if len(inspected) == 1:
+                blocked = self.default_method.blockSignals(True)
+                self.default_method.setCurrentIndex(self.default_method.findData(next(iter(inspected))))
+                self.default_method.blockSignals(blocked)
+            self.default_method.setEnabled(not inspected)
         self.update_surface_list(selected)
         colors=np.where(self.allowed,np.where(np.isin(self.labels,list(selected)),1,2),0).astype(np.uint8)
         current=self.list.currentItem()
