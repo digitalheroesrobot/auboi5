@@ -574,7 +574,7 @@ class FlangeScope(QDialog):
             QDialog { background:#07131d; color:#edf5f8; }
             QPushButton#DashboardActionButton {
                 background:#102a38; color:#f2fbff; border:1px solid #3a7188;
-                border-radius:8px; padding:10px 14px; font-size:13px; font-weight:800;
+                border-radius:9px; padding:14px 20px; font-size:18px; font-weight:900;
             }
             QPushButton#DashboardActionButton:hover { background:#174357; border-color:#4dd5e8; }
             QPushButton#DashboardActionButton:disabled { color:#82939d; background:#17242d; border-color:#35434b; }
@@ -588,21 +588,21 @@ class FlangeScope(QDialog):
         layout.addWidget(self.dashboard,1)
         actions=QHBoxLayout()
         actions.setSpacing(9)
-        save=QPushButton("Save inspection (.npz)")
+        save=QPushButton("SAVE NPZ")
         save.setObjectName("DashboardActionButton")
-        save.setMinimumHeight(62)
+        save.setMinimumHeight(74)
         save.clicked.connect(self.save_inspection)
         actions.addWidget(save,1)
-        export=QPushButton("Export AT4 replay")
+        export=QPushButton("EXPORT AT4")
         export.setObjectName("DashboardActionButton")
-        export.setMinimumHeight(62)
+        export.setMinimumHeight(74)
         export.setEnabled(self.dashboard.at4_passed)
         export.clicked.connect(self.save_replay)
         self.export_button=export
         actions.addWidget(export,1)
-        close=QPushButton("×  Close")
+        close=QPushButton("CLOSE")
         close.setObjectName("DashboardActionButton")
-        close.setMinimumHeight(62)
+        close.setMinimumHeight(74)
         close.clicked.connect(self.accept)
         actions.addWidget(close,1)
         layout.addLayout(actions)
