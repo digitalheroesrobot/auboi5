@@ -54,6 +54,8 @@ def analyse_method(ctx, robot, mask, kind, selected, views, event, progress):
         from core.flange_auto import analyse
     elif kind == "visible_side":
         from core.side_scope import analyse
+        if ctx.get("atxx_side_seed"):
+            analyse = partial(analyse, side_seed=ctx["atxx_side_seed"])
     else:
         raise ValueError(f"Unknown F6 surface {kind}")
     return run_method(kind, selected, analyse,

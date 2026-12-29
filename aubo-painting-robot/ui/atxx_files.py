@@ -21,6 +21,8 @@ class InspectionFiles(QDialog):
             policy = ("Leave all groups on Calculate for parallel F6 and automatic placement.\n"
                       "Preserve hole and side mean speeds, target the requested flange speed.\n"
                       "Side runs last. AT5 validates both transfers.")
+        if "visible_side" in kinds:
+            policy += "\nA changed Side selection triggers a fresh Side F6. Previews supply strokes only."
         grid.addWidget(QLabel("Optional NPZ per group. Loaded paths stay fixed by default.\n"
                               + policy),0,0,1,4)
         for row, kind in enumerate(GROUP, 1):

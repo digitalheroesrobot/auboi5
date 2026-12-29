@@ -37,6 +37,35 @@ def _replan_clock(path, x, frame, motion):
     return result
 
 
+class SideSelectionChanged(ValueError):
+    """A valid inspection for a different set of triangles on this CAD."""
+
+
+def prepare_side(ctx, mask, work, progress):
+    """Resolve side ownership before choosing fixed windows or starting workers."""
+    files = ctx.get("atxx_files") or {}
+    name = files.get("visible_side")
+    if not name or "visible_side" not in work:
+        return ctx
+    try:
+        with np.load(name, allow_pickle=False) as z:
+            preview = "side_stroke_proposal_v1" in z and "six_json" not in z
+        if preview:
+            from core.side_seed import read_seed
+            read_seed(name)
+            detail = "unverified stroke preview · rechecking coverage and solving IK"
+        else:
+            read_path(name, "visible_side", ctx, mask, work["visible_side"][0])
+            return ctx
+    except SideSelectionChanged as exc:
+        detail = str(exc)
+    except (KeyError, IndexError, TypeError, ValueError, OSError, AttributeError) as exc:
+        raise ValueError(f"ATXX · visible_side NPZ rejected · {Path(name).name} · {exc}") from exc
+    progress(f"ATXX · {Path(name).name} · {detail} · recalculating Side F6 for current selection")
+    remaining = {k:v for k,v in files.items() if k != "visible_side"}
+    return dict(ctx, atxx_files=remaining, atxx_side_seed=str(name) if preview else None)
+
+
 def read_path(filename, kind, ctx, mask, selected):
     with np.load(filename, allow_pickle=False) as z:
         def unpack(key):
@@ -51,6 +80,7 @@ def read_path(filename, kind, ctx, mask, selected):
         report = unpack("six_json")
         if not report or not report.get("passed") or not report["stages"].get("6-9"):
             raise ValueError("Choose a successful AT4 inspection")
+        changed = None
         if kind == "visible_side":
             cycle = unpack("cycle_json")
             if not np.isclose(cycle["cone_deg"], ctx["profile"]["spray_cone_angle_deg"], atol=1e-5):
@@ -59,8 +89,20 @@ def read_path(filename, kind, ctx, mask, selected):
             ids = np.flatnonzero(target)
             tri = ctx["vertices"][ctx["faces"][ids]]
             area = np.linalg.norm(np.cross(tri[:,1]-tri[:,0], tri[:,2]-tri[:,0]),axis=1)
-            if not np.array_equal(np.unique(z["face_ids"]), ids[area > 0]):
-                raise ValueError("Side target triangles differ from the saved selection")
+            samples = z["face_ids"]
+            if (samples.ndim != 1 or samples.dtype.kind not in "iu" or not samples.size
+                    or samples.min() < 0 or samples.max() >= len(mask)):
+                raise ValueError("Invalid saved side triangles")
+            saved = np.unique(samples).astype(np.intp)
+            current = ids[area > 0]
+            if not np.array_equal(saved, current):
+                def describe(rows):
+                    labels = np.unique(ctx["labels"][rows])
+                    return f"{len(rows)} triangles on current surface IDs {labels[:12].tolist()}" + (
+                        " ..." if len(labels)>12 else "")
+                changed = (f"Side target triangles changed · saved {len(saved)}, current {len(current)} · "
+                           f"added {describe(np.setdiff1d(current,saved))} · "
+                           f"removed {describe(np.setdiff1d(saved,current))}")
         else:
             info = unpack("hole_json" if kind == "hole" else "flange_json")
             if kind == "hole":
@@ -90,6 +132,8 @@ def read_path(filename, kind, ctx, mask, selected):
             if kind not in ("hole", "flange"):
                 raise ValueError("Only hole and flange support a proposed clock")
             return _replan_clock(path,z["atxx_proposed_x_mm"],ctx["product"],motion)
+        if changed:
+            raise SideSelectionChanged(changed)
         return path
 
 

@@ -258,6 +258,9 @@ def generate(ctx, robot, mask, parent, cancel, progress):
             lo < hi and speed > 0 and 0 < requested <= maximum):
         raise ValueError("Invalid workspace or speed settings")
     work = station.tasks(ctx, robot, mask, stop)
+    from core import atxx_saved
+    ctx = atxx_saved.prepare_side(ctx, mask, work, progress)
+    stop()
     fixed = ctx.get("atxx_files") or {}
     if set(work)=={"visible_side","hole","flange"} and ctx.get("atxx_relocate"):
         fixed = {k:v for k,v in fixed.items() if k not in ("hole","flange")}
@@ -299,7 +302,6 @@ def generate(ctx, robot, mask, parent, cancel, progress):
         root = Path(tmp)
         pending = {}
         try:
-            from core import atxx_saved
             from core import atxx_auto
             attempts = dict.fromkeys(bank,0)
             def trials():

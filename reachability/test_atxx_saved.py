@@ -131,6 +131,43 @@ class Import(TestCase):
         with self.assertRaisesRegex(ValueError,"triangles"):
             self.load()
 
+    def test_preview_runs_side_f6_without_importing_joints(self):
+        from core.atxx_saved import prepare_side
+        from core.f6_cell import analyse_method
+        np.savez(self.path,product=np.eye(4),preview_only=True,passed=False,
+                 side_stroke_proposal_v1=json.dumps(dict(schedule=[dict(index=1)])),
+                 joints_rad=np.full((2,6),999.))
+        files=dict(visible_side=str(self.path),hole="h.npz",flange="f.npz")
+        ctx=dict(self.ctx,atxx_files=files,bases={"robot1":np.eye(4)})
+        mask=np.array([True])
+        result=prepare_side(ctx,mask,{"visible_side":({3},{})},lambda _:None)
+        self.assertEqual(result["atxx_files"],dict(hole="h.npz",flange="f.npz"))
+        self.assertEqual(len(files),3)
+        with patch("core.side_scope.analyse",return_value="fresh") as solve:
+            self.assertEqual(analyse_method(result,"robot1",mask,"visible_side",{3},{},None,print),"fresh")
+            self.assertEqual(solve.call_args.kwargs["side_seed"],str(self.path))
+            self.assertNotIn("joints_rad",solve.call_args.kwargs)
+
+    def test_changed_target_replans_only_side_and_preserves_strict_checks(self):
+        from core.atxx_saved import prepare_side
+        self.data["faces"]=self.ctx["faces"]=np.array([[0,1,2],[1,2,0]])
+        self.ctx.update(labels=np.array([3,4]),atxx_files=dict(visible_side=str(self.path),hole="h.npz"))
+        np.savez(self.path,**self.data,trajectory_json=json.dumps(self.raw))
+        mask=np.ones(2,bool)
+        def run(selected):
+            return prepare_side(self.ctx,mask,{"visible_side":(selected,{})},log.append)
+        log=[]
+        self.assertIs(run({3}),self.ctx)
+        result=run({4})
+        self.assertEqual(result["atxx_files"],dict(hole="h.npz"))
+        self.assertIsNone(result["atxx_side_seed"])
+        self.assertIn("added 1 triangles",log[0])
+        self.assertIn("removed 1 triangles",log[0])
+        self.raw["spray_on"][0]=False
+        np.savez(self.path,**self.data,trajectory_json=json.dumps(self.raw))
+        with self.assertRaisesRegex(ValueError,"continuous"):
+            run({4})
+
     def test_side_bypasses_search(self):
         from core.side_scope import analyse
         from threading import Event
