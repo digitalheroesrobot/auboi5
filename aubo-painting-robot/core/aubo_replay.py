@@ -214,7 +214,8 @@ def load_track(path, station, model, conveyor_mm_s, base, bases=None, *, product
         # Keep the external CSV paint-only. Validate the embedded phase list
         # against its exact source samples before reconstructing the AT5 spline.
         from core.trajectory_5 import load_at5_groups, build_at5_payload
-        if (len(groups)!=3 or set(batches)!={"1","2","3"}
+        from core.f6_groups import GROUP
+        if (len(groups)<2 or not set(batches).issubset(map(str,GROUP.values()))
                 or any("integrated_f6_phases" in g for g in groups[1:])):
             raise ValueError("Invalid Integrated F6 group layout")
         phases=groups[0].get("integrated_f6_phases")

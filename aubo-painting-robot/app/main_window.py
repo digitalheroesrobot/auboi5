@@ -2365,7 +2365,7 @@ class MainWindow(QMainWindow):
         self.station_f6_button.hide()
         action_layout.addWidget(self.station_f6_button)
         self.integrated_f6_button = QPushButton("INTEGRATED F6 · ONE ROBOT")
-        self.integrated_f6_button.setToolTip("Optimize assigned Flange, Hole and Side together. Simulation only.")
+        self.integrated_f6_button.setToolTip("Optimize any assigned combination of Flange, Hole, Large Opening and Side. Simulation only.")
         self.integrated_f6_button.clicked.connect(lambda: self._generate_station_f6(integrated=True))
         self.integrated_f6_button.hide()
         action_layout.addWidget(self.integrated_f6_button)
@@ -8059,8 +8059,9 @@ class MainWindow(QMainWindow):
             order = " → ".join(NAMES[c["method"]] for c in plan)
             total = (plan[-1]["end_mm"]-plan[0]["start_mm"])/plan[0]["speed"]
             gap = total-sum(c["seconds"] for c in plan)
+            checks = "AT2–AT4, AT5 and replay import" if len(plan)>1 else "AT2–AT4 and replay import"
             summary = (f"Integrated F6 · {order}\n{total:.3f} s total · {gap:.3f} s spray off between methods"
-                       "\nAT2–AT4, AT5 and replay import passed · sampled simulation only\n" + summary)
+                       f"\n{checks} passed · sampled simulation only\n" + summary)
         if group_times:
             summary += "\n\nGroup compute times\n" + group_times
         QMessageBox.information(self,"F6 · Simulation completed",

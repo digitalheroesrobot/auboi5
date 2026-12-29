@@ -290,8 +290,6 @@ class F6ParallelProgressDialog(QDialog):
 
     def _add_panel(self, kind):
         title = _GROUP_TITLES.get(kind, "Additional group — " + kind.replace("_", " ").title())
-        if self.integrated and kind=="visible_side":
-            title="Group 3 — Side"
         panel = _GroupPanel(kind, title)
         self.panels[kind] = panel
         self.groups_layout.addWidget(panel.widget)

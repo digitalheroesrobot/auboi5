@@ -5,7 +5,7 @@ from pathlib import Path
 from queue import Empty
 from tempfile import TemporaryDirectory
 from uuid import uuid4
-import csv
+from math import factorial
 import json
 import multiprocessing
 import numpy as np
@@ -15,10 +15,10 @@ from scipy.interpolate import CubicSpline
 
 from core import f6_station as station
 from core.f6_parallel import capacity
+from core.f6_groups import GROUP as IDS
 
 ROOT = Path(__file__).resolve().parents[2]
-IDS = {"flange":1, "hole":2, "visible_side":3}
-NAMES = {"flange":"Flange", "hole":"Hole", "visible_side":"Side"}
+NAMES = {"flange":"Flange", "hole":"Hole", "visible_side":"Side", "large_opening":"Large Opening"}
 emit = station._progress_event
 
 
@@ -80,10 +80,66 @@ def replay(ctx,robot,path):
                       ctx["bases"][robot],saved_bases(ROOT),product=ctx["product"])
 
 
+def opening_method(ctx,robot,mask,kind,selected,views,event,progress):
+    from core.f6_cell import analyse_method
+    if len(selected)==1:
+        # A plain entrance selection otherwise returns an inspection guide only.
+        return analyse_method(ctx,robot,mask,kind,selected,dict(views,atx_open_orbit=True),event,progress)
+    from core.f6_groups import run_method
+    from core.f6_openings import inspect
+    from core.aubo_atx import validate_profile
+    validate_profile(ctx["profile"])
+    def stop():
+        if event.is_set():
+            raise RuntimeError("Integrated F6 cancelled")
+    return run_method(kind,selected,inspect,ctx["vertices"],ctx["faces"],ctx["labels"],
+                      mask,views["entrances"],ctx["profile"],ctx["spacing"],event,progress,
+                      ctx["product"],ctx["bases"][robot],ctx["vertical_config"],robot,stop)
+
+
+def opening_candidate(ctx,robot,job,root,event,progress):
+    import hashlib
+    key,kind,(lo,hi),mask,(selected,views)=job
+    motion,requested,maximum=ctx["vertical_config"]
+    motion=dict(motion,workspace_x_min_m=lo/1000,workspace_x_max_m=hi/1000)
+    local=dict(ctx,vertical_config=(motion,requested,maximum))
+    def report(line):
+        emit(progress,kind,"log",str(line),candidate=key,group_status="running")
+    report("Checking opening trajectory and conveyor window")
+    data=opening_method(local,robot,mask,kind,selected,views,event,report)
+    record=station.complete(data,selected,robot,kind)
+    csv,joints,analysis=data["at4"]["_export_payload"]
+    groups=json.loads(joints)
+    if (len(groups)!=1 or str(groups[0]["group_id"])!=str(IDS[kind])
+            or groups[0].get("side_coverage_status")=="PARTIAL_TARGETS_PENDING"):
+        raise ValueError("Incomplete opening group")
+    xs=np.asarray(groups[0]["world_x_m"],float)*1000
+    if (xs.ndim!=1 or len(xs)<2 or not np.isfinite(xs).all() or np.any(np.diff(xs)<=0)
+            or xs[0]<lo-1e-5 or xs[-1]>hi+1e-5):
+        raise ValueError("Opening track outside requested interval")
+    for suffix,content in ((".csv",csv),(".csv.joints.json",joints),(".analysis",analysis)):
+        (root/(key+suffix)).write_bytes(content)
+    (root/(key+".summary")).write_text(station._json(record))
+    return dict(record,key=key,start_mm=float(xs[0]),end_mm=float(xs[-1]),
+                payload_id=hashlib.sha256(csv+joints).hexdigest())
+
+
 def candidate(key, kind, bounds, root):
     from core.f6_cell import _event
     ctx,robot,mask,work = station._inputs
-    record = station._compute(key,kind,bounds,root)
+    if kind=="large_opening":
+        from core.f6_cell import _worker
+        job = (key,kind,bounds,mask,work[kind])
+        record = _worker(opening_candidate,ctx,robot,job,root)
+        # Score the resolved interior of each mouth, not the entrance rim.
+        selected,views = work[kind]
+        mouths = views["entrances"] if len(selected)>1 else {next(iter(selected)):views}
+        shell = np.full(len(mask),-1,dtype=int)
+        for label,view in mouths.items():
+            shell[view["shell_rows"]] = label
+        ctx = dict(ctx,labels=shell)
+    else:
+        record = station._compute(key,kind,bounds,root)
     group, = replay(ctx,robot,root/(key+".csv")).groups
     base, product = ctx["bases"][robot], ctx["product"]
     xyz = group.target_xyz @ base[:3,:3].T + base[:3,3]
@@ -106,7 +162,7 @@ def candidate(key, kind, bounds, root):
 
 def ranked(bank, speed, vmax, tried, edges):
     """Exact ranking on the sampled bank. Each edge uses a necessary velocity bound."""
-    if not all(bank.values()):
+    if not bank or not all(bank.values()):
         return []
     options = {}
     for kind,items in bank.items():
@@ -133,14 +189,14 @@ def ranked(bank, speed, vmax, tried, edges):
                 if not possible:
                     continue
             extend(order[1:],path+[c],gap+dt,travel+length)
-    for order in permutations(IDS):
+    for order in permutations(bank):
         extend(order,[],0.,0.)
     return sorted(result,key=lambda pair:pair[0])
 
 
 def windows(bank,lo,hi):
     """Broad overlapping early/middle/late windows, followed by targeted gap repairs."""
-    yield dict.fromkeys(IDS,(lo,hi))
+    yield dict.fromkeys(bank,(lo,hi))
     for offset in (0.,.25,.5):
         batch = {}
         for kind,items in bank.items():
@@ -153,13 +209,17 @@ def windows(bank,lo,hi):
                 batch[kind]=(a,b)
         # The fourth wave is the scheduling barrier even if its window is cached.
         yield batch
-    for kind in IDS:
+    if len(bank)==1:
+        return
+    for kind in bank:
         rest={k:v for k,v in bank.items() if k!=kind}
         if not all(rest.values()):
             continue
         gaps=[]
-        for left,right in station.schedules(rest,set()):
-            for a,b in ((lo,left["start_mm"]),(left["end_mm"],right["start_mm"]),(right["end_mm"],hi)):
+        for scheduled in station.schedules(rest,set()):
+            starts = [lo]+[c["end_mm"] for c in scheduled]
+            ends = [c["start_mm"] for c in scheduled]+[hi]
+            for a,b in zip(starts,ends):
                 if b>a and not any(a<=c["start_mm"] and c["end_mm"]<=b for c in bank[kind]):
                     gaps.append((b-a,a,b))
         for span,a,b in sorted(set(gaps),reverse=True)[:2]:
@@ -168,25 +228,20 @@ def windows(bank,lo,hi):
 
 def package(ctx,robot,mask,work,bank,failures,plan,pair,transfers,root,folder):
     """Paint-only CSV, with the full validated transfer spline in the companion."""
-    from core.trajectory_4 import AT4_WAYPOINT_COLUMNS
     from core.at4_merge import _read_pair,_number
     target = folder/(robot+".csv")
-    groups = pair["groups"]
-    plan = [dict(c,group_id=IDS[c["method"]]) for c in plan]
-    mapping = {str(g["group_id"]):str(IDS[c["method"]]) for g,c in zip(groups,plan)}
-    with target.open("w",newline="") as stream:
-        writer=csv.DictWriter(stream,fieldnames=AT4_WAYPOINT_COLUMNS)
-        writer.writeheader()
-        for row in pair["rows"]:
-            writer.writerow(dict(row,group_id=mapping[str(row["group_id"])]))
-    for g in groups:
-        g["group_id"]=mapping[str(g["group_id"])]
-    groups[0]["integrated_f6_phases"]=json.loads(transfers["joints"])
-    Path(str(target)+".joints.json").write_text(json.dumps(groups,allow_nan=False))
+    expected = [str(IDS[c["method"]]) for c in plan]
+    if list(pair["by_group"]) != expected or (transfers is None) != (len(plan)==1):
+        raise ValueError("Validated groups or transfer schedule missing")
+    if transfers is not None:
+        groups = pair["groups"]
+        groups[0]["integrated_f6_phases"]=json.loads(transfers["joints"])
+        Path(str(target)+".joints.json").write_text(json.dumps(groups,allow_nan=False))
+        pair=_read_pair(target,_number(ctx["vertical_config"][0]["workspace_conveyor_speed_mm_s"],"conveyor")/1000,robot)
     track=replay(ctx,robot,target)
-    if len(track.groups)!=5 or [g.paint for g in track.groups]!=[True,False,True,False,True]:
-        raise ValueError("Unified replay did not recover both transfers")
-    pair=_read_pair(target,_number(ctx["vertical_config"][0]["workspace_conveyor_speed_mm_s"],"conveyor")/1000,robot)
+    if ([g.paint for g in track.groups] != [True,False]*(len(plan)-1)+[True]
+            or [g.name for g in track.groups if g.paint] != expected):
+        raise ValueError("Unified replay did not recover the validated method sequence")
     station.archive(ctx,robot,mask,work,bank,failures,plan,pair,transfers,root,folder)
 
 
@@ -200,9 +255,9 @@ def generate(ctx,robot,mask,parent,cancel,progress):
     if not enabled():
         raise ValueError("Integrated F6 requires AUBO simulation mode")
     work=station.tasks(ctx,robot,mask,stop)
-    if set(work)!=set(IDS):
-        raise ValueError("Integrated F6 requires assigned Flange, Hole and Curved Surface only. Use existing F6 for other combinations.")
-    if (ctx.get("plan") or {}).get("patches"):
+    if not work or not set(work).issubset(IDS):
+        raise ValueError("Assign at least one supported F6 method to the selected robot.")
+    if set((ctx.get("plan") or {}).get("patches", ())).intersection(ctx["labels"][mask]):
         raise ValueError("Integrated F6 requires whole assigned surfaces. Shared subregions need separate validation.")
     motion,requested,maximum=ctx["vertical_config"]
     lo,hi=[1000*float(motion["workspace_x_"+k+"_m"]) for k in ("min","max")]
@@ -213,14 +268,14 @@ def generate(ctx,robot,mask,parent,cancel,progress):
     vmax=np.array([model["limits"][j]["max_velocity"] for j in model["joints"]])
     if vmax.shape!=(6,) or not np.isfinite(vmax).all() or np.any(vmax<=0):
         raise ValueError("Missing installed joint velocity limits")
-    bank={kind:[] for kind in IDS}
-    attempts=dict.fromkeys(IDS,0)
+    bank={kind:[] for kind in work}
+    attempts=dict.fromkeys(work,0)
     seen,tried,edges,errors=set(),set(),{},[]
-    for kind in IDS:
+    for kind in work:
         emit(progress,kind,"group_queued","Queued",group_status="queued",target_ids=sorted(map(int,work[kind][0])))
     mp=multiprocessing.get_context("spawn")
     messages,event=mp.Queue(),mp.Event()
-    workers=min(3,capacity())
+    workers=min(len(work),capacity())
     def drain():
         while True:
             try:
@@ -268,10 +323,10 @@ def generate(ctx,robot,mask,parent,cancel,progress):
                         emit(progress,kind,"candidate_ready",f"AT2–AT4 passed · {item['mean_mm_s']:.2f} mm/s · "
                             f"lowest sampled face coverage {100*min(item['coverage'].values()):.2f}%",
                             group_status="candidate_ready",candidate_count=len(bank[kind]))
-                if wave<3:
+                if wave<3 and len(work)>1:
                     continue
                 ranked_plans=ranked(bank,speed,vmax,tried,edges)
-                progress(f"Six orders evaluated · {len(ranked_plans)} untested combinations after pruning")
+                progress(f"{factorial(len(work))} execution order(s) evaluated · {len(ranked_plans)} untested combinations after pruning")
                 for (gap,span,_,keys),plan in ranked_plans:
                     stop()
                     tried.add(keys)
@@ -294,7 +349,7 @@ def generate(ctx,robot,mask,parent,cancel,progress):
                              group_status="complete",candidate_count=len(bank[c["method"]]))
                     progress(f"Selected {order} · {span:.3f} s including {gap:.3f} s transfers")
                     return output,plan
-            for kind in IDS:
+            for kind in work:
                 ready=bool(bank[kind])
                 emit(progress,kind,"final","No compatible schedule" if ready else "No validated candidate",
                      group_status="candidate_ready" if ready else "failed",candidate_count=len(bank[kind]))

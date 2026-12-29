@@ -1,4 +1,6 @@
 import csv
+from itertools import combinations
+from math import factorial
 import json
 import tempfile
 import unittest
@@ -22,7 +24,7 @@ def item(kind,i,quality=1.):
 
 class Integrated(unittest.TestCase):
     def test_all_orders_and_edge_cache(self):
-        bank={k:[item(k,i) for i in range(3)] for k in flow.IDS}
+        bank={k:[item(k,i) for i in range(3)] for k in ("flange","hole","visible_side")}
         edges={}
         options=flow.ranked(bank,30.,np.ones(6),set(),edges)
         self.assertEqual(len({tuple(c["method"] for c in p) for _,p in options}),6)
@@ -31,7 +33,7 @@ class Integrated(unittest.TestCase):
         self.assertEqual(len(edges),count)
 
     def test_no_coverage_trade_or_unreachable_gap(self):
-        bank={k:[item(k,i)] for i,k in enumerate(flow.IDS)}
+        bank={k:[item(k,i)] for i,k in enumerate(("flange","hole","visible_side"))}
         bank["visible_side"]=[item("visible_side",2,.92),item("visible_side",4)]
         result=flow.ranked(bank,30.,np.ones(6),set(),{})
         self.assertEqual(len(result),1)
@@ -40,12 +42,33 @@ class Integrated(unittest.TestCase):
         self.assertFalse(flow.ranked(bank,30.,np.ones(6),set(),{}))
 
     def test_cached_windows_still_schedule(self):
-        bank={k:[dict(item(k,i),key=k)] for i,k in enumerate(flow.IDS)}
+        bank={k:[dict(item(k,i),key=k)] for i,k in enumerate(("flange","hole","visible_side"))}
         waves=flow.windows(bank,0.,90.)
         self.assertEqual(len([next(waves) for _ in range(4)]),4)
         self.assertEqual(len(flow.ranked(bank,30.,np.ones(6),set(),{})),1)
 
+    def test_all_subsets(self):
+        for n in range(1,5):
+            for kinds in combinations(flow.IDS,n):
+                bank={k:[dict(item(k,i),key=k+str(i)) for i in range(n)] for k in kinds}
+                waves=list(flow.windows(bank,0.,150.))
+                self.assertEqual(set(waves[0]),set(kinds))
+                self.assertTrue(all(set(w)<=set(kinds) for w in waves))
+                self.assertEqual(len(flow.ranked(bank,30.,np.ones(6),set(),{})),factorial(n))
+
+    def test_opening_requests_checked_orbit(self):
+        view={"shell_rows":[3]}
+        with patch("core.f6_cell.analyse_method") as run:
+            flow.opening_method({},"robot1",None,"large_opening",{1},view,None,None)
+            self.assertTrue(run.call_args.args[5]["atx_open_orbit"])
+            self.assertNotIn("atx_open_orbit",view)
+
     def test_replay(self):
+        for ids in (("4",),("4","2"),("3","1","2"),("4","3","1","2")):
+            with self.subTest(ids=ids):
+                self.check_replay(ids)
+
+    def check_replay(self,ids):
         fx=fixture.ReplayTest()
         fx.setUp()
         spec=fx.spec
@@ -64,7 +87,7 @@ class Integrated(unittest.TestCase):
             with path.open("w") as f:
                 writer=csv.writer(f)
                 writer.writerow(AT4_WAYPOINT_COLUMNS)
-                for i,gid in enumerate(("3","1","2")):
+                for i,gid in enumerate(ids):
                     t=[2*i,2*i+1]
                     x=[.03*j for j in t]
                     for a,b in zip(t,x):
@@ -72,9 +95,13 @@ class Integrated(unittest.TestCase):
                     groups.append(dict(metadata,group_id=gid,time_s=t,world_x_m=x,joints=[q,q],
                                    velocity="0.03",validation_scope="PAINT_ONLY_SIMULATION"))
             companion.write_text(json.dumps(groups))
+            if len(ids)==1:
+                track=load_track(path,"robot1",spec,30.,fx.base,fx.bases,product=np.eye(4))
+                self.assertEqual([g.name for g in track.groups],list(ids))
+                return
             source=load_at5_groups([path],30.,"robot1")
             phases=[]
-            for i in range(5):
+            for i in range(2*len(ids)-1):
                 paint=i%2==0
                 g=source[i//2].copy() if paint else dict(group_id=f"T{i}",time_s=[i+.5],
                     world_x_m=[(i+.5)*.03],joints=[q],poses=[pose],before_group_id=str(i//2+1),
@@ -95,7 +122,7 @@ class Integrated(unittest.TestCase):
                 companion.write_text(json.dumps(groups))
                 return load_track(path,"robot1",spec,30.,fx.base,fx.bases,product=np.eye(4))
             track=read()
-            self.assertEqual([g.name for g in track.groups if g.paint],["3","1","2"])
+            self.assertEqual([g.name for g in track.groups if g.paint],list(ids))
             self.assertTrue(track.sample(.015)[2])
             self.assertFalse(track.sample(.045)[2])
             phases[1]["joint_velocity_rad_s"][0][0]=30.
