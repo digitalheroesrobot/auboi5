@@ -4,7 +4,11 @@ import numpy as np
 import trimesh
 
 from core.geometry_analyzer import filter_small_surface_patches
-from core.painting_geometry import classify_painting_geometry, face_type_colors
+from core.painting_geometry import (
+    classify_painting_geometry,
+    face_type_colors,
+    filter_painting_catalogue,
+)
 
 
 class SmallPatchFilterTests(unittest.TestCase):
@@ -65,6 +69,28 @@ class SmallPatchFilterTests(unittest.TestCase):
         )
         colors = face_type_colors(labels, catalogue)
         np.testing.assert_array_equal(colors[0], [101, 108, 115])
+
+    def test_catalogue_pruning_removes_only_excluded_ids_and_keeps_links_valid(self):
+        catalogue = {
+            "patches": [
+                {"patch_id": 0, "type": "circle", "group_id": 3},
+                {"patch_id": 1, "type": "hole", "attached_to": 0, "group_id": 3},
+                {"patch_id": 2, "type": "side_surface", "group_id": 4},
+            ],
+            "neighbors": {"0": [1, 2], "1": [0], "2": [0]},
+            "counts": {"circle": 1, "hole": 1, "side_surface": 1},
+            "group_count": 3,
+        }
+
+        filtered = filter_painting_catalogue(catalogue, {2})
+
+        self.assertEqual(
+            [record["patch_id"] for record in filtered["patches"]],
+            [0, 1],
+        )
+        self.assertEqual(filtered["neighbors"], {"0": [1], "1": [0]})
+        self.assertEqual(filtered["patches"][1]["group_id"], 3)
+        self.assertEqual(filtered["excluded_patch_ids"], [2])
 
     def test_invalid_labels_and_mismatched_patch_records_fail_closed(self):
         with self.assertRaises(ValueError):
