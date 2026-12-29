@@ -181,6 +181,31 @@ def screen_curves(curves,t,x,idx,screen):
     return clear.reshape(len(times),len(curves)).all(axis=0)
 
 
+def complete_families(layer,labels,count):
+    """Only same-family anchor chains can enter corridors()."""
+    keep=np.zeros(len(layer),bool)
+    for label in np.unique(labels):
+        group=labels==label
+        if len(np.unique(layer[group]))==count:
+            keep |= group
+    return keep
+
+
+def constant_profiles(path,safe):
+    """Try a constant axial offset when smoothing introduced wrist acceleration."""
+    common=np.flatnonzero(safe.all(axis=0))
+    if not len(common):
+        return
+    # Prefer clearance on adjacent bins and small deviations from the source.
+    angles=(common+12)%24-12
+    margin=(safe[:,(common-1)%24].sum(axis=0)+safe[:,(common+1)%24].sum(axis=0))
+    original=Rotation.from_quat(path["world_quat_xyzw"])
+    for j in np.lexsort((abs(angles),-margin))[:3]:
+        spin=Rotation.from_rotvec([0.,0.,angles[j]*np.pi/12])
+        yield dict(path,world_quat_xyzw=(original*spin).as_quat(),
+                   rescheduled=True,roll_search=True)
+
+
 def recover(path,report,frame,base,workspace,vertices,faces,name,event,stop,progress):
     from core.aubo_atx import run_scan
     from core.aubo_preview import load_model
@@ -196,13 +221,21 @@ def recover(path,report,frame,base,workspace,vertices,faces,name,event,stop,prog
     if len(np.unique(layer))!=len(idx):
         progress("[F6] No reserved IK at one or more roll anchors")
         return
-    progress(f"[F6] Screening {len(q)} wrist poses at {len(idx)} conveyor positions")
+    labels = families(model,q,stop)
+    keep = complete_families(layer,labels,len(idx))
+    if not keep.any():
+        progress("[F6 wrist] No single IK family reaches every anchor before collision screening")
+        return
+    progress(f"[F6 wrist] Screening {keep.sum()}/{len(q)} poses at {len(idx)} positions · proposals only")
+    q,layer,roll,labels = q[keep],layer[keep],roll[keep],labels[keep]
     x = np.asarray(path["origin_x_mm"])[idx[layer]]
     def screen(q,x):
         stop()
         req = dict(product=frame.tolist(),robot=base.tolist(),robot_name=name,
                    side_six=dict(roll_probes=q.tolist(),origin_x_mm=x.tolist()))
-        result = run_scan(req,vertices,faces,workspace/"reachability",event,progress)
+        def probe_log(line):
+            progress(line.replace("[F AT3","[F6 wrist probe"))
+        result = run_scan(req,vertices,faces,workspace/"reachability",event,probe_log)
         if (result.get("proposal_only") is not True or result["checked"]!=len(q)
                 or result["robot_model_sha256"]!=model_identity(spec)
                 or result["workplace_sha256"]!=report["workplace_sha256"]
@@ -213,35 +246,65 @@ def recover(path,report,frame,base,workspace,vertices,faces,name,event,stop,prog
         return clear
     clear=screen(q,x)
     t = np.asarray(path["time_s"])
-    labels = families(model,q,stop)
+    missing=np.flatnonzero(np.bincount(layer[clear],minlength=len(idx))==0)
+    if len(missing):
+        first=idx[missing[0]]
+        progress(f"[F6 wrist] All retained poses blocked at {len(missing)} anchors · "
+                 f"first knot {first}, X {path['origin_x_mm'][first]:.2f} mm")
+        return
     xyz = (path["world_mm"]/1000-base[:3,3]) @ base[:3,:3]
     bounds = limits(spec)
     original = Rotation.from_quat(path["world_quat_xyzw"][idx])
-    candidates=[]
-    for label,spin,safe in corridors(q,layer,roll,clear,t[idx],labels,stop):
-        for proposal in profiles(path,idx,spin):
-            stop()
-            rotation=Rotation.from_quat(proposal["world_quat_xyzw"])
-            relative=(original.inv()*rotation[idx]).as_rotvec()[:,2]
-            bins=np.rint(relative*12/np.pi).astype(int)%24
-            misses=np.count_nonzero(~safe[np.arange(len(idx)),bins])
-            frames=base[:3,:3].T @ rotation.as_matrix()
-            for joints in branches(model,xyz,frames,stop):
-                if families(model,joints[:1],stop)[0]!=label:
-                    continue
-                curve,check=spline_bounds(t,joints,model,bounds,RESERVE_RAD)
-                if (check["position_ok"] and check["dynamics_ok"]
-                        and np.all(families(model,joints,stop)==label)):
-                    candidates.append((misses,max(check["acceleration_ratio"]),curve,
-                                       dict(proposal,roll_family=int(label))))
-                break
-    if not candidates:
-        progress("[F6] No continuous screened roll passed dynamics at this X")
+    options=list(corridors(q,layer,roll,clear,t[idx],labels,stop))
+    if not options:
+        progress("[F6 wrist] Clear poses exist but no single IK family spans every anchor")
         return
-    candidates.sort(key=lambda row:row[:2])
-    progress(f"[F6] Checking {len(candidates)} smoothed wrist paths with MoveIt")
-    passed=screen_curves([row[2] for row in candidates],t,path["origin_x_mm"],idx,screen)
-    progress(f"[F6] {passed.sum()}/{len(passed)} wrist paths available for full validation")
-    for ok,(_,_,_,proposal) in zip(passed,candidates):
-        if ok:
-            yield proposal
+    seen=set()
+    for mode in ("smoothed","constant"):
+        candidates=[]
+        tested=continuous=reserved=0
+        best=None
+        for label,spin,safe in options:
+            trials=profiles(path,idx,spin) if mode=="smoothed" else constant_profiles(path,safe)
+            for proposal in trials:
+                stop()
+                token=(int(label),proposal["world_quat_xyzw"].tobytes())
+                if token in seen:
+                    continue
+                seen.add(token)
+                tested+=1
+                rotation=Rotation.from_quat(proposal["world_quat_xyzw"])
+                relative=(original.inv()*rotation[idx]).as_rotvec()[:,2]
+                bins=np.rint(relative*12/np.pi).astype(int)%24
+                misses=np.count_nonzero(~safe[np.arange(len(idx)),bins])
+                frames=base[:3,:3].T @ rotation.as_matrix()
+                for joints in branches(model,xyz,frames,stop):
+                    if not np.all(families(model,joints,stop)==label):
+                        continue
+                    continuous+=1
+                    curve,check=spline_bounds(t,joints,model,bounds,RESERVE_RAD)
+                    if not check["position_ok"]:
+                        continue
+                    reserved+=1
+                    if check["dynamics_ok"]:
+                        candidates.append((misses,max(check["acceleration_ratio"]),curve,
+                                           dict(proposal,roll_family=int(label))))
+                        break
+                    ratios=np.stack([check["velocity_ratio"],check["acceleration_ratio"]])
+                    kind,joint=np.unravel_index(ratios.argmax(),ratios.shape)
+                    peak=(float(ratios.max()),("velocity","acceleration")[kind],joint+1)
+                    if best is None or peak<best:
+                        best=peak
+        if not tested:
+            continue
+        detail=(f" · best rejected peak J{best[2]} {best[1]} {best[0]:.4f}x" if best else "")
+        progress(f"[F6 wrist] {mode} profiles={tested}, continuous branches={continuous}, "
+                 f"within joint reserves={reserved}, dynamics passed={len(candidates)}"+detail)
+        if not candidates:
+            continue
+        candidates.sort(key=lambda row:row[:2])
+        passed=screen_curves([row[2] for row in candidates],t,path["origin_x_mm"],idx,screen)
+        progress(f"[F6 wrist] {passed.sum()}/{len(passed)} {mode} paths available for full validation")
+        for ok,(_,_,_,proposal) in zip(passed,candidates):
+            if ok:
+                yield proposal

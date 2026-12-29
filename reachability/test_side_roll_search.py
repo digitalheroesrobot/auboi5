@@ -92,3 +92,62 @@ class RollTests(unittest.TestCase):
         curves=[lambda t:np.zeros((len(t),6)),lambda t:np.ones((len(t),6))]
         passed=screen_curves(curves,np.array([0.,1.,3.]),[0,30,90],np.array([0,2]),screen)
         np.testing.assert_array_equal(passed,[True,False])
+
+    def test_only_complete_families_need_probes(self):
+        from core.side_roll_search import complete_families
+        layer=np.array([0,0,1,1,2,2])
+        labels=np.array([3,4,3,4,3,7])
+        np.testing.assert_array_equal(complete_families(layer,labels,3),
+                                      [True,False,True,False,True,False])
+
+    def test_constant_fallback_preserves_clock_and_axis(self):
+        from core.side_roll_search import constant_profiles
+        safe=np.ones((4,24),bool)
+        safe[0,:]=False
+        path=dict(time_s=np.arange(4.),spray_on=np.ones(4,bool),
+                  world_quat_xyzw=Rotation.from_rotvec(np.eye(4,3)).as_quat())
+        self.assertEqual(list(constant_profiles(path,safe)),[])
+        safe[0,5]=True
+        proposal,=constant_profiles(path,safe)
+        self.assertIs(proposal["time_s"],path["time_s"])
+        self.assertIs(proposal["spray_on"],path["spray_on"])
+        r=Rotation.from_quat(path["world_quat_xyzw"])
+        delta=r.inv()*Rotation.from_quat(proposal["world_quat_xyzw"])
+        np.testing.assert_allclose(delta.as_rotvec(),np.tile([0,0,5*np.pi/12],(4,1)),atol=1e-12)
+
+    def test_only_complete_clear_track_reaches_at4(self):
+        from unittest.mock import patch,Mock
+        from core import side_validation as v
+        from contextlib import ExitStack
+        def path(n):
+            return dict(time_s=np.arange(n)*.01,origin_x_mm=np.arange(n)*.3,
+                        met=True,spray_on=np.ones(n,bool),bad_spray=np.zeros(n,bool),
+                        too_close=np.zeros(n,bool),too_far=np.zeros(n,bool),joints_rad=np.zeros((n,6)))
+        mid=path(1)
+        mid["origin_x_mm"][:]=.15
+        spec=dict(urdf="",base="",tip="",joints=[])
+        with ExitStack() as stack:
+            for name,value in (("core.side_motion.conveyor",30.),("core.aubo_preview.load_model",(spec,None)),
+                    ("Axial_IK.AxialIK",None),("core.side_validation.gun_test",np.zeros(1,bool)),
+                    ("core.side_validation.clearance",None),("core.side_motion.midpoints",mid),
+                    ("core.aubo_atx.validate_profile",None),("auboi5_painting_moveit.tcp.model_identity","model"),
+                    ("core.side_motion.bounds",(None,dict(position_ok=True,dynamics_ok=True))),
+                    ("core.side_validation.kinematics",dict(continuous=True,peak_step_deg=0.,
+                        ik_counts=np.ones(2),joints_rad=np.zeros((2,6))))):
+                stack.enter_context(patch(name,return_value=value))
+            scan=stack.enter_context(patch("core.aubo_atx.run_scan"))
+            for partial,blocked,probe,passed in [(True,[0],False,False),(False,[1],False,False),
+                    (False,[],True,False),(False,[],False,True)]:
+                logs=[]
+                scan.return_value=dict(checked=1 if partial else 3,blocked=blocked,early_reject=partial,
+                                       proposal_only=probe,robot_model_sha256="model")
+                finish=Mock(return_value={"ok":True})
+                result=v.validate(path(2),np.eye(4),np.eye(4),None,{},None,None,"robot1",
+                                  None,lambda:None,logs.append,motion={},finalize=finish)
+                self.assertEqual(result["passed"],passed,logs)
+                self.assertEqual(finish.call_count,int(passed))
+                if passed:
+                    self.assertTrue(result["stages"]["6-9"])
+                    self.assertIn("[F AT3] PASS"," ".join(logs))
+                if blocked:
+                    self.assertIn("AT4 skipped"," ".join(logs))

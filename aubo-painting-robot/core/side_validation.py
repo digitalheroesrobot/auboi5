@@ -258,9 +258,15 @@ def _validate(path,frame,base,surface,profile,vertices,faces,name,event,stop,pro
                    workplace_sha256=result.get("workplace_sha256"))
         out.update(checked_samples=checked,total_samples=len(poses),
                    early_reject=partial,collision_cause=result.get("cause","unknown"))
+        if result.get("proposal_only"):
+            raise RuntimeError("Wrist probes cannot certify a continuous AT3 path")
         hits=result["blocked"]
         if not isinstance(hits,list) or any(type(i)!=int or not 0<=i<len(poses) for i in hits):
             raise ValueError("Invalid collision report")
+        if hits:
+            first=min(hits)
+            progress(f"[F AT3] REJECT · {checked}/{len(poses)} checked, {len(hits)} blocked "
+                     f"· sample {first+1}, X {origins[first]:.2f} mm · {out['collision_cause']} · AT4 skipped")
         out["robot_collision"]=[i//2 for i in hits if i%2==0] if out["continuous"] else hits
         out["robot_intervals"]=[i//2 for i in hits if i%2] if out["continuous"] else []
         stages["6-2"]=bool(out["continuous"] and not hits and not out["gun_collision"].any()
@@ -273,6 +279,7 @@ def _validate(path,frame,base,surface,profile,vertices,faces,name,event,stop,pro
         out["passed"]=bool(out["at3_samples"])
     except (ImportError,ValueError,RuntimeError,OSError,KeyError,TypeError) as exc:
         stop()
+        progress(f"[F6] Validation unavailable · {exc}")
         out.update(scene="UNAVAILABLE",error=str(exc))
     return out
 
@@ -304,10 +311,11 @@ def validate(path,frame,base,surface,profile,vertices,faces,name,event,stop,prog
                 out["stages"]["6-9"]=False
                 history[-1]["at4_error"]=str(exc)
                 final_rejection=out
-                progress("[F AT4] "+str(exc))
+                progress("[F AT4] REJECT · "+str(exc))
             else:
                 stop()
                 out["stages"]["6-9"]=True
+                progress("[F AT4] PASS · replay verified")
                 return out
         if (not pending or out["scene"]=="UNAVAILABLE"
                 or out["gun_collision"].any() or not path["met"]):
