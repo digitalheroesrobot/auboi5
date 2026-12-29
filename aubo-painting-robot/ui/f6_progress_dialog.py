@@ -215,12 +215,18 @@ class _GroupPanel:
     def tick(self, now=None):
         now = time.monotonic() if now is None else now
         self.elapsed_label.setText("Compute time: " + (_clock(self.elapsed(now)) if self.started is not None else "—"))
-        if self.group_status in ("complete", "failed", "cancelled", "not_assigned"):
-            self.remaining_label.setText("Remaining: " + ("00:00" if self.group_status == "complete" else "—"))
+        if self.group_status == "complete":
+            self.remaining_label.setText("Remaining: 00:00")
+        elif self.group_status == "candidate_ready":
+            self.remaining_label.setText("Remaining: awaiting merge")
+        elif self.group_status == "checking":
+            self.remaining_label.setText("Remaining: final validation")
+        elif self.group_status in ("failed", "cancelled", "not_assigned"):
+            self.remaining_label.setText("Remaining: —")
         elif self.remaining_s is not None and self.remaining_at is not None:
             left = max(0.0, self.remaining_s - (now - self.remaining_at))
             self.remaining_label.setText("Remaining: ~" + _clock(left))
-        elif self.group_status in ("queued", "running", "candidate_ready", "retrying", "checking"):
+        elif self.group_status in ("queued", "running", "retrying"):
             self.remaining_label.setText("Remaining: estimating")
         else:
             self.remaining_label.setText("Remaining: —")
