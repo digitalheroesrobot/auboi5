@@ -282,4 +282,4 @@ def save_inspection(path,ctx,data):
             points_mm=data["coverage_surface_mm"],face_ids=data["coverage_face_ids"],
             weights_mm2=data["coverage_weights_mm2"],owner=data["coverage_owner_index"],
             six_json=encode(data.get("six")),trajectory_json=encode(data.get("trajectory")),
-            flange_json=encode(summary))
+            at4_json=encode(data.get("at4")),flange_json=encode(summary))
