@@ -375,6 +375,10 @@ class FlangeScope(QDialog):
         if self.cavity:
             self.export_name="F_big_hole_RViz_only.csv" if data.get("mesh_warning") else "F_big_hole_AT4.csv"
             self.setWindowTitle("F6 · Large Opening · Simulation only")
+        if (data.get("trajectory") is not None and not self.hole and not self.cavity
+                and not data.get("flange_back")):
+            self._init_flange_dashboard()
+            return
         self.resize(1050,760)
         layout=QVBoxLayout(self)
         def label(message):
@@ -550,6 +554,51 @@ class FlangeScope(QDialog):
         close=QPushButton("Close")
         close.clicked.connect(self.accept)
         layout.addWidget(close)
+
+    def _init_flange_dashboard(self):
+        """Use the dedicated large-format dashboard for generated flange paths only."""
+        from PySide6.QtWidgets import QHBoxLayout
+        from ui.flange_result_dashboard import FlangeResultDashboard
+        self.setWindowTitle("F6 · Flange Painting Simulation — Automatic Trajectory Result")
+        self.resize(1484,1060)
+        self.setMinimumSize(1180,840)
+        self.setSizeGripEnabled(True)
+        self.setStyleSheet("""
+            QDialog { background:#07131d; color:#edf5f8; }
+            QPushButton#DashboardActionButton {
+                background:#102a38; color:#f2fbff; border:1px solid #3a7188;
+                border-radius:8px; padding:10px 14px; font-size:13px; font-weight:800;
+            }
+            QPushButton#DashboardActionButton:hover { background:#174357; border-color:#4dd5e8; }
+            QPushButton#DashboardActionButton:disabled { color:#82939d; background:#17242d; border-color:#35434b; }
+        """)
+        layout=QVBoxLayout(self)
+        layout.setContentsMargins(8,8,8,8)
+        layout.setSpacing(8)
+        self.dashboard=FlangeResultDashboard(self.ctx,self.data,self)
+        self.plot=self.dashboard.plot
+        self.replay_stage_label=self.dashboard.replay_stage_label
+        layout.addWidget(self.dashboard,1)
+        actions=QHBoxLayout()
+        actions.setSpacing(9)
+        save=QPushButton("▣  Save Local Inspection Data\nIncludes CAD (.npz)")
+        save.setObjectName("DashboardActionButton")
+        save.setMinimumHeight(62)
+        save.clicked.connect(self.save_inspection)
+        actions.addWidget(save,1)
+        export=QPushButton("⇧  Export AT4 Replay\nCSV + Joints JSON + Analysis CSV")
+        export.setObjectName("DashboardActionButton")
+        export.setMinimumHeight(62)
+        export.setEnabled(self.dashboard.at4_passed)
+        export.clicked.connect(self.save_replay)
+        self.export_button=export
+        actions.addWidget(export,1)
+        close=QPushButton("×  Close")
+        close.setObjectName("DashboardActionButton")
+        close.setMinimumHeight(62)
+        close.clicked.connect(self.accept)
+        actions.addWidget(close,1)
+        layout.addLayout(actions)
 
     def save_inspection(self):
         name="F_big_hole_inspection.npz" if self.cavity else "F_hole_inspection.npz" if self.hole else "F_flange_inspection.npz"
