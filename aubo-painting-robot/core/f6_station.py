@@ -392,6 +392,7 @@ def generate(ctx, robot, mask, parent, cancel, progress):
                                     candidate_count=len(bank[kind]), candidate=c["key"])
                                 continue
                             bank[kind].append(c)
+                            last_errors[kind] = ""
                             _progress_event(progress, kind, "candidate_ready",
                                 f"{c['key']} passed AT4 · X {c['start_mm']:.2f}–{c['end_mm']:.2f} mm · "
                                 f"painting {c['seconds']:.3f} s",
@@ -426,15 +427,6 @@ def generate(ctx, robot, mask, parent, cancel, progress):
                             progress(errors[-1])
                             continue
                         winner = plan
-                        for candidate in winner:
-                            kind = candidate["method"]
-                            _progress_event(progress, kind, "group_complete",
-                                f"Final schedule accepted · X {candidate['start_mm']:.2f}–"
-                                f"{candidate['end_mm']:.2f} mm · painting {candidate['seconds']:.3f} s",
-                                group_status="complete", candidate=candidate["key"],
-                                candidate_count=len(bank[kind]), attempts=attempts[kind],
-                                start_mm=float(candidate["start_mm"]), end_mm=float(candidate["end_mm"]),
-                                painting_seconds=float(candidate["seconds"]))
                         break
                     if winner:
                         break
@@ -445,7 +437,7 @@ def generate(ctx, robot, mask, parent, cancel, progress):
             counts = {k:len(v) for k,v in bank.items()}
             for kind in work:
                 detail = f"No accepted combined schedule · {counts[kind]} AT4 candidate(s)"
-                if last_errors[kind]:
+                if counts[kind] == 0 and last_errors[kind]:
                     detail += f" · last candidate rejection: {last_errors[kind]}"
                 _progress_event(progress, kind, "group_failed", detail,
                     group_status="failed", candidate_count=counts[kind], attempts=attempts[kind])
@@ -456,4 +448,13 @@ def generate(ctx, robot, mask, parent, cancel, progress):
         stop()
         output = Path(parent)/("F6_"+robot+"_"+uuid4().hex[:12])
         folder.rename(output)
+        for candidate in winner:
+            kind = candidate["method"]
+            _progress_event(progress, kind, "group_complete",
+                f"Final schedule accepted · X {candidate['start_mm']:.2f}–"
+                f"{candidate['end_mm']:.2f} mm · painting {candidate['seconds']:.3f} s",
+                group_status="complete", candidate=candidate["key"],
+                candidate_count=len(bank[kind]), attempts=attempts[kind],
+                start_mm=float(candidate["start_mm"]), end_mm=float(candidate["end_mm"]),
+                painting_seconds=float(candidate["seconds"]))
         return output, winner
