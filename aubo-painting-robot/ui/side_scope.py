@@ -4,7 +4,7 @@ import numpy as np
 import pyvista as pv
 from pyvistaqt import QtInteractor
 from PySide6.QtWidgets import (QDialog,QVBoxLayout,QLabel,QPushButton,QFileDialog,
-                               QMessageBox)
+                               QMessageBox,QPlainTextEdit,QTabWidget)
 from core.standard_waypoints import preview_world_points
 
 

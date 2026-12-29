@@ -1,4 +1,5 @@
 """F6 Hole regression with the actual CAD guide and a synthetic AUBO chain."""
+import ast
 import json
 from pathlib import Path
 import tempfile
@@ -153,3 +154,21 @@ class HoleTest(unittest.TestCase):
         self.assertEqual(blocked_orbits(path,dict(gun_intervals=[4])),{41})
         self.assertEqual(blocked_orbits(path,dict(gun_collision=[0,1,0,0,0,0,0])),{20})
         self.assertFalse(blocked_orbits(path,dict(gun_intervals=[0,1])))
+
+    def test_hole_result_dialog_imports_all_tab_widgets(self):
+        source = (Path(__file__).resolve().parents[1] /
+                  "aubo-painting-robot" / "ui" / "side_scope.py").read_text()
+        module = ast.parse(source)
+        imported = {
+            alias.name
+            for node in module.body
+            if isinstance(node, ast.ImportFrom) and node.module == "PySide6.QtWidgets"
+            for alias in node.names
+        }
+        used = {
+            node.id for node in ast.walk(module)
+            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)
+        }
+        for name in ("QTabWidget", "QPlainTextEdit"):
+            self.assertIn(name, imported, f"{name} must be imported by the F6 result dialog")
+            self.assertIn(name, used, f"{name} is required by the F6 result dialog")
