@@ -2042,7 +2042,8 @@ class MainWindow(QMainWindow):
         patch_layout.addWidget(self.patch_progress_label)
         # Clear operator guidance: select a face, then assign exactly one of
         # the four supported painting surface types in that face's Surface Type field.
-        surface_instruction_card=QFrame()
+        self.surface_instruction_card=QFrame()
+        surface_instruction_card=self.surface_instruction_card
         surface_instruction_card.setObjectName("SurfaceInstructionCard")
         surface_instruction_card.setStyleSheet("""
             QFrame#SurfaceInstructionCard {
@@ -4262,6 +4263,10 @@ class MainWindow(QMainWindow):
         # never to Geometry Inspection / surface-type selection.
         self.patch_progress_label.setVisible(
             self.active_stage == STAGE_SURFACE_IDENTIFICATION
+        )
+        # The four-type instruction cards belong only to Geometry Inspection.
+        self.surface_instruction_card.setVisible(
+            self.active_stage == STAGE_GEOMETRY_INSPECTION
         )
         self.spray_settings_section.setVisible(route_generation_page)
         self.viewer.interaction_mode_panel.setVisible(route_generation_page)

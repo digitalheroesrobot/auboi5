@@ -557,6 +557,31 @@ class TestPaintingGeometry(unittest.TestCase):
         self.assertEqual(len(hide_calls),1)
         self.assertGreater(hide_calls[0].lineno,create_line)
 
+    def test_four_surface_type_cards_are_hidden_on_assignment_page(self):
+        import ast
+        path=Path(__file__).with_name("main_window.py")
+        if not path.exists():path=Path(__file__).resolve().parents[1]/"aubo-painting-robot/app/main_window.py"
+        tree=ast.parse(path.read_text(encoding="utf-8"))
+        build=next(n for n in ast.walk(tree) if isinstance(n,ast.FunctionDef) and n.name=="_build_right_panel")
+        card_assignments=[n for n in ast.walk(build) if isinstance(n,ast.Assign)
+                          and any(isinstance(t,ast.Attribute) and t.attr=="surface_instruction_card"
+                                  for t in n.targets)]
+        self.assertEqual(len(card_assignments),1)
+        self.assertTrue(any(isinstance(n,ast.Call) and isinstance(n.func,ast.Name)
+                            and n.func.id=="QFrame" for n in ast.walk(card_assignments[0].value)))
+        refresh=next(n for n in ast.walk(tree)
+                     if isinstance(n,ast.FunctionDef) and n.name=="_refresh_workflow_ui")
+        visibility=[n for n in ast.walk(refresh) if isinstance(n,ast.Call)
+                    and isinstance(n.func,ast.Attribute) and n.func.attr=="setVisible"
+                    and isinstance(n.func.value,ast.Attribute)
+                    and n.func.value.attr=="surface_instruction_card"]
+        self.assertEqual(len(visibility),1)
+        condition=visibility[0].args[0]
+        self.assertIsInstance(condition,ast.Compare)
+        self.assertEqual(condition.left.attr,"active_stage")
+        self.assertEqual(condition.comparators[0].id,"STAGE_GEOMETRY_INSPECTION")
+        self.assertNotIn("STAGE_SURFACE_IDENTIFICATION",ast.unparse(condition))
+
     def test_surface_panel_explains_face_selection_and_four_painting_types(self):
         path=Path(__file__).with_name("main_window.py")
         if not path.exists():path=Path(__file__).resolve().parents[1]/"aubo-painting-robot/app/main_window.py"
