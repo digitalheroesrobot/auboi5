@@ -118,9 +118,15 @@ class _GroupPanel:
         status = event.get("group_status")
         candidate = event.get("candidate")
         if candidate is not None:
-            if status is None and self.current_candidate is not None and candidate != self.current_candidate:
+            if status == "queued":
+                self.current_candidate = candidate
+            elif self.current_candidate is not None and candidate != self.current_candidate:
                 return
-            self.current_candidate = candidate
+            elif status == "running" and self.group_status in (
+                    "candidate_ready", "checking", "complete", "failed", "cancelled"):
+                return
+            else:
+                self.current_candidate = candidate
         if status is None and self.group_status in (
                 "queued", "candidate_ready", "retrying", "checking", "complete", "failed", "cancelled"):
             return
