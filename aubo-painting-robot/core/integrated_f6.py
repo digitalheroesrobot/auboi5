@@ -97,7 +97,7 @@ def opening_method(ctx,robot,mask,kind,selected,views,event,progress):
                       ctx["product"],ctx["bases"][robot],ctx["vertical_config"],robot,stop)
 
 
-def opening_candidate(ctx,robot,job,root,event,progress):
+def opening_candidate(ctx,robot,job,root,event,progress,*,capture=None):
     import hashlib
     key,kind,(lo,hi),mask,(selected,views)=job
     motion,requested,maximum=ctx["vertical_config"]
@@ -120,8 +120,9 @@ def opening_candidate(ctx,robot,job,root,event,progress):
     for suffix,content in ((".csv",csv),(".csv.joints.json",joints),(".analysis",analysis)):
         (root/(key+suffix)).write_bytes(content)
     (root/(key+".summary")).write_text(station._json(record))
-    return dict(record,key=key,start_mm=float(xs[0]),end_mm=float(xs[-1]),
+    item = dict(record,key=key,start_mm=float(xs[0]),end_mm=float(xs[-1]),
                 payload_id=hashlib.sha256(csv+joints).hexdigest())
+    return item if capture is None else (item, capture(data))
 
 
 def candidate(key, kind, bounds, root, *, saved_mean=None, record=None):
@@ -131,7 +132,8 @@ def candidate(key, kind, bounds, root, *, saved_mean=None, record=None):
     if kind=="large_opening":
         from core.f6_cell import _worker
         job = (key,kind,bounds,mask,work[kind])
-        record = _worker(opening_candidate,ctx,robot,job,root)
+        if record is None:
+            record = _worker(opening_candidate,ctx,robot,job,root)
         # Score the resolved interior of each mouth, not the entrance rim.
         selected,views = work[kind]
         mouths = views["entrances"] if len(selected)>1 else {next(iter(selected)):views}

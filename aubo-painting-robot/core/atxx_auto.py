@@ -42,7 +42,8 @@ def original(key, kind, bounds, root):
         # the ordinary AT2–AT4 checks before it enters the candidate bank.
         capture(dict(trajectory=path))
         return None
-    record,mean = _worker(partial(station._candidate,capture=capture),
+    solve = checks.opening_candidate if kind == "large_opening" else station._candidate
+    record,mean = _worker(partial(solve,capture=capture),
                           dict(ctx,atxx_descending=False),robot,job,root)
     # Preserve the verified hole/side process clock. A flange that was sped
     # up by standalone F6 must be retimed before entering the schedule bank.
@@ -128,6 +129,92 @@ def around_opening(root, bank, lo, hi, speed, requested, vmax):
                     yield batch
 
 
+def pack(widths, preferred, lo, hi, speed, vmax):
+    """Rank complete, nonoverlapping clocks by displacement from the F6 paths.
+
+    For a given order, subtract cumulative widths and gaps. The remaining
+    offsets must be nondecreasing. Pool adjacent violations to minimize
+    squared displacement, then clip to the shared workspace interval.
+    """
+    kinds = tuple(k for k in ("hole", "flange", "large_opening", SIDE) if k in widths)
+    if not kinds or len(kinds)!=len(widths) or any(
+            not np.isfinite([widths[k],preferred[k]]).all() or widths[k]<=0 for k in kinds):
+        raise ValueError("Invalid ATXX source clock or method")
+    room = hi - lo - sum(widths.values())
+    if room < 0 or (len(kinds) > 1 and room <= 0):
+        return
+    gap = speed * 1.875 * np.pi / min(vmax)
+    orders = [order for order in permutations(kinds) if SIDE not in widths or order[-1] == SIDE]
+    seen = set()
+    for scale in (1., .6, 1.6, .3, 2.5):
+        spacing = min(gap*scale, room/max(1,len(kinds)-1) * .95)
+        proposals = []
+        for order in orders:
+            offsets = []
+            blocks = []
+            cursor = 0.
+            for k in order:
+                offsets.append(cursor)
+                blocks.append((preferred[k]-cursor, 1))
+                cursor += widths[k]+spacing
+                while len(blocks)>1 and blocks[-2][0] > blocks[-1][0]:
+                    b,n = blocks.pop()
+                    a,m = blocks.pop()
+                    blocks.append(((a*m+b*n)/(m+n), m+n))
+            upper = hi - (cursor-spacing)
+            fit = [min(upper,max(lo,x)) for x,n in blocks for _ in range(n)]
+            # Also try retaining each original start and shifting the entire
+            # sequence. A rejected IK branch need not invalidate the order.
+            shifts = [0.] + [preferred[k]-offsets[i]-fit[i] for i,k in enumerate(order)]
+            shifts += [gap*scale, -gap*scale]
+            for delta in shifts:
+                delta = max(lo-fit[0], min(upper-fit[-1], delta))
+                starts = {k: fit[i]+offsets[i]+delta for i,k in enumerate(order)}
+                token = tuple(round(starts[k],5) for k in kinds)
+                if token in seen:
+                    continue
+                seen.add(token)
+                cost = sum((starts[k]-preferred[k])**2 for k in kinds)
+                proposals.append((cost, {k:(x,min(hi,x+widths[k])) for k,x in starts.items()}))
+        for _,proposal in sorted(proposals,key=lambda pair:pair[0]):
+            yield proposal
+
+
+def mixed_batches(root, bank, lo, hi, speed, requested, vmax):
+    """Read each source clock once. Only request new group positions."""
+    widths, preferred, movable = {}, {}, set()
+    for kind, candidates in bank.items():
+        filename = root/(kind+".seed.npz")
+        if filename.exists():
+            movable.add(kind)
+            with np.load(filename,allow_pickle=False) as z:
+                duration = float(np.ptp(z["time_s"]))
+                if kind == "flange":
+                    duration = float(np.linalg.norm(np.diff(z["display_mm"],axis=0),axis=1).sum())/requested
+                widths[kind] = duration*speed
+                preferred[kind] = float(z["origin_x_mm"][0]) if "origin_x_mm" in z else lo
+                if kind == SIDE and candidates:
+                    preferred[kind] = candidates[0]["start_mm"]
+        elif candidates:
+            # A validated candidate without a seed can only be reused in place.
+            c = candidates[0]
+            widths[kind] = c["end_mm"]-c["start_mm"]
+            preferred[kind] = c["start_mm"]
+        else:
+            return
+    for proposal in pack(widths,preferred,lo,hi,speed,vmax):
+        batch = {}
+        for k,(a,b) in proposal.items():
+            if any(abs(c["start_mm"]-a)<1e-5 and abs(c["end_mm"]-b)<1e-5 for c in bank[k]):
+                continue
+            if k not in movable:
+                break
+            batch[k] = (a,b)
+        else:
+            if batch:
+                yield batch
+
+
 def preflight(src,bounds,frame,base,motion,model,limits,stop,*,redistribute):
     """Recompute world poses and six-axis IK on each proposed clock."""
     from Trajectory_Search import ranked, spline_bounds, demand
@@ -187,7 +274,13 @@ def relocated(key,kind,bounds,root):
         f"ATXX {key} · IK and dynamics at X {bounds[0]:.2f} mm",group_status="running",candidate=key)
     spec,_ = load_model(checks.ROOT)
     model = AxialIK(spec["urdf"],spec["base"],spec["tip"],spec["joints"])
-    src = source(root,kind)
+    # Each process pool belongs to one ATXX run. Seed files are immutable
+    # after the initial parallel wave. Never cache IK or validation results.
+    if not hasattr(_event, "atxx_sources"):
+        _event.atxx_sources = {}
+    if kind not in _event.atxx_sources:
+        _event.atxx_sources[kind] = source(root,kind)
+    src = _event.atxx_sources[kind]
     path,it = preflight(src,bounds,ctx["product"],ctx["bases"][robot],motion,model,
                         limits(spec),stop,redistribute=kind=="hole")
     stop()

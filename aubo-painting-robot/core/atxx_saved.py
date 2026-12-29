@@ -73,6 +73,10 @@ def opening_conflict(files):
     """Suggest placement from saved clocks only. Workers still validate every path."""
     if set(files) != OPENING_SET:
         return ""
+    return clock_conflicts(files)
+
+
+def clock_conflicts(files):
     windows = []
     for kind, filename in files.items():
         with np.load(filename, allow_pickle=False) as z:

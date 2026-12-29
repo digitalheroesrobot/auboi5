@@ -13,22 +13,34 @@ from core import integrated_f6 as checks
 from core.f6_parallel import capacity
 
 
-def schedules(bank, speed, vmax, tried):
+def schedules(bank, speed, vmax, tried, *, side_last=False):
     """Enumerate chronological paths in the candidate DAG, one node per method."""
     if not bank or not all(bank.values()):
         return []
     nodes = sorted((c for choices in bank.values() for c in choices),
                    key=lambda c: (c["start_mm"], c["payload_id"]))
     successors = [[] for _ in nodes]
-    for i, a in enumerate(nodes):
-        for j in range(i + 1, len(nodes)):
-            b = nodes[j]
-            dt = (b["start_mm"] - a["end_mm"]) / speed
-            if a["method"] == b["method"] or dt <= 0:
-                continue
-            need = np.max(np.abs(b["q"][0] - a["q"][-1]) / vmax)
-            if need <= dt + 1e-9:
-                successors[i].append((j, dt, need / dt))
+    if len(bank)>1:
+        # Batch the same endpoint velocity lower bound over eligible edges.
+        starts = np.array([c["start_mm"] for c in nodes])
+        ends = np.array([c["end_mm"] for c in nodes])
+        methods = np.array([c["method"] for c in nodes])
+        q0 = np.array([c["q"][0] for c in nodes])
+        q1 = np.array([c["q"][-1] for c in nodes])
+        # Bound allocation for large banks while comparing all legal edges.
+        for first in range(0, len(nodes), 128):
+            rows = slice(first,first+128)
+            dt = (starts[None,:]-ends[rows,None])/speed
+            possible = (dt>0) & (methods[rows,None]!=methods[None,:])
+            if side_last:
+                possible &= methods[rows,None]!="visible_side"
+            i,j = np.nonzero(possible)
+            need = np.max(np.abs(q0[j]-q1[first+i])/vmax,axis=1)
+            times = dt[i,j]
+            ok = need <= times+1e-9
+            for a,b,t,r in zip((first+i[ok]).tolist(),j[ok].tolist(),
+                               times[ok].tolist(),(need[ok]/times[ok]).tolist()):
+                successors[a].append((b,t,r))
 
     results = []
     def visit(path, used, gap, load):
@@ -48,7 +60,8 @@ def schedules(bank, speed, vmax, tried):
 
     for i, c in enumerate(nodes):
         visit([i], {c["method"]}, 0., 0.)
-    return sorted(results, key=lambda entry: entry[0])
+    results.sort(key=lambda entry: entry[0])
+    return results
 
 
 def windows(bank, lo, hi):
@@ -261,30 +274,22 @@ def generate(ctx, robot, mask, parent, cancel, progress):
     from core import atxx_saved
     ctx = atxx_saved.prepare_side(ctx, mask, work, progress)
     stop()
-    fixed = ctx.get("atxx_files") or {}
-    opening_anchor = False
-    if set(work) == atxx_saved.OPENING_SET:
-        conflict = atxx_saved.opening_conflict(fixed)
-        opening_anchor = ctx.get("atxx_relocate", bool(conflict))
-        if conflict and not opening_anchor:
-            raise ValueError(f"Fixed NPZ windows overlap or touch ({conflict}). "
-                             "Enable automatic repositioning of Hole and Flange to keep Big Hole fixed.")
+    files = ctx.get("atxx_files") or {}
+    if not files.keys() <= work.keys():
+        raise ValueError("NPZ supplied for an unselected or absorbed group")
+    automatic = ctx.get("atxx_relocate", True)
+    fixed = {} if automatic else files
+    if len(fixed)>1:
+        conflict = (atxx_saved.opening_conflict(fixed) if set(fixed)==atxx_saved.OPENING_SET
+                    else atxx_saved.clock_conflicts(fixed))
         if conflict:
-            progress(f"ATXX · overlapping saved windows ({conflict}) · searching for transfer gaps")
-    if opening_anchor and set(fixed) != set(work):
-        raise ValueError("Load all three inspections to reposition around Big Hole, or uncheck automatic repositioning.")
-    if opening_anchor or (set(work)=={"visible_side","hole","flange"} and ctx.get("atxx_relocate")):
-        fixed = {k:v for k,v in fixed.items() if k not in ("hole","flange")}
-    automatic = (set(work) == {"visible_side","hole","flange"}
-                 and set(fixed) <= {"visible_side"})
-    if opening_anchor:
-        progress("ATXX · Big Hole fixed · recheck Hole and Flange at new conveyor positions")
+            raise ValueError(f"Fixed NPZ windows overlap or touch ({conflict}). "
+                             "Enable automatic repositioning for all selected groups.")
     if automatic:
-        progress("ATXX · parallel independent F6 · reuse verified TCP paths · side last")
-    if "visible_side" in work and ("hole" in work or "flange" in work):
+        progress(f"ATXX · {robot} · parallel F6 and automatic X placement for {len(work)} groups")
+    elif "visible_side" in work and ("hole" in work or "flange" in work):
         ctx = dict(ctx, atxx_descending=True)
-        if not automatic:
-            progress("ATXX · side first · parallel hole and flange probes · decreasing X toward zero")
+        progress("ATXX · side first · parallel hole and flange probes · decreasing X toward zero")
     if "hole" in work:
         selected, views = work["hole"]
         views.update({p:v for p,v in (ctx.get("bore_views") or {}).items() if p in selected})
@@ -318,22 +323,30 @@ def generate(ctx, robot, mask, parent, cancel, progress):
             from core import atxx_auto
             attempts = dict.fromkeys(bank,0)
             def trials():
-                if opening_anchor:
-                    yield atxx_auto.original, dict.fromkeys(bank,(lo,hi))
-                    for b in atxx_auto.around_opening(root,bank,lo,hi,speed,requested,vmax):
-                        yield atxx_auto.relocated,b
-                    return
                 if automatic:
-                    for i,b in enumerate(atxx_auto.batches(root,bank,fixed,lo,hi,speed,requested,vmax)):
-                        yield (atxx_auto.original if i==0 else atxx_auto.relocated),b
-                    # Never silently substitute a fresh F6 path for user-selected sources.
-                    if set(ctx.get("atxx_files") or {})-set(fixed):
+                    yield atxx_auto.original, dict.fromkeys(bank,(lo,hi))
+                    # Retry only missing fresh seeds when mixed with inspections.
+                    # A new clock cannot be proposed without a complete TCP path.
+                    if files:
+                        fresh = {k:[] for k in work if k not in files}
+                        for bounds in windows(fresh,lo,hi) if fresh else ():
+                            retry = {k:b for k,b in bounds.items()
+                                     if not bank[k] and not (root/(k+".seed.npz")).exists()}
+                            if not retry:
+                                break
+                            yield atxx_auto.original,retry
+                    lower = max(0.,lo) if "visible_side" in bank and len(bank)>1 else lo
+                    for batch in atxx_auto.mixed_batches(root,bank,lower,hi,speed,requested,vmax):
+                        yield atxx_auto.relocated,batch
+                    # A loaded path must never be replaced with a new F6 path.
+                    if files:
                         return
                     progress("ATXX · no verified placement yet · trying residual windows")
                 for b in free_windows(bank,fixed,lo,hi,speed):
                     yield checks.candidate,b
             for wave,(method,batch) in enumerate(trials()):
                 stop()
+                changed = False
                 for kind, bounds in batch.items():
                     if kind in fixed and bank[kind]:
                         continue
@@ -377,11 +390,14 @@ def generate(ctx, robot, mask, parent, cancel, progress):
                             progress(f"ATXX · fixed {kind} X {c['start_mm']:.3f}–{c['end_mm']:.3f} mm")
                         if all(old["payload_id"] != c["payload_id"] for old in bank[kind]):
                             bank[kind].append(c)
+                            changed = True
                         station._progress_event(progress, kind, "candidate_ready",
                             f"{c['start_mm']:.2f} → {c['end_mm']:.2f} mm",
                             group_status="candidate_ready", candidate_count=len(bank[kind]))
-                options = schedules(bank, speed, vmax, tried)
-                if automatic:
+                if not changed:
+                    continue
+                options = schedules(bank, speed, vmax, tried, side_last=automatic and "visible_side" in bank)
+                if automatic and "visible_side" in bank:
                     options = [(rank,plan) for rank,plan in options
                                if plan[-1]["method"]=="visible_side"
                                and all(c["start_mm"]>=0 for c in plan[:-1])]
