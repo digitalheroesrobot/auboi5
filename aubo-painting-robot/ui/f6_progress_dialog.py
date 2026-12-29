@@ -267,9 +267,6 @@ class F6ParallelProgressDialog(QDialog):
         self.groups_layout.setSpacing(8)
         root.addLayout(self.groups_layout)
 
-        for kind in ("flange", "hole", "large_opening", "visible_side"):
-            self._add_panel(kind)
-
         log_title = QLabel("Combined log")
         log_title.setStyleSheet("font-weight: 600;")
         root.addWidget(log_title)
@@ -314,6 +311,10 @@ class F6ParallelProgressDialog(QDialog):
             if group:
                 panel = self.panels.get(group)
                 if panel is None:
+                    # Only the station planner knows the final groups after
+                    # opening-shell resolution. Logs cannot create extra work.
+                    if event.get("stage") != "group_queued" or not event.get("target_ids"):
+                        return
                     panel = self._add_panel(group)
                 panel.apply_event(event)
                 self._append_log(f"[{panel.title}] {message}")

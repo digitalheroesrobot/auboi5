@@ -524,8 +524,8 @@ def robot_painting_mask(labels, allowed, assignments, robot):
                                       if robot in assigned_robots(members)])
 
 
-def assign_robot_area(assignments, selected, eligible, catalogue, robot):
-    """Add a robot without removing others. Linked small holes follow their flange."""
+def assign_robot_area(assignments, selected, eligible, catalogue, robot, *, remove=False):
+    """Change one robot without removing others. Linked small holes follow their flange."""
     if robot is not None and robot not in ROBOT_AREA_COLORS:
         raise ValueError("Unknown painting robot.")
     eligible, selected = set(map(int, eligible)), set(map(int, selected))
@@ -540,6 +540,12 @@ def assign_robot_area(assignments, selected, eligible, catalogue, robot):
     for pid in selected & eligible:
         if robot is None:
             updated.pop(pid, None)
+        elif remove:
+            remaining = tuple(r for r in updated.get(pid, ()) if r != robot)
+            if remaining:
+                updated[pid] = remaining
+            else:
+                updated.pop(pid, None)
         else:
             updated[pid] = assigned_robots(updated.get(pid, ()) + (robot,))
     return updated, selected & eligible

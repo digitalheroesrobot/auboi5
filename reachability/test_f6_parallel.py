@@ -92,7 +92,17 @@ class ParallelTests(TestCase):
         app = QApplication.instance() or QApplication([])
         dialog = F6ParallelProgressDialog(lambda: None, robot="robot1")
         try:
-            self.assertEqual(list(dialog.panels), list(GROUP))
+            from core.f6_station import _progress_event
+            emit = dialog.update_progress
+            self.assertFalse(dialog.panels)
+            _progress_event(emit, "visible_side", "group_queued", "", target_ids=[])
+            _progress_event(emit, "flange", "group_queued", "Assigned", target_ids=[0], group_status="queued")
+            _progress_event(emit, "visible_side", "group_failed", "Stale", group_status="failed")
+            self.assertEqual(list(dialog.panels), ["flange"])
+            self.assertEqual(dialog.panels["flange"].target_ids, [0])
+            self.assertNotIn("Stale", dialog.log.toPlainText())
+            _progress_event(emit, "flange", "group_failed", "Rejected", group_status="failed")
+            self.assertEqual(dialog.panels["flange"].group_status, "failed")
         finally:
             dialog.finish()
             dialog.close()

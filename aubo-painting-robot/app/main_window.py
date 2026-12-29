@@ -2163,6 +2163,14 @@ class MainWindow(QMainWindow):
             buttons.addWidget(button)
             self.robot_area_buttons.append(button)
         area_layout.addLayout(buttons)
+        remove_row=QHBoxLayout()
+        for i,robot in enumerate(ROBOT_AREA_COLORS,1):
+            button=QPushButton(f"Remove R{i}")
+            button.setToolTip(f"Remove Robot {i} from selected surfaces and linked features. Keep other robots.")
+            button.clicked.connect(lambda checked=False,r=robot:self._assign_selected_painting_area(r,remove=True))
+            remove_row.addWidget(button)
+            self.robot_area_buttons.append(button)
+        area_layout.addLayout(remove_row)
         self.robot_area_counts=QLabel()
         self.robot_area_counts.setWordWrap(True)
         area_layout.addWidget(self.robot_area_counts)
@@ -3397,7 +3405,7 @@ class MainWindow(QMainWindow):
                     or getattr(self.viewer,"_interactive_pending_spray_strokes",[])
                     or getattr(self.viewer,"_interactive_spray_stroke_input_poses",[]))
 
-    def _assign_selected_painting_area(self, robot):
+    def _assign_selected_painting_area(self, robot, *, remove=False):
         if self.current_stage2_result is None or self.active_stage!=STAGE_SURFACE_IDENTIFICATION:
             return
         if not self._painting_area_editable():
@@ -3406,7 +3414,7 @@ class MainWindow(QMainWindow):
         from core.painting_geometry import assign_robot_area
         selected=set(getattr(self,"_highlighted_patch_row_ids",set()))
         updated,changed=assign_robot_area(self.painting_area_assignments,selected,
-            self._eligible_painting_areas(),self._effective_geometry_groups(),robot)
+            self._eligible_painting_areas(),self._effective_geometry_groups(),robot,remove=remove)
         if not changed:
             self.status_bar.showMessage("Select reviewed paintable surfaces first.",8000)
             return
@@ -3426,24 +3434,8 @@ class MainWindow(QMainWindow):
         self._refresh_workflow_ui()
         self._show_surface_identification_summary()
         action=f"ADDED TO {robot.upper()}" if robot else "ALL ROBOT ASSIGNMENTS CLEARED"
+        if remove:action=f"REMOVED FROM {robot.upper()}"
         self.status_bar.showMessage(f"{len(changed)} SURFACES · {action}",8000)
-
-    def _complete_unassigned_painting_areas(self):
-        """Fill only approved unassigned areas when the operator advances."""
-        from core.painting_geometry import complete_nearest_painting_areas
-        updated, changed = complete_nearest_painting_areas(
-            self.current_mesh.vertices, self.current_mesh.faces,
-            self.current_stage1_result["patch_labels"], self._eligible_painting_areas(),
-            self.painting_area_assignments, self._effective_geometry_groups())
-        if changed:
-            self.painting_area_assignments = updated
-            self._atx_handoff = None
-            self._side_optimization_handoff = None
-            self._manual_atx_mesh = None
-            self._save_painting_areas()
-            self._refresh_patch_progress()
-            self.status_bar.showMessage(f"{len(changed)} remaining surfaces assigned by CAD proximity",10000)
-        return changed
 
     def _painting_area_storage(self):
         from core.painting_geometry import painting_area_fingerprint
@@ -4417,13 +4409,7 @@ class MainWindow(QMainWindow):
             return
 
         previous_stage = self.active_stage
-        if (previous_stage == STAGE_SURFACE_IDENTIFICATION
-                and stage_index == STAGE_SPRAY_TRAJECTORY and self._painting_area_editable()):
-            try:
-                self._complete_unassigned_painting_areas()
-            except Exception as exc:
-                QMessageBox.warning(self,"Automatic Painting Area Assignment",str(exc))
-                return
+        # Moving to planning must never modify or persist robot ownership.
         self.active_stage = stage_index
         if stage_index == STAGE_SPRAY_TRAJECTORY:
             self.stage_completed[STAGE_SURFACE_IDENTIFICATION] = True
@@ -4941,7 +4927,7 @@ class MainWindow(QMainWindow):
                 self.patch_inspection_status_label.hide()
             else:
                 self.patch_inspection_status_label.setText(
-                    "PARTIAL ASSIGNMENT · REMAINING PAINTABLE SURFACES WILL BE AUTO-ASSIGNED"
+                    "PARTIAL ASSIGNMENT · UNASSIGNED SURFACES WILL BE SKIPPED"
                 )
                 self.patch_inspection_status_label.setStyleSheet(
                     "color: #FFD740; font-weight: bold;"

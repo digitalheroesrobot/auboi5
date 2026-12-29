@@ -45,6 +45,35 @@ class StationTest(TestCase):
             methods={"0":"hole","1":"hole","2":"visible_side","3":"flange"},plan=None)
         self.mask = np.ones(4,bool)
 
+    def test_only_assigned_methods_and_retained_faces(self):
+        from core.painting_geometry import assign_robot_area, robot_painting_mask
+        owners = {0:("robot1",), 2:("robot1","robot2"), 3:("robot1",)}
+        owners, _ = assign_robot_area(owners, {2}, range(4), {}, "robot1", remove=True)
+        self.assertEqual(owners[2], ("robot2",))
+        self.ctx["labels"] = np.array([0,-1,2,3])
+        mask = robot_painting_mask(self.ctx["labels"], self.mask, owners, "robot1")
+        work = station.tasks(self.ctx,"robot1",mask,lambda:None)
+        self.assertEqual(set(work), {"hole","flange"})
+        owners, _ = assign_robot_area(owners, {2}, range(4), {}, "robot2", remove=True)
+        self.assertNotIn(2, owners)
+
+    def test_entering_planning_never_fills_unassigned_surfaces(self):
+        import ast
+        from unittest.mock import Mock
+        path = Path(__file__).resolve().parents[1]/"aubo-painting-robot/app/main_window.py"
+        node = next(n for n in ast.walk(ast.parse(path.read_text()))
+                    if isinstance(n, ast.FunctionDef) and n.name == "_select_workflow_stage")
+        ns = dict(WORKFLOW_STAGES=range(5), STAGE_GEOMETRY_INSPECTION=1,
+                  STAGE_SURFACE_IDENTIFICATION=2, STAGE_SPRAY_TRAJECTORY=3, STAGE_SPRAY_SIMULATION=4)
+        exec(compile(ast.Module(body=[node], type_ignores=[]), str(path), "exec"), ns)
+        window = Mock(active_stage=2, stage_completed={}, _operation_running=False,
+                      interactive_spray_path=None, painting_area_assignments={0:("robot1",)})
+        ns[node.name](window,3)
+        self.assertEqual(window.active_stage,3)
+        self.assertEqual(window.painting_area_assignments,{0:("robot1",)})
+        window._complete_unassigned_painting_areas.assert_not_called()
+        window._save_painting_areas.assert_not_called()
+
     def test_group_and_cancel(self):
         work = station.tasks(self.ctx,"robot1",self.mask,lambda:None)
         self.assertEqual(work["hole"][0],{0,1})
