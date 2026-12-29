@@ -7959,7 +7959,7 @@ class MainWindow(QMainWindow):
         robot = self.selected_robot
         try:
             from core.f6_station import generate
-            from ui.standard_waypoints_dialog import StandardProgressDialog
+            from ui.f6_progress_dialog import F6ParallelProgressDialog
             from ui.world_robot_settings import _pose_matrix, workspace_motion_settings
             if robot not in ("robot1","robot2","robot3"):
                 raise ValueError("Select a robot first.")
@@ -7989,8 +7989,8 @@ class MainWindow(QMainWindow):
             self.viewer.setEnabled(False)
             self.stop_standard_waypoints_button.setEnabled(True)
             self.stop_standard_waypoints_button.show()
-            self._standard_progress_dialog = StandardProgressDialog(self._cancel_standard_waypoints,self)
-            self._standard_progress_dialog.setWindowTitle(f"{robot.upper()} · F6 · Simulation")
+            self._standard_progress_dialog = F6ParallelProgressDialog(
+                self._cancel_standard_waypoints, self, robot=robot)
             self._standard_progress_dialog.show()
             worker = OperationWorker(generate,ctx,robot,mask,parent,self._standard_cancel_event,
                                      lambda line:worker.progress.emit(line))
@@ -8005,6 +8005,8 @@ class MainWindow(QMainWindow):
 
     def _station_f6_completed(self, result):
         folder, plan = result
+        dialog = getattr(self, "_standard_progress_dialog", None)
+        group_times = dialog.group_summary() if dialog is not None and hasattr(dialog, "group_summary") else ""
         self._finish_standard_progress()
         self.stop_standard_waypoints_button.hide()
         self.viewer.setEnabled(True)
@@ -8012,8 +8014,11 @@ class MainWindow(QMainWindow):
         self._finish_operation_ui(True)
         lines = [f"{c['method']} {c['patches']}  X {c['start_mm']:.1f} → {c['end_mm']:.1f} mm  {c['seconds']:.3f} s"
                  for c in plan]
+        summary = "\n".join(lines)
+        if group_times:
+            summary += "\n\nGroup compute times\n" + group_times
         QMessageBox.information(self,"F6 · Simulation completed",
-            "\n".join(lines)+f"\n\nCSV + joint JSON + NPZ\n{folder}\nSimulation only. No controller commands.")
+            summary+f"\n\nCSV + joint JSON + NPZ\n{folder}\nSimulation only. No controller commands.")
 
     def _generate_standard_waypoints(self):
         """Select approved patches with editable surface groups at the configured pose."""
@@ -8266,6 +8271,8 @@ class MainWindow(QMainWindow):
         self._standard_pending_worker=None
         if pending is not None:
             pending.deleteLater()
+        dialog=getattr(self,"_standard_progress_dialog",None)
+        group_times=dialog.group_summary() if dialog is not None and hasattr(dialog,"group_summary") else ""
         self._finish_standard_progress()
         event=getattr(self,"_standard_cancel_event",None)
         self.stop_standard_waypoints_button.hide()
@@ -8273,7 +8280,10 @@ class MainWindow(QMainWindow):
         self._standard_cancel_event=None
         self._finish_operation_ui(False)
         if event is None or not event.is_set():
-            QMessageBox.warning(self,"Standard waypoints",message)
+            detail=message
+            if group_times:
+                detail += "\n\nGroup compute times\n" + group_times
+            QMessageBox.warning(self,"Standard waypoints",detail)
         else:
             self.status_bar.showMessage("STANDARD WAYPOINT GENERATION CANCELLED")
 
