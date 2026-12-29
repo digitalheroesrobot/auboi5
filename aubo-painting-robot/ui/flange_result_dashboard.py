@@ -12,21 +12,29 @@ from core.standard_waypoints import preview_world_points
 
 
 def trajectory_segment_profile(path):
+    """Return product X positions and speeds for valid intervals."""
+    return _indexed_profile(path)[:2]
+
+
+def _indexed_profile(path):
     """Return product X position in metres and TCP speed in mm/s per interval."""
     points = np.asarray(path.get("display_mm", []), dtype=float)
     clock = np.asarray(path.get("time_s", []), dtype=float)
     x_positions = np.asarray(path.get("origin_x_mm", []), dtype=float)
     if (points.ndim != 2 or points.shape[1] != 3 or len(points) < 2
             or clock.shape != (len(points),) or x_positions.shape != (len(points),)):
-        return np.empty(0, dtype=float), np.empty(0, dtype=float)
+        return np.empty(0), np.empty(0), np.empty(0, dtype=int)
     if not (np.isfinite(points).all() and np.isfinite(clock).all()
             and np.isfinite(x_positions).all()):
-        return np.empty(0, dtype=float), np.empty(0, dtype=float)
+        return np.empty(0), np.empty(0), np.empty(0, dtype=int)
     dt = np.diff(clock)
     distance = np.linalg.norm(np.diff(points, axis=0), axis=1)
     segment_x = 0.5 * (x_positions[:-1] + x_positions[1:]) / 1000.0
     valid = (dt > 1e-9) & np.isfinite(distance) & np.isfinite(segment_x)
-    return segment_x[valid], distance[valid] / dt[valid]
+    indices = np.flatnonzero(valid)
+    speeds = distance[indices] / dt[indices]
+    finite = np.isfinite(speeds)
+    return segment_x[indices[finite]], speeds[finite], indices[finite]
 
 
 def trajectory_segment_speeds(path):
@@ -197,7 +205,7 @@ class SegmentSpeedGraph(QWidget):
         self.setMinimumHeight(166)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.setCursor(Qt.CrossCursor)
-        self.setToolTip("Click anywhere in the graph to inspect speed at that product X position.")
+        self.setToolTip("Click a speed sample to highlight its 3D segment. Click again to cycle through overlaps.")
 
     def _plot_bounds(self):
         return 62.0, 15.0, float(self.width() - 18), float(self.height() - 43)
@@ -211,14 +219,7 @@ class SegmentSpeedGraph(QWidget):
             painter.drawText(self.rect(), Qt.AlignCenter, "X-position speed data unavailable")
             return
 
-        left, top, right, bottom = self._plot_bounds()
-        width, height = max(10.0, right - left), max(10.0, bottom - top)
-        x_min, x_max = float(np.min(self.x_positions)), float(np.max(self.x_positions))
-        if x_max - x_min < 1e-9:
-            x_min -= 0.0005
-            x_max += 0.0005
-        maximum = max(5.0, float(np.max(self.speeds)) * 1.18)
-        maximum = float(np.ceil(maximum / 5.0) * 5.0)
+        left, top, right, bottom, width, height, x_min, x_max, maximum = self._scales()
 
         painter.setFont(QFont("DejaVu Sans", 8))
         for tick in range(5):
@@ -281,15 +282,29 @@ class SegmentSpeedGraph(QWidget):
                          Qt.AlignCenter, "TCP SPEED (mm/s)")
         painter.restore()
 
+    def _scales(self):
+        left, top, right, bottom = self._plot_bounds()
+        width, height = max(10.0, right - left), max(10.0, bottom - top)
+        x_min, x_max = float(np.min(self.x_positions)), float(np.max(self.x_positions))
+        if x_max - x_min < 1e-9:
+            x_min -= 0.0005
+            x_max += 0.0005
+        maximum = max(5.0, float(np.max(self.speeds)) * 1.18)
+        maximum = float(np.ceil(maximum / 5.0) * 5.0)
+        return left, top, right, bottom, width, height, x_min, x_max, maximum
+
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton and len(self.speeds):
-            px = float(event.position().x()) if hasattr(event, "position") else float(event.x())
-            left, _top, right, _bottom = self._plot_bounds()
-            width = max(1.0, right - left)
-            fraction = float(np.clip((px - left) / width, 0.0, 1.0))
-            x_min, x_max = float(np.min(self.x_positions)), float(np.max(self.x_positions))
-            target_x = x_min if x_max - x_min < 1e-9 else x_min + fraction * (x_max - x_min)
-            index = int(np.argmin(np.abs(self.x_positions - target_x)))
+            pos = event.position() if hasattr(event, "position") else event
+            left, _, _, bottom, width, height, low, high, maximum = self._scales()
+            xs = left + width * (self.x_positions - low) / (high - low)
+            ys = bottom - height * self.speeds / maximum
+            distances = np.hypot(xs - pos.x(), ys - pos.y())
+            nearest = np.flatnonzero(np.isclose(distances, distances.min(), rtol=0, atol=1e-7))
+            # Repeated clicks cycle through samples at identical graph coordinates.
+            index = int(nearest[0])
+            if self.selected_index in nearest:
+                index = int(nearest[np.searchsorted(nearest, self.selected_index, side="right") % len(nearest)])
             self.selected_index = index
             self.update()
             if callable(self.on_selection):
@@ -308,7 +323,7 @@ class FlangeResultDashboard(QWidget):
         self.path = data["trajectory"]
         self.report = data.get("six") or {}
         self.stages = self.report.get("stages", {})
-        self.speed_x_positions, self.speeds = trajectory_segment_profile(self.path)
+        self.speed_x_positions, self.speeds, self.segment_indices = _indexed_profile(self.path)
         self.at4_passed = bool("at4" in data and self.report.get("passed")
                                and self.stages.get("6-9"))
         self.plot = None
@@ -583,6 +598,15 @@ class FlangeResultDashboard(QWidget):
     def _update_speed_selection(self, x_position, speed, index):
         self.selected_speed_x.setText(f"{x_position:,.4f} m")
         self.selected_speed_value.setText(f"{speed:,.2f} mm/s")
+
+        start = int(self.segment_indices[index])
+        segment = np.asarray(self.path["display_mm"][start:start + 2], dtype=float)
+        self.plot.add_points(segment, name="speed-endpoints", color="#ff45ce",
+                             point_size=14, render_points_as_spheres=True,
+                             reset_camera=False, render=False)
+        self.plot.add_mesh(pv.lines_from_points(segment), name="speed-segment",
+                           color="#ff45ce", line_width=9, reset_camera=False)
+        self.selected_speed_value.setToolTip(f"Trajectory samples {start + 1} → {start + 2}")
 
     def _add_direction_glyphs(self, points, vectors, color, length, count=18):
         """Draw evenly spaced arrows for path travel or the sprayer +Z direction."""
