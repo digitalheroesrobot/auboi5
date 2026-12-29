@@ -7,7 +7,7 @@ from uuid import uuid4
 import json
 import hashlib
 import multiprocessing
-import os
+from core.f6_parallel import capacity, lanes, ordered_map
 
 import numpy as np
 
@@ -36,22 +36,31 @@ def tasks(ctx, robot, mask, stop):
         return dict(position_mm=eye, parallel=True, direction=d / length)
 
     work = {}
-    openings = [i for i in ids if kinds[i] == "large_opening"]
-    if len(openings) > 1:
-        raise ValueError(f"Multiple entrances {openings} require a continuous opening pass")
-    if openings:
-        i = openings[0]
+    openings = sorted(i for i in ids if kinds[i] == "large_opening")
+
+    def resolve(i):
         entrance = dict(view(i), surface_offset=False)
         shell = interior(vertices, faces, mask & (labels == i), mask, entrance, stop)
         if shell is None or not shell.any():
             raise ValueError(f"Surface {i}: unresolved opening interior")
-        # Do not paint the same cavity wall again with the side planner.
-        for j in set(map(int, labels[shell])):
-            if kinds[j] != "visible_side" or np.any(mask & (labels == j) & ~shell):
+        return i, entrance, np.flatnonzero(shell)
+
+    if openings:
+        entrances = {}
+        claimed = np.zeros(len(faces),bool)
+        for i, entrance, rows in ordered_map(resolve, openings,
+                min(len(openings), lanes(1,len(faces))), stop):
+            if claimed[rows].any():
+                raise ValueError(f"Surface {i}: overlapping cavity interiors")
+            claimed[rows] = True
+            entrances[i] = dict(entrance, shell_rows=rows)
+        for j in set(map(int, labels[claimed])):
+            if kinds[j] != "visible_side" or np.any(mask & (labels == j) & ~claimed):
                 raise ValueError(f"Surface {j}: conflicting or partial cavity ownership")
             ids.remove(j)
-        work["large_opening"] = ({i}, entrance)
-        ids.remove(i)
+        views = entrances[openings[0]] if len(openings)==1 else dict(entrances=entrances)
+        work["large_opening"] = (set(openings), views)
+        ids.difference_update(openings)
     for kind in GROUP:
         selected = {i for i in ids if kinds[i] == kind}
         if selected:
@@ -153,10 +162,14 @@ def _json(value):
     return json.dumps(value, default=convert, separators=(",", ":"))
 
 
-def _init(ctx, robot, mask, work, event, messages, lock):
+def _init(ctx, robot, mask, work, event, messages, lock, groups):
     from core.f6_cell import _init_worker
     global _inputs
     _init_worker(event, messages, lock)
+    event.geometry_samples = {}  # Process-local, scoped to this immutable station run.
+    event.station_guides = {}
+    event.f6_groups = groups
+    event.guide_workers = lanes(groups,len(ctx["faces"]))
     event.require_full_station_coverage = True
     _inputs = ctx, robot, mask, work
 
@@ -278,8 +291,8 @@ def generate(ctx, robot, mask, parent, cancel, progress):
     seen, tried, errors = set(), set(), []
     mp = multiprocessing.get_context("spawn")
     event, messages = mp.Event(), mp.Queue()
-    workers = min(len(work), max(1,(os.cpu_count() or 2)//2))
-    progress(f"{robot} · {len(work)} continuous groups · {workers} workers")
+    workers = min(len(work), max(1,capacity()//2))
+    progress(f"{robot} · {len(work)} continuous groups · {workers} group workers · up to {lanes(workers,len(ctx['faces']))} geometry workers per group")
 
     def drain():
         while True:
@@ -300,7 +313,7 @@ def generate(ctx, robot, mask, parent, cancel, progress):
         winner = None
         try:
             with ProcessPoolExecutor(workers, mp_context=mp, initializer=_init,
-                    initargs=(ctx,robot,mask,work,event,messages,mp.Lock())) as pool:
+                    initargs=(ctx,robot,mask,work,event,messages,mp.Lock(),workers)) as pool:
                 for batch in batches():
                     stop()
                     pending = {}

@@ -155,7 +155,7 @@ def centerlines(v, f, ids, pitch, stop):
     return [np.array(line) for line in finished+active if len(line)>1]
 
 
-def strokes(v, f, labels, mask, surface, pitch, spacing, stop):
+def strokes(v, f, labels, mask, surface, pitch, spacing, stop, *, workers=1):
     cross,n = _mesh_geometry(v,f)
     if np.any(n[mask]<1e-10):
         raise ValueError("Degenerate selected CAD triangle")
@@ -164,12 +164,17 @@ def strokes(v, f, labels, mask, surface, pitch, spacing, stop):
     surface.cavity_normals = normals
     records = []
     missing = []
-    for ids in charts(v,f,labels,mask,normals,stop):
-        label = int(labels[ids[0]])
+    from core.f6_parallel import ordered_map
+    def prepare(ids):
         lines = offset_lines(v,f[ids],pitch,stop)
         narrow = not lines
         if narrow:
             lines = centerlines(v,f,ids,pitch,stop)
+        return ids,lines,narrow
+
+    # VTK projection and F6 region lookup remain on the owning thread.
+    for ids,lines,narrow in ordered_map(prepare,charts(v,f,labels,mask,normals,stop),workers,stop):
+        label = int(labels[ids[0]])
         if not lines:
             missing.extend(ids.tolist())
         for line in lines:

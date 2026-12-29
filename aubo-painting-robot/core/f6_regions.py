@@ -50,6 +50,17 @@ def assess(ctx,data,positions,event,progress):
     from core.paintable_area import inspect_positions
     def scan(config):
         progress(f"[F6] {config['robot_name']} · Phase 1 at {len(positions)} stations")
+        cache=getattr(event,"geometry_samples",None)
+        if cache is not None:
+            # Only geometry is invariant across conveyor windows. Always rescan IK.
+            key=(tuple(sorted(config["selected"])),config["spacing_mm"],
+                 np.packbits(config["allowed"]).tobytes())
+            if key not in cache and len(cache)>=2:
+                cache.pop(next(iter(cache)))
+            samples=cache.setdefault(key,{})
+            if samples:
+                progress("[F6] Reusing CAD visibility samples; checking new X positions")
+            config=dict(config,_geometry_cache=samples)
         reports=[entry[3] for entry in inspect_positions(ctx,config,positions,event,progress)]
         return reports[0],merge(reports)
     r,ok=scan(data)
@@ -231,7 +242,18 @@ def run(analyser,kind,view,vertices,faces,labels,allowed,selected,methods,profil
     area=.5*np.linalg.norm(np.cross(tri[:,1]-tri[:,0],tri[:,2]-tri[:,0]),axis=1).sum()
     progress(f"[F6] {robot_name} · selected {area:,.1f} mm²")
     if kind=="large_opening":
-        target=interior(v,f,target,allowed,view,stop)
+        entrances=view.get("entrances") if isinstance(view,dict) else None
+        if entrances:
+            if set(entrances)!=set(selected):
+                raise ValueError("Opening assignment changed")
+            target=np.zeros(len(f),bool)
+            for entrance in entrances.values():
+                rows=entrance["shell_rows"]
+                if not len(rows) or target[rows].any() or not allowed[rows].all():
+                    raise ValueError("Overlapping or unassigned opening interior")
+                target[rows]=True
+        else:
+            target=interior(v,f,target,allowed,view,stop)
         if target is None or not target.any():
             raise ValueError("No unambiguous approved opening interior for Phase 1")
     ctx=dict(vertices=v,faces=f,product=product)
@@ -272,9 +294,14 @@ def run(analyser,kind,view,vertices,faces,labels,allowed,selected,methods,profil
             from core.big_hole import analyse
             orbit=None
             try:
-                orbit=analyse(v,f,labels,allowed,selected,methods,profile,spacing,event,progress,
-                              product=product,robot_base=robot_base,vertical_config=vertical_config,
-                              robot_name=robot_name,cavity_contour=True,view=dict(view,atx_open_orbit=True))
+                if entrances:
+                    from core.f6_openings import inspect
+                    orbit=inspect(v,f,labels,allowed,entrances,profile,spacing,event,progress,
+                                  product,robot_base,vertical_config,robot_name,stop)
+                else:
+                    orbit=analyse(v,f,labels,allowed,selected,methods,profile,spacing,event,progress,
+                                  product=product,robot_base=robot_base,vertical_config=vertical_config,
+                                  robot_name=robot_name,cavity_contour=True,view=dict(view,atx_open_orbit=True))
             except ValueError as exc:
                 progress(f"[F6] Entrance contour unavailable · {exc}")
             stop()
@@ -282,7 +309,8 @@ def run(analyser,kind,view,vertices,faces,labels,allowed,selected,methods,profil
                 orbit["phase2"]=region.summary(orbit)
                 return orbit
             from functools import partial
-            analyser=partial(analyse,view=view,surface_offset=True)
+            offset_view=entrances[min(entrances)] if entrances else view
+            analyser=partial(analyse,view=offset_view,surface_offset=True)
             # Isolate the approved shell without merging unrelated faces with identical labels.
             labels=np.where(target,labels,int(labels.min())-1)
             selected=set(labels[target])

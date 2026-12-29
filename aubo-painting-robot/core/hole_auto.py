@@ -95,9 +95,20 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,spacing,event
     stop()
     if not selected or any(methods.get(i)!="hole" for i in selected):
         raise ValueError("Select Hole surfaces only")
-    routes,_,_,_=design_special_guides(np.asarray(vertices),np.asarray(faces),np.asarray(labels),
-        np.asarray(allowed,bool),selected,methods,{i:1 for i in selected},profile,spacing,event,
-        progress,hole_entry_views=entry_views)
+    # One station worker sees a single immutable mesh/profile/entry snapshot.
+    # Retain pristine product-local guides only, never a retimed or reduced orbit.
+    from copy import deepcopy
+    cache=getattr(event,"station_guides",None)
+    key=("hole",tuple(sorted(selected)))
+    if cache is not None and key in cache:
+        progress("[F6] Reusing checked hole geometry; revalidating motion")
+        routes=deepcopy(cache[key])
+    else:
+        routes,_,_,_=design_special_guides(np.asarray(vertices),np.asarray(faces),np.asarray(labels),
+            np.asarray(allowed,bool),selected,methods,{i:1 for i in selected},profile,spacing,event,
+            progress,hole_entry_views=entry_views)
+        if cache is not None:
+            cache[key]=deepcopy(routes)
     if {g["surface_id"] for g in routes}!=set(selected):
         raise ValueError("Incomplete Hole guides")
     data=dict(status="HOLE_INSPECTION",executable=False,attempts=[],motion=vertical_config[0],
@@ -118,11 +129,13 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,spacing,event
             blocked=blocked_orbits(data["trajectory"],report)
             if not blocked:
                 return data
-            updated=[]
+            from core.f6_parallel import ordered_map
+            v,f=np.asarray(vertices),np.asarray(faces)
+            geometry=_mesh_geometry(v,f)
+            caps={}
             for g in routes:
                 patch=int(g["surface_id"])
                 if patch not in blocked:
-                    updated.append(g)
                     continue
                 retries[patch]=retries.get(patch,0)+1
                 step=HOLE_RADIUS_REFINE_MM if retries[patch]<=3 else HOLE_RADIUS_SEARCH_STEP_MM
@@ -130,9 +143,20 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,spacing,event
                 if cap<HOLE_RADIUS_REFINE_MM:
                     return data
                 progress(f"[Hole {patch}] Gun contact · retrying radius ≤ {cap:.3f} mm")
-                v,f=np.asarray(vertices),np.asarray(faces)
-                revised=hole_preview_guide(v,f,np.asarray(labels),np.asarray(allowed,bool),patch,
-                    *_mesh_geometry(v,f),profile,spacing,event,entry_view=entry_views[patch],radius_cap=cap)
+                caps[patch]=cap
+            if not caps:
+                return data
+            def retry(patch):
+                return hole_preview_guide(v,f,np.asarray(labels),np.asarray(allowed,bool),patch,
+                    *geometry,profile,spacing,event,entry_view=entry_views[patch],radius_cap=caps[patch])
+            revised_by_id=dict(zip(caps,ordered_map(retry,caps,min(len(caps),getattr(event,"guide_workers",1)),stop)))
+            updated=[]
+            for g in routes:
+                patch=int(g["surface_id"])
+                if patch not in revised_by_id:
+                    updated.append(g)
+                    continue
+                revised=revised_by_id[patch]
                 data["radius_history"].append(dict(surface_id=patch,previous_mm=g["radius_mm"],
                     radius_mm=revised["radius_mm"],knots=int(np.count_nonzero(report["gun_collision"])),
                     intervals=len(report.get("gun_intervals",[]))))

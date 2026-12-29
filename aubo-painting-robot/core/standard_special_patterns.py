@@ -653,11 +653,20 @@ def hole_preview_guide(v,f,labels,allowed,patch,cross,norms,profile,spacing,even
     return best
 
 
-def design_special_guides(v,f,labels,allowed,selected,methods,groups,profile,spacing,event,progress,*,hole_entry_views=None,side_view=None,side_conveyor=None,side_preview_only=False):
+def design_special_guides(v,f,labels,allowed,selected,methods,groups,profile,spacing,event,progress,*,hole_entry_views=None,side_view=None,side_conveyor=None,side_preview_only=False,_geometry=None):
     """Generate independent front, rim and hole operations."""
     from core.fast_paint_coverage import VTKSurface
     from core.standard_waypoints import progress_event
-    cross,norms=_mesh_geometry(v,f)
+    cross,norms=_mesh_geometry(v,f) if _geometry is None else _geometry
+    workers=min(len(selected),getattr(event,"guide_workers",1))
+    kinds={methods.get(i) for i in selected}
+    if workers>1 and (kinds=={"hole"} or (kinds=={"flange"} and len(selected)>=8)):
+        from core.f6_parallel import independent_guides
+        progress_event(progress,"geometry",f"{len(selected)} independent guides · {workers} workers")
+        inputs=(v,f,labels,allowed,methods,groups,profile,spacing,hole_entry_views,(cross,norms))
+        routes=independent_guides(inputs,selected,workers,event,progress)
+        surface=VTKSurface(v,f,profile,1.,solid_gun=True) if kinds=={"flange"} else None
+        return routes,set(selected),dict(groups),surface
     surface=VTKSurface(v,f,profile,1.,solid_gun=True) if any(methods.get(q) in FLANGE_METHODS or methods.get(q)=="visible_side" for q in selected) else None
     d=float(profile["standoff_mm"])
     footprint=2*d*math.tan(math.radians(float(profile["spray_cone_angle_deg"])/2))
@@ -679,6 +688,13 @@ def design_special_guides(v,f,labels,allowed,selected,methods,groups,profile,spa
         routes.extend(side_routes);consumed.update(sides)
         for p in sides-visible:groups.pop(p,None)
         progress_event(progress,"geometry",f"Camera scope: {len(visible)} visible selected side patches; {len(sides-visible)} hidden patches excluded.")
+    fits={}
+    if workers>1 and kinds=={"flange"}:
+        # Small batches share the expensive full-CAD locator on this thread.
+        from core.f6_parallel import ordered_map
+        def fit_front(i):
+            return i,recognize_flange_face(v,f,labels,allowed,i,cross,norms)
+        fits=dict(ordered_map(fit_front,sorted(selected),workers,lambda:_check(event)))
     for patch in sorted(selected):
         if patch in consumed:continue
         kind=methods.get(patch)
@@ -690,7 +706,7 @@ def design_special_guides(v,f,labels,allowed,selected,methods,groups,profile,spa
                 entry_view=(hole_entry_views or {}).get(patch))
             progress_event(progress,"geometry",f"Hole {patch}: verified orbit diameter {route['diameter_mm']:.2f} mm; {route['radius_candidates_checked']} radius candidates.")
         else:
-            fit=(recognize_flange_face if kind=="flange" else recognize_flange_side)(v,f,labels,allowed,patch,cross,norms)
+            fit=fits[patch] if patch in fits else (recognize_flange_face if kind=="flange" else recognize_flange_side)(v,f,labels,allowed,patch,cross,norms)
             if consumed & fit["patches"]:raise ValueError("Overlapping flange-side selections.")
             for q in fit["patches"]:
                 if q in methods and methods[q]!=kind:

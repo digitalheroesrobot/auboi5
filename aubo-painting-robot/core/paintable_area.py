@@ -86,7 +86,7 @@ def inspect_positions(ctx, data, positions, event, progress):
             raise ValueError("Selected surface has no eligible positive area")
         normals = cross[ids] / (2*areas[ids, None])
         rows = visibility_rows(v, f, profile, points, normals, distance, stop, progress,
-                               stations=3 if hasattr(event, "cell_scene_lock") else 1)
+                               stations=getattr(event,"f6_groups",3 if hasattr(event, "cell_scene_lock") else 1))
         if cache is not None:
             cache["samples"] = points, ids, weights, normals, rows
     stop()
@@ -165,7 +165,8 @@ def _visibility_block(args, surface=None, stop=None):
 def visibility_rows(v, f, profile, points, normals, distance, stop, progress, *, stations=1):
     from core.compute_backend import get_backend
     # Avoid startup and mesh copies for small scans. Never fork a live Qt/CUDA session.
-    workers = max(1,min(4,(os.cpu_count() or 1)//stations,len(points)//512,
+    from core.f6_parallel import capacity
+    workers = max(1,min(4,capacity()//stations,len(points)//512,
                         500000//max(1,len(f))))
     backend = get_backend()
     def blocks():

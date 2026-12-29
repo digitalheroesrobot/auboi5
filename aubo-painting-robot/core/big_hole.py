@@ -579,7 +579,8 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,spacing,event
     result.update(added_faces=added,added_patches=np.unique(np.asarray(labels)[added]).tolist() if len(added) else [])
     if surface_offset:
         progress("[F6 Surface Offset] Computing 30 mm inward guides on selected surfaces")
-        records,missing=strokes(vertices,faces,labels,mask,surface,pitch,spacing,stop)
+        records,missing=strokes(vertices,faces,labels,mask,surface,pitch,spacing,stop,
+                                workers=getattr(event,"guide_workers",1))
         g.update(normals=surface.cavity_normals,seam=[])
         result.update(inset_mm=30.,offset_targets=[p for _,p,_,_ in records],
                       offset_labels=[label for label,_,_,_ in records],
