@@ -8036,6 +8036,19 @@ class MainWindow(QMainWindow):
             parent.mkdir(parents=True,exist_ok=True)
             self._standard_cancel_event = threading.Event()
             if atxx:
+                from ui.atxx_files import InspectionFiles
+                from core.flange_back import rear_ids
+                by_id = {int(i):ctx["methods"].get(str(i)) for i in np.unique(labels[mask])}
+                fronts = [i for i,k in by_id.items() if k=="flange"]
+                for i in rear_ids(ctx["vertices"],ctx["faces"],labels,fronts):
+                    by_id[i] = "visible_side"
+                picker = InspectionFiles(set(by_id.values()), self)
+                if picker.exec()!=QDialog.Accepted:
+                    self._standard_cancel_event = None
+                    picker.deleteLater()
+                    return
+                ctx["atxx_files"] = dict(picker.files)
+                picker.deleteLater()
                 ctx["bore_views"] = bore_views
             self._start_operation_ui(f"{robot.upper()} · ATXX" if atxx else f"{robot.upper()} · F6 ASSIGNED AREA")
             self.viewer.setEnabled(False)
@@ -8075,7 +8088,13 @@ class MainWindow(QMainWindow):
             window = QDialog(self)
             window.setWindowTitle(f"ATXX · {plan[0]['robot']} · Simulation only")
             layout = QVBoxLayout(window)
-            layout.addWidget(QLabel("  →  ".join(lines)))
+            info = QLabel("  →  ".join(lines))
+            info.setWordWrap(True)
+            layout.addWidget(info)
+            fixed = [f"{c['method']} · {c['inspection']} · {c['mean_mm_s']:.2f} mm/s"
+                     for c in plan if "inspection" in c]
+            if fixed:
+                layout.addWidget(QLabel("Fixed NPZ   " + "   |   ".join(fixed)))
             panel = FlangeResultDashboard(ctx, data, window)
             layout.addWidget(panel, 1)
             output = QLabel(f"CSV + joint JSON + NPZ · {folder}")

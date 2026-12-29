@@ -86,6 +86,46 @@ def windows(bank, lo, hi):
             yield {k: v[i] for k, v in repairs.items() if i < len(v)}
 
 
+def free_windows(bank, fixed, lo, hi):
+    """Validate fixed groups once. Interleave searches over disjoint free gaps."""
+    if not fixed:
+        yield from windows(bank, lo, hi)
+        return
+    if not set(fixed) <= bank.keys():
+        raise ValueError("NPZ supplied for an unselected or absorbed group")
+    yield {k:(lo,hi) for k in fixed}
+    locked = sorted((bank[k][0] for k in fixed), key=lambda c:c["start_mm"])
+    gaps = []
+    cursor = lo
+    for c in locked:
+        if c["start_mm"] < cursor or (cursor != lo and c["start_mm"] == cursor):
+            raise ValueError("Fixed NPZ groups overlap or leave no transfer time. Clear one NPZ.")
+        if cursor < c["start_mm"]:
+            gaps.append((cursor,c["start_mm"]))
+        cursor = c["end_mm"]
+    if cursor < hi:
+        gaps.append((cursor,hi))
+    remaining = [k for k in bank if k not in fixed]
+    if not remaining:
+        return
+    if not gaps:
+        raise ValueError("No X interval remains for the other groups")
+    streams = []
+    for a,b in gaps:
+        local = {k:[] for k in remaining}
+        streams.append((a,b,local,windows(local,a,b)))
+    while streams:
+        for entry in streams.copy():
+            a,b,local,stream = entry
+            for kind in remaining:
+                local[kind] = [c for c in bank[kind] if a <= c["start_mm"] and c["end_mm"] <= b]
+            batch = next(stream, None)
+            if batch is None:
+                streams.remove(entry)
+            elif batch:
+                yield batch
+
+
 def dashboard(ctx, track, plan):
     base = ctx["bases"][plan[0]["robot"]]
     product = ctx["product"]
@@ -160,7 +200,9 @@ def generate(ctx, robot, mask, parent, cancel, progress):
         root = Path(tmp)
         pending = {}
         try:
-            for wave, batch in enumerate(windows(bank, lo, hi)):
+            from core import atxx_saved
+            fixed = ctx.get("atxx_files") or {}
+            for wave, batch in enumerate(free_windows(bank, fixed, lo, hi)):
                 stop()
                 for kind, bounds in batch.items():
                     token = (kind, *np.round(bounds, 5))
@@ -171,7 +213,10 @@ def generate(ctx, robot, mask, parent, cancel, progress):
                     station._progress_event(progress, kind, "candidate_queued",
                         f"ATXX {key} · {bounds[0]:.2f}–{bounds[1]:.2f} mm",
                         group_status="queued", candidate=key, attempt=wave+1)
-                    pending[pool.submit(checks.candidate, key, kind, bounds, root)] = kind
+                    solver = atxx_saved.candidate if kind in fixed else checks.candidate
+                    if kind in fixed:
+                        progress(f"ATXX · {kind} · revalidating {Path(fixed[kind]).name}")
+                    pending[pool.submit(solver, key, kind, bounds, root)] = kind
                 while pending:
                     stop()
                     done, _ = wait(pending, timeout=.1, return_when=FIRST_COMPLETED)
@@ -182,10 +227,15 @@ def generate(ctx, robot, mask, parent, cancel, progress):
                             c = future.result()
                         except (ValueError, RuntimeError) as exc:
                             stop()
+                            if kind in fixed:
+                                raise ValueError(f"ATXX · {kind} NPZ rejected: {exc}. "
+                                                 "Clear the file to calculate this group.") from exc
                             errors.append(f"{kind}: {exc}")
                             station._progress_event(progress, kind, "candidate_rejected",
                                                     str(exc), group_status="retrying")
                             continue
+                        if kind in fixed:
+                            progress(f"ATXX · fixed {kind} X {c['start_mm']:.3f}–{c['end_mm']:.3f} mm")
                         if all(old["payload_id"] != c["payload_id"] for old in bank[kind]):
                             bank[kind].append(c)
                         station._progress_event(progress, kind, "candidate_ready",

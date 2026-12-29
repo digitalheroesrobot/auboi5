@@ -124,7 +124,7 @@ def opening_candidate(ctx,robot,job,root,event,progress):
                 payload_id=hashlib.sha256(csv+joints).hexdigest())
 
 
-def candidate(key, kind, bounds, root):
+def candidate(key, kind, bounds, root, *, saved_mean=None):
     from core.f6_cell import _event
     ctx,robot,mask,work = station._inputs
     if kind=="large_opening":
@@ -148,7 +148,7 @@ def candidate(key, kind, bounds, root):
     rot = Rotation.from_matrix(product[:3,:3].T @ base[:3,:3])
     quat = (rot*Rotation.from_quat(group.target_quat)).as_quat()
     mean = float(np.linalg.norm(np.diff(local,axis=0),axis=1).sum()/np.ptp(group.time))
-    requested = ctx["vertical_config"][1]
+    requested = ctx["vertical_config"][1] if saved_mean is None else saved_mean
     if not np.isclose(mean,requested,rtol=.001,atol=1e-5):
         raise ValueError(f"{kind} product-relative mean {mean:.4f} vs requested {requested:.4f} mm/s")
     scores = coverage(ctx,mask,kind,record["patches"],local,quat,_event)

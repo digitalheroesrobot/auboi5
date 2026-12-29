@@ -195,6 +195,10 @@ def _inspect(result,routes,vertices,faces,profile,openings,product,robot_base,ve
         options["open_orbit"]=True
     paths=schedules(curve,product,robot_base,vertical_config,model,limits(spec),stop,progress,meter,hole=hole,**options)
 
+    saved = getattr(event, "atxx_path", None)
+    if saved is not None:
+        progress("ATXX · rechecking fixed inspection path")
+        paths = (saved,)
     for path in paths:
         if not meter.unique(path):continue
         if hole or open_orbit:
@@ -218,7 +222,7 @@ def _inspect(result,routes,vertices,faces,profile,openings,product,robot_base,ve
             start_s=float(path["time_s"][0]),end_s=float(path["time_s"][-1])))
         if report.get("passed") and report["stages"].get("6-9") and "_at4" in report:
             result["at4"]=report.pop("_at4")
-            if hole or open_orbit or cavity_surface is None:
+            if saved is None and (hole or open_orbit or cavity_surface is None):
                 from core.f6_retime import optimize
                 def check(candidate):
                     clearance(candidate,product,surface,stop)

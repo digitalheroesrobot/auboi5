@@ -24,6 +24,10 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,view,event,pr
     stop()
     progress("[F 1] Sampling selected side surfaces")
     frame=np.eye(4) if product is None else np.asarray(product,float)
+    if getattr(event, "atxx_path", None) is not None:
+        from core.atxx_saved import validate_side
+        return validate_side(event.atxx_path, v, f, profile, frame, robot_base, vertical_config,
+                             robot_name, event, stop, progress)
     y_axis=frame[1,:3]
     projected=v@y_axis
     center_y=(projected.min()+projected.max())/2+1000.*frame[1,3]

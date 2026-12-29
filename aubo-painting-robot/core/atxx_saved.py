@@ -1,0 +1,99 @@
+"""Import inspection geometry and clocks, never cached validation or joint solutions."""
+import json
+from pathlib import Path
+import numpy as np
+
+from core.side_motion import conveyor
+
+
+def read_path(filename, kind, ctx, mask, selected):
+    with np.load(filename, allow_pickle=False) as z:
+        def unpack(key):
+            return json.loads(str(z[key].item()))
+
+        if not (np.array_equal(z["faces"], ctx["faces"]) and
+                z["vertices_mm"].shape == ctx["vertices"].shape and
+                np.allclose(z["vertices_mm"], ctx["vertices"], atol=1e-6, rtol=0) and
+                z["product"].shape == (4,4) and
+                np.allclose(z["product"], ctx["product"], atol=1e-8, rtol=0)):
+            raise ValueError("CAD mesh or product pose differs from this inspection")
+        report = unpack("six_json")
+        if not report or not report.get("passed") or not report["stages"].get("6-9"):
+            raise ValueError("Choose a successful AT4 inspection")
+        if kind == "visible_side":
+            cycle = unpack("cycle_json")
+            if not np.isclose(cycle["cone_deg"], ctx["profile"]["spray_cone_angle_deg"], atol=1e-5):
+                raise ValueError("Side spray cone differs from the saved inspection")
+            target = mask & np.isin(ctx["labels"], list(selected))
+            ids = np.flatnonzero(target)
+            tri = ctx["vertices"][ctx["faces"][ids]]
+            area = np.linalg.norm(np.cross(tri[:,1]-tri[:,0], tri[:,2]-tri[:,0]),axis=1)
+            if not np.array_equal(np.unique(z["face_ids"]), ids[area > 0]):
+                raise ValueError("Side target triangles differ from the saved selection")
+        else:
+            info = unpack("hole_json" if kind == "hole" else "flange_json")
+            if kind == "hole":
+                ids = [g["surface_id"] for g in info["holes"]]
+            elif kind == "flange":
+                ids = info["selected_surface_ids"]
+            else:
+                if not info.get("open_orbit"):
+                    raise ValueError("Expected an ATX large opening orbit")
+                ids = info.get("entry_views", [info.get("entrance_label")])
+            if set(map(int, ids)) != set(selected):
+                raise ValueError("Saved surface IDs differ from the selected group")
+        raw = unpack("trajectory_json")
+        path = {k:np.asarray(raw[k],float) for k in
+                ("time_s","origin_x_mm","world_mm","display_mm","world_quat_xyzw")}
+        spray = np.asarray(raw["spray_on"])
+        if raw.get("met") is not True or spray.dtype != bool or spray.shape != path["time_s"].shape or not spray.all():
+            raise ValueError("Expected a complete continuous spray-on group")
+        path.update(met=True, spray_on=spray, rescheduled=True, executable=False)
+        motion = ctx["vertical_config"][0]
+        # Rebase time zero only. The saved X positions and time intervals stay fixed.
+        x = path["origin_x_mm"]
+        path["time_s"] = path["time_s"] - path["time_s"][0] + (
+            x[0]-1000*motion["workspace_x_min_m"])/motion["workspace_conveyor_speed_mm_s"]
+        conveyor(path, ctx["product"], motion)
+        return path
+
+
+def candidate(key, kind, bounds, root):
+    from core import f6_station, integrated_f6
+    from core.f6_cell import _event
+    ctx, robot, mask, work = f6_station._inputs
+    name = ctx["atxx_files"][kind]
+    try:
+        path = read_path(name, kind, ctx, mask, work[kind][0])
+    except (KeyError, IndexError, TypeError, ValueError, OSError, AttributeError) as exc:
+        raise ValueError(f"{kind} · {Path(name).name} · incompatible inspection: {exc}") from exc
+    mean = np.linalg.norm(np.diff(path["display_mm"],axis=0),axis=1).sum()/np.ptp(path["time_s"])
+    _event.atxx_path = path
+    try:
+        item = integrated_f6.candidate(key, kind, bounds, root, saved_mean=mean)
+    finally:
+        del _event.atxx_path
+    if not np.allclose([item["start_mm"],item["end_mm"]], path["origin_x_mm"][[0,-1]], atol=1e-5, rtol=0):
+        raise ValueError("AT4 changed the saved interval")
+    return dict(item, inspection=Path(name).name)
+
+
+def validate_side(path, vertices, faces, profile, frame, base, config, robot, event, stop, progress):
+    from core.aubo_preview import load_model
+    from core.aubo_workplace import saved_bases
+    from core.fast_paint_coverage import VTKSurface
+    from core.side_replay import prepare
+    from core.side_validation import clearance, validate
+    root = Path(__file__).resolve().parents[2]
+    surface = VTKSurface(vertices, faces, profile, 1., solid_gun=True)
+    progress("ATXX · saved side path · checking CAD, IK, AT2–AT4")
+    clearance(path, frame, surface, stop)
+    def finish(report):
+        spec, _ = load_model(root)
+        return prepare(path, report, spec, robot, base, saved_bases(root), frame, config[0],
+                       config[2], vertices, faces, surface, event, stop, progress)
+    result = validate(path, frame, base, surface, profile, vertices, faces, robot,
+                      event, stop, progress, motion=config[0], finalize=finish)
+    if "_at4" not in result:
+        raise ValueError(result.get("replay_error") or result.get("error") or result["scene"])
+    return dict(at4=result.pop("_at4"), six=result, trajectory=path)

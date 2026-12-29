@@ -121,7 +121,7 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,spacing,event
             stop()
             _inspect(data,routes,vertices,faces,profile,(),product,robot_base,vertical_config,
                      robot_name,event,stop,progress,None)
-            if "at4" in data or not data.get("six"):
+            if getattr(event, "atxx_path", None) is not None or "at4" in data or not data.get("six"):
                 return data
             report=data["six"]
             if report["scene"] not in ("BLOCKED_BY_CAD","BLOCKED_BEFORE_AT3"):
