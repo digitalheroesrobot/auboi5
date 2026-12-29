@@ -1,4 +1,4 @@
-"""Circular front-face guides on the moving F6 simulation clock."""
+"""Circular front and inclined rear guides on the moving F6 simulation clock."""
 from pathlib import Path
 
 import numpy as np
@@ -33,8 +33,8 @@ def circular_routes(vertices,faces,labels,allowed,selected,methods,profile,spaci
 def guide_curve(routes,*,kind="flange"):
     """Retain all original knots, including ring closures and rotating transitions."""
     if not routes or any(g["kind"]!=kind or not np.all(g["spray_on"]) for g in routes):
-        raise ValueError("Select Circular Flange front faces only.")
-    if kind=="big_hole" and len(routes)==1 and "planar_orbit" in routes[0]:
+        raise ValueError("Select circular flange faces only.")
+    if kind in ("big_hole","flange") and len(routes)==1 and "planar_orbit" in routes[0]:
         # Never project a fixed insertion orbit back onto the floor.
         length,evaluate=routes[0]["planar_orbit"]
         cached={}
@@ -139,22 +139,32 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,spacing,event
             raise RuntimeError("Circular flange cancelled")
     stop()
     if not selected or any(methods.get(i)!="flange" for i in selected):
-        raise ValueError("Select Circular Flange front faces only.")
+        raise ValueError("Select circular flange faces only.")
     distance=float(profile["standoff_mm"])
     if not np.isfinite(distance) or distance<50:
         raise ValueError(f"Flange standoff {distance:g} mm · set at least 50 mm in Sprayer Settings")
     result=dict(status="FLANGE_INSPECTION",executable=False,attempts=[],motion=vertical_config[0],
                 robot_base=robot_base,robot_name=robot_name)
-    routes=circular_routes(vertices,faces,labels,allowed,selected,methods,profile,spacing,event,progress,
-                           inspection=result)
+    from core.flange_back import identify, plan
+    backs=identify(vertices,faces,labels,allowed,selected)
+    if backs:
+        routes,surface=plan(vertices,faces,labels,backs,profile,event,stop,progress,result)
+        openings=[]
+    else:
+        surface=None
+        routes=circular_routes(vertices,faces,labels,allowed,selected,methods,profile,spacing,event,progress,
+                               inspection=result)
+        from core.flange_openings import bolt_openings
+        openings=bolt_openings(vertices,faces,labels,allowed,selected)
     result.update(rings=sum(g["face_passes"] for g in routes),
                   guides=[g["nozzle_mm"] for g in routes])
-    from core.flange_openings import bolt_openings
-    openings=bolt_openings(vertices,faces,labels,allowed,selected)
+    if backs and min(result["back_coverage_percent"])<90:
+        result["reason"]="Below 90% sampled coverage on a flange back"
+        return result
     result["bolt_openings"]=len(openings)
     try:
         return _inspect(result,routes,vertices,faces,profile,openings,product,robot_base,vertical_config,
-                        robot_name,event,stop,progress,distance)
+                        robot_name,event,stop,progress,distance,back_surface=surface)
     except (ValueError,RuntimeError,OSError,ImportError) as exc:
         stop()
         result["reason"]=str(exc)
@@ -162,7 +172,7 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,spacing,event
 
 
 def _inspect(result,routes,vertices,faces,profile,openings,product,robot_base,vertical_config,
-             robot_name,event,stop,progress,distance,*,cavity_surface=None):
+             robot_name,event,stop,progress,distance,*,cavity_surface=None,back_surface=None):
     from core.aubo_preview import load_model
     from core.aubo_workplace import saved_bases
     from core.side_replay import prepare
@@ -170,7 +180,9 @@ def _inspect(result,routes,vertices,faces,profile,openings,product,robot_base,ve
     from D1_Vertical import limits
     hole=result["status"]=="HOLE_INSPECTION"
     padding=max(g["gun_clearance_mm"]+g["interpolation_margin_mm"] for g in routes) if hole else 0.
-    surface=cavity_surface if cavity_surface is not None else VTKSurface(np.asarray(vertices),np.asarray(faces),profile,1.,solid_gun=True,
+    surface=back_surface if back_surface is not None else cavity_surface
+    if surface is None:
+        surface=VTKSurface(np.asarray(vertices),np.asarray(faces),profile,1.,solid_gun=True,
                        envelope_padding_mm=padding)
     surface.flange_openings=openings
     if hole:
@@ -192,7 +204,7 @@ def _inspect(result,routes,vertices,faces,profile,openings,product,robot_base,ve
         if not meter.unique(path):continue
         if hole or open_orbit:
             path["hole_guide"]=True
-        else:
+        elif back_surface is None:
             path["flange_standoff_mm"]=distance
         result.update(trajectory=path,six=None)
         clearance(path,product,surface,stop)

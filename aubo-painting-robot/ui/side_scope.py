@@ -412,6 +412,11 @@ class FlangeScope(QDialog):
         elif self.hole:
             label(f"{data['robot_name']} · {len(data['holes'])} bore(s) · 25 mm insertion · 10° orbit"
                   " · Gun clearance checked on guides · Coating coverage not evaluated")
+        elif data.get("flange_back"):
+            scores=" / ".join(f"{value:.2f}%" for value in data["back_coverage_percent"])
+            label(f"{data['robot_name']} · Flange back · {data['rings']} arcs · "
+                  f"{data['tilt_deg']}° tilt · {data['yaw_deg']}° yaw · Nominal {data['standoff_mm']} mm"
+                  f" · Sampled coverage per face {scores}")
         else:
             label(f"{data['robot_name']} · {data['rings']} rings · Standoff {data['standoff_mm']:.2f} mm"
                   f" · Sampled guide coverage {data['sampled_coverage_percent']:.2f}%"

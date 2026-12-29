@@ -11,7 +11,7 @@ HINTS = {
     "large_opening": "Select one flat face around the opening. Click near the intended rim.",
     "hole": "Select each bore wall from its entrance. The view is saved for each bore.",
     "visible_side": "Select the side faces. The installed robot position determines the painting side.",
-    "flange": "Select circular flange front faces only.",
+    "flange": "Select flange fronts, one back face or two opposing back faces.",
 }
 
 
