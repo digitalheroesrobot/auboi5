@@ -153,7 +153,9 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,spacing,event
         best=None
         for routes,surface,info in candidates(vertices,faces,labels,backs,profile,event,stop,
                                                progress,product,robot_base):
-            trial=dict(result,**info,rings=routes[0]["face_passes"],
+            trial=dict(result,**info,region_backs=backs,
+                       region_labels=np.asarray(labels)[info["coverage_face_ids"]],
+                       rings=routes[0]["face_passes"],
                        guides=[routes[0]["nozzle_mm"]],bolt_openings=0)
             if min(info["back_coverage_percent"])<90:
                 trial["reason"]="Below 90% sampled coverage on a flange back"
