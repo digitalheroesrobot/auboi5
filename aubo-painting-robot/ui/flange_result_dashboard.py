@@ -12,18 +12,27 @@ from PySide6.QtWidgets import (
 from core.standard_waypoints import preview_world_points
 
 
-def trajectory_segment_speeds(path):
-    """Return product-relative TCP speed for each sampled path interval (mm/s)."""
+def trajectory_segment_profile(path):
+    """Return product X position and product-relative TCP speed for each valid interval."""
     points = np.asarray(path.get("display_mm", []), dtype=float)
     clock = np.asarray(path.get("time_s", []), dtype=float)
-    if points.ndim != 2 or points.shape[1] != 3 or len(points) < 2:
-        return np.empty(0, dtype=float)
-    if clock.shape != (len(points),) or not np.isfinite(points).all() or not np.isfinite(clock).all():
-        return np.empty(0, dtype=float)
+    x_positions = np.asarray(path.get("origin_x_mm", []), dtype=float)
+    if (points.ndim != 2 or points.shape[1] != 3 or len(points) < 2
+            or clock.shape != (len(points),) or x_positions.shape != (len(points),)):
+        return np.empty(0, dtype=float), np.empty(0, dtype=float)
+    if not (np.isfinite(points).all() and np.isfinite(clock).all()
+            and np.isfinite(x_positions).all()):
+        return np.empty(0, dtype=float), np.empty(0, dtype=float)
     dt = np.diff(clock)
     distance = np.linalg.norm(np.diff(points, axis=0), axis=1)
-    valid = (dt > 1e-9) & np.isfinite(distance)
-    return distance[valid] / dt[valid]
+    segment_x = 0.5 * (x_positions[:-1] + x_positions[1:])
+    valid = (dt > 1e-9) & np.isfinite(distance) & np.isfinite(segment_x)
+    return segment_x[valid], distance[valid] / dt[valid]
+
+
+def trajectory_segment_speeds(path):
+    """Return product-relative TCP speed (mm/s) for each valid sampled interval."""
+    return trajectory_segment_profile(path)[1]
 
 
 def quaternion_z_axes(quaternions):
@@ -45,50 +54,56 @@ def quaternion_z_axes(quaternions):
     return axes / np.maximum(lengths[:, None], 1e-12)
 
 
-class CoverageDonut(QWidget):
-    def __init__(self, percent, parent=None):
+class CoveragePieChart(QWidget):
+    """Two-slice pie chart showing painted and remaining selected surface area."""
+    def __init__(self, painted_area, missed_area, parent=None):
         super().__init__(parent)
-        self.percent = float(np.clip(percent, 0.0, 100.0))
-        self.setMinimumSize(142, 142)
-        self.setFixedWidth(170)
+        self.painted_area = max(0.0, float(painted_area))
+        self.missed_area = max(0.0, float(missed_area))
+        self.setMinimumSize(176, 176)
+        self.setFixedWidth(190)
 
     def paintEvent(self, _event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
-        side = max(80.0, min(float(self.width()), float(self.height())) - 26.0)
-        rect = QRectF((self.width() - side) / 2.0 + 2.0,
-                      (self.height() - side) / 2.0 + 2.0, side - 4.0, side - 4.0)
-        width = max(11.0, side * 0.105)
-        pen = QPen(QColor("#25404d"), width)
-        pen.setCapStyle(Qt.RoundCap)
-        painter.setPen(pen)
-        painter.drawArc(rect, 90 * 16, -360 * 16)
-        pen = QPen(QColor("#13d6c4"), width)
-        pen.setCapStyle(Qt.RoundCap)
-        painter.setPen(pen)
-        painter.drawArc(rect, 90 * 16, -int(360.0 * 16.0 * self.percent / 100.0))
-        painter.setPen(QColor("#f4fbff"))
-        font = QFont("DejaVu Sans", 19, QFont.Bold)
-        painter.setFont(font)
-        painter.drawText(QRectF(0, self.height() * 0.37, self.width(), 32),
-                         Qt.AlignCenter, f"{self.percent:.1f}%")
-        painter.setPen(QColor("#b9cbd4"))
-        painter.setFont(QFont("DejaVu Sans", 9, QFont.Bold))
-        painter.drawText(QRectF(0, self.height() * 0.56, self.width(), 24),
-                         Qt.AlignCenter, "PAINTED")
-        painter.setPen(QColor("#39dc88"))
-        painter.setFont(QFont("DejaVu Sans", 15, QFont.Bold))
-        painter.drawText(QRectF(0, self.height() * 0.70, self.width(), 22),
-                         Qt.AlignCenter, "✓")
+        side = max(90.0, min(float(self.width()), float(self.height())) - 24.0)
+        rect = QRectF((self.width() - side) / 2.0,
+                      (self.height() - side) / 2.0, side, side)
+        total = self.painted_area + self.missed_area
+        painter.setPen(Qt.NoPen)
+        if total <= 1e-9:
+            painter.setBrush(QColor("#52616b"))
+            painter.drawPie(rect, 0, 360 * 16)
+            return
+        painter.setBrush(QColor("#e45b63"))
+        painter.drawPie(rect, 0, 360 * 16)
+        painted_span = int(360.0 * 16.0 * self.painted_area / total)
+        if painted_span > 0:
+            painter.setBrush(QColor("#22c98a"))
+            painter.drawPie(rect, 90 * 16, -painted_span)
 
 
 class SegmentSpeedGraph(QWidget):
-    def __init__(self, speeds, parent=None):
+    """Interactive speed-vs-product-X graph; click to inspect a local value."""
+    def __init__(self, x_positions, speeds, parent=None):
         super().__init__(parent)
+        self.x_positions = np.asarray(x_positions, dtype=float)
         self.speeds = np.asarray(speeds, dtype=float)
-        self.speeds = self.speeds[np.isfinite(self.speeds)]
+        if self.x_positions.shape != self.speeds.shape:
+            self.x_positions = np.empty(0, dtype=float)
+            self.speeds = np.empty(0, dtype=float)
+        valid = np.isfinite(self.x_positions) & np.isfinite(self.speeds)
+        self.x_positions = self.x_positions[valid]
+        self.speeds = self.speeds[valid]
+        self.selected_index = None
+        self.on_selection = None
         self.setMinimumHeight(166)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        self.setCursor(Qt.CrossCursor)
+        self.setToolTip("Click anywhere in the graph to inspect speed at that product X position.")
+
+    def _plot_bounds(self):
+        return 62.0, 15.0, float(self.width() - 18), float(self.height() - 43)
 
     def paintEvent(self, _event):
         painter = QPainter(self)
@@ -96,12 +111,18 @@ class SegmentSpeedGraph(QWidget):
         painter.fillRect(self.rect(), QColor("#0b1923"))
         if not len(self.speeds):
             painter.setPen(QColor("#a9bbc5"))
-            painter.drawText(self.rect(), Qt.AlignCenter, "Segment speed data unavailable")
+            painter.drawText(self.rect(), Qt.AlignCenter, "X-position speed data unavailable")
             return
-        left, top, right, bottom = 56.0, 15.0, self.width() - 18.0, self.height() - 38.0
+
+        left, top, right, bottom = self._plot_bounds()
         width, height = max(10.0, right - left), max(10.0, bottom - top)
+        x_min, x_max = float(np.min(self.x_positions)), float(np.max(self.x_positions))
+        if x_max - x_min < 1e-9:
+            x_min -= 0.5
+            x_max += 0.5
         maximum = max(5.0, float(np.max(self.speeds)) * 1.18)
         maximum = float(np.ceil(maximum / 5.0) * 5.0)
+
         painter.setFont(QFont("DejaVu Sans", 8))
         for tick in range(5):
             value = maximum * tick / 4.0
@@ -109,23 +130,23 @@ class SegmentSpeedGraph(QWidget):
             painter.setPen(QPen(QColor("#24404d"), 1))
             painter.drawLine(int(left), int(y), int(right), int(y))
             painter.setPen(QColor("#b8c8d1"))
-            painter.drawText(QRectF(2, y - 9, 46, 18), Qt.AlignRight | Qt.AlignVCenter,
+            painter.drawText(QRectF(2, y - 9, 52, 18), Qt.AlignRight | Qt.AlignVCenter,
                              f"{value:.0f}")
-        x_ticks = 4
-        for tick in range(x_ticks + 1):
-            fraction = tick / x_ticks
+
+        for tick in range(5):
+            fraction = tick / 4.0
             x = left + width * fraction
+            value = x_min + (x_max - x_min) * fraction
             painter.setPen(QPen(QColor("#1c3541"), 1))
             painter.drawLine(int(x), int(top), int(x), int(bottom))
             painter.setPen(QColor("#b8c8d1"))
-            painter.drawText(QRectF(x - 22, bottom + 5, 44, 17),
-                             Qt.AlignHCenter | Qt.AlignTop,
-                             f"{int(round((len(self.speeds)) * fraction))}")
-        values = np.clip(self.speeds, 0.0, maximum)
+            painter.drawText(QRectF(x - 34, bottom + 5, 68, 17),
+                             Qt.AlignHCenter | Qt.AlignTop, f"{value:.1f}")
+
         coords = [
-            (left + width * i / max(1, len(values) - 1),
-             bottom - height * value / maximum)
-            for i, value in enumerate(values)
+            (left + width * (float(x) - x_min) / (x_max - x_min),
+             bottom - height * float(np.clip(speed, 0.0, maximum)) / maximum)
+            for x, speed in zip(self.x_positions, self.speeds)
         ]
         curve = QPainterPath()
         curve.moveTo(*coords[0])
@@ -141,16 +162,45 @@ class SegmentSpeedGraph(QWidget):
         pen.setJoinStyle(Qt.RoundJoin)
         painter.setPen(pen)
         painter.drawPath(curve)
+
+        if self.selected_index is not None and 0 <= self.selected_index < len(coords):
+            sx, sy = coords[self.selected_index]
+            marker_pen = QPen(QColor("#ffd34d"), 2)
+            marker_pen.setStyle(Qt.DashLine)
+            painter.setPen(marker_pen)
+            painter.drawLine(int(sx), int(top), int(sx), int(bottom))
+            painter.setPen(QPen(QColor("#07131d"), 1))
+            painter.setBrush(QColor("#ffd34d"))
+            painter.drawEllipse(QRectF(sx - 5, sy - 5, 10, 10))
+
         painter.setPen(QColor("#dce8ee"))
         painter.setFont(QFont("DejaVu Sans", 8, QFont.Bold))
-        painter.drawText(QRectF(left, self.height() - 18, width, 16),
-                         Qt.AlignCenter, "PATH SEGMENT (INDEX)")
+        painter.drawText(QRectF(left, self.height() - 19, width, 16),
+                         Qt.AlignCenter, "PRODUCT X POSITION (mm)")
         painter.save()
         painter.translate(14, top + height / 2.0)
         painter.rotate(-90)
         painter.drawText(QRectF(-height / 2.0, -8, height, 16),
-                         Qt.AlignCenter, "SPEED (mm/s)")
+                         Qt.AlignCenter, "TCP SPEED (mm/s)")
         painter.restore()
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton and len(self.speeds):
+            px = float(event.position().x()) if hasattr(event, "position") else float(event.x())
+            left, _top, right, _bottom = self._plot_bounds()
+            width = max(1.0, right - left)
+            fraction = float(np.clip((px - left) / width, 0.0, 1.0))
+            x_min, x_max = float(np.min(self.x_positions)), float(np.max(self.x_positions))
+            target_x = x_min if x_max - x_min < 1e-9 else x_min + fraction * (x_max - x_min)
+            index = int(np.argmin(np.abs(self.x_positions - target_x)))
+            self.selected_index = index
+            self.update()
+            if callable(self.on_selection):
+                self.on_selection(float(self.x_positions[index]),
+                                  float(self.speeds[index]), index)
+            event.accept()
+            return
+        super().mousePressEvent(event)
 
 
 class FlangeResultDashboard(QWidget):
@@ -161,7 +211,7 @@ class FlangeResultDashboard(QWidget):
         self.path = data["trajectory"]
         self.report = data.get("six") or {}
         self.stages = self.report.get("stages", {})
-        self.speeds = trajectory_segment_speeds(self.path)
+        self.speed_x_positions, self.speeds = trajectory_segment_profile(self.path)
         self.at4_passed = bool("at4" in data and self.report.get("passed")
                                and self.stages.get("6-9"))
         self.plot = None
@@ -258,7 +308,7 @@ class FlangeResultDashboard(QWidget):
         mark.setStyleSheet("color:#72d9e7;font-size:34px;font-weight:800;")
         mark.setFixedWidth(48)
         title_col = QVBoxLayout()
-        title = QLabel("F6 · Flange")
+        title = QLabel("Flange Painting")
         title.setObjectName("HeaderTitle")
         subtitle = QLabel("Painting Simulation · Automatic Trajectory (Post-Generation Result)")
         subtitle.setObjectName("HeaderSubtitle")
@@ -323,18 +373,6 @@ class FlangeResultDashboard(QWidget):
         self.plot.set_background("#ffffff")
         self.plot.interactor.setMinimumHeight(470)
         viewer_layout.addWidget(self.plot.interactor, 1)
-        legend = QLabel(
-            "<span style='color:#e5b900;font-size:16px'>➜</span> <b>Trajectory direction</b>"
-            "&nbsp;&nbsp; <span style='color:#00c9e8;font-size:16px'>➜</span> <b>Spray posture direction</b>"
-            "<br><span style='color:#19c76b'>●</span> Start point"
-            "&nbsp;&nbsp; <span style='color:#ed4545'>●</span> End point"
-            "&nbsp;&nbsp; <span style='color:#22c58b'>●</span> Painted surface"
-            "&nbsp;&nbsp; <span style='color:#9aa5ad'>■</span> CAD geometry"
-        )
-        legend.setTextFormat(Qt.RichText)
-        legend.setWordWrap(True)
-        legend.setStyleSheet("background:#10232e;border:1px solid #2c4d5c;border-radius:6px;padding:7px;color:#e5edf1;font-size:10px;")
-        viewer_layout.addWidget(legend)
         overview_row.addWidget(viewer_panel, 11)
 
         right = QWidget()
@@ -342,78 +380,131 @@ class FlangeResultDashboard(QWidget):
         right_layout.setContentsMargins(0, 0, 0, 0)
         right_layout.setSpacing(8)
 
-        selected_area = float(self.data.get("selected_area_mm2", 0.0))
-        painted_area = float(self.data.get("represented_area_mm2", 0.0))
-        coverage = float(self.data.get("sampled_coverage_percent", 0.0))
-        coverage_panel, coverage_layout = self._panel("Paintable Coverage · Selected Surface", "▱")
+        selected_area = max(0.0, float(self.data.get("selected_area_mm2", 0.0)))
+        raw_painted_area = max(0.0, float(self.data.get("represented_area_mm2", 0.0)))
+        painted_area = min(selected_area, raw_painted_area) if selected_area > 0 else 0.0
+        missed_area = max(0.0, selected_area - painted_area)
+        coverage = 100.0 * painted_area / selected_area if selected_area > 1e-9 else 0.0
+        coverage_panel, coverage_layout = self._panel("Paintable Coverage · Selected Surface", "◔")
         coverage_body = QHBoxLayout()
-        coverage_body.setSpacing(8)
-        donut = CoverageDonut(coverage)
-        coverage_body.addWidget(donut)
-        area_col = QVBoxLayout()
-        area_col.setSpacing(7)
-        painted = QLabel(f"<span style='color:#45e58e;font-size:11px'>✓ &nbsp;PAINTED AREA</span>"
-                         f"<br><b style='font-size:18px'>{painted_area:,.1f} mm²</b>")
-        total = QLabel(f"<span style='color:#c2d0d8;font-size:11px'>□ &nbsp;TOTAL PAINTABLE AREA</span>"
-                       f"<br><b style='font-size:18px'>{selected_area:,.1f} mm²</b>")
-        painted.setTextFormat(Qt.RichText)
-        total.setTextFormat(Qt.RichText)
-        area_col.addWidget(painted)
-        area_col.addWidget(total)
-        area_col.addStretch(1)
-        coverage_body.addLayout(area_col, 1)
-        coverage_badge = QLabel(f"✓  COVERAGE<br><b style='font-size:27px'>{coverage:.1f}%</b>")
-        coverage_badge.setTextFormat(Qt.RichText)
-        coverage_badge.setAlignment(Qt.AlignCenter)
-        coverage_badge.setStyleSheet("color:#a8ffbd;background:#103a2b;border:1px solid #4bcf79;border-radius:8px;padding:9px;")
-        coverage_body.addWidget(coverage_badge)
+        coverage_body.setSpacing(12)
+        pie = CoveragePieChart(painted_area, missed_area)
+        coverage_body.addWidget(pie)
+        area_legend = QVBoxLayout()
+        area_legend.setSpacing(13)
+        for color, name, area, percent in (
+            ("#22c98a", "PAINTED AREA", painted_area, coverage),
+            ("#e45b63", "UNPAINTED AREA", missed_area, 100.0 - coverage),
+        ):
+            entry = QHBoxLayout()
+            swatch = QFrame()
+            swatch.setFixedSize(16, 16)
+            swatch.setStyleSheet(f"background:{color};border-radius:4px;")
+            entry.addWidget(swatch, 0, Qt.AlignTop)
+            details = QVBoxLayout()
+            title_label = QLabel(name)
+            title_label.setStyleSheet(f"color:{color};font-size:11px;font-weight:800;")
+            area_label = QLabel(f"{area:,.1f} mm²")
+            area_label.setStyleSheet("color:#f2f8fa;font-size:17px;font-weight:800;")
+            percent_label = QLabel(f"{percent:.2f}% of selected area")
+            percent_label.setStyleSheet("color:#9fb4be;font-size:10px;")
+            details.addWidget(title_label)
+            details.addWidget(area_label)
+            details.addWidget(percent_label)
+            entry.addLayout(details, 1)
+            area_legend.addLayout(entry)
+        area_legend.addStretch(1)
+        coverage_body.addLayout(area_legend, 1)
         coverage_layout.addLayout(coverage_body, 1)
         right_layout.addWidget(coverage_panel, 4)
 
-        speed_panel, speed_layout = self._panel("Trajectory Speed · By Segment", "⌁")
-        self.speed_graph = SegmentSpeedGraph(self.speeds)
-        speed_layout.addWidget(self.speed_graph, 1)
+        speed_panel, speed_layout = self._panel("Trajectory Speed · By Product X Position", "⌁")
+        speed_body = QHBoxLayout()
+        speed_body.setSpacing(10)
+        self.speed_graph = SegmentSpeedGraph(self.speed_x_positions, self.speeds)
+        speed_body.addWidget(self.speed_graph, 1)
+        selected_readout = QFrame()
+        selected_readout.setObjectName("DashboardPanel")
+        selected_readout.setMinimumWidth(142)
+        selected_readout.setMaximumWidth(176)
+        readout_layout = QVBoxLayout(selected_readout)
+        readout_layout.setContentsMargins(10, 12, 10, 12)
+        readout_layout.setSpacing(8)
+        readout_title = QLabel("SELECTED POSITION")
+        readout_title.setStyleSheet("color:#9fb4be;font-size:10px;font-weight:800;")
+        self.selected_speed_x = QLabel("— mm")
+        self.selected_speed_x.setStyleSheet("color:#f4fbff;font-size:20px;font-weight:800;")
+        self.selected_speed_value = QLabel("— mm/s")
+        self.selected_speed_value.setStyleSheet("color:#13d6d1;font-size:22px;font-weight:800;")
+        self.selected_speed_segment = QLabel("Click graph")
+        self.selected_speed_segment.setWordWrap(True)
+        self.selected_speed_segment.setStyleSheet("color:#9fb4be;font-size:10px;")
+        readout_layout.addWidget(readout_title)
+        readout_layout.addWidget(self.selected_speed_x)
+        readout_layout.addWidget(QLabel("TCP SPEED"))
+        readout_layout.addWidget(self.selected_speed_value)
+        readout_layout.addStretch(1)
+        readout_layout.addWidget(self.selected_speed_segment)
+        speed_body.addWidget(selected_readout)
+        speed_layout.addLayout(speed_body, 1)
+        self.speed_graph.on_selection = self._update_speed_selection
         if len(self.speeds):
             speed_line = (f"MIN  {np.min(self.speeds):.1f} mm/s"
                           f"　　 AVG  {np.mean(self.speeds):.1f} mm/s"
                           f"　　 MAX  {np.max(self.speeds):.1f} mm/s")
         else:
-            speed_line = "Segment speed unavailable"
+            speed_line = "Segment speed unavailable · check product X trajectory data"
         speed_stats = QLabel(speed_line)
         speed_stats.setStyleSheet("color:#a9c0cb;font-size:10px;font-weight:700;")
         speed_layout.addWidget(speed_stats)
         right_layout.addWidget(speed_panel, 4)
 
-        summary_panel, summary_layout = self._panel("Trajectory & Process Summary", "▤")
-        summary_grid = QGridLayout()
-        summary_grid.setHorizontalSpacing(12)
-        summary_grid.setVerticalSpacing(7)
-        summary_grid.setColumnStretch(1, 1)
-        summary_grid.setColumnStretch(3, 1)
-        window = (f"{time_values[0]:.3f} → {time_values[-1]:.3f} s"
-                  if len(time_values) else "—")
-        rows = [
-            ("Trajectory type", "Circular trajectory", "Surface", "Selected flange faces"),
-            ("Rings", str(self.data.get("rings", "—")), "Standoff", f"{float(self.data.get('standoff_mm', 0.0)):.2f} mm"),
-            ("Trajectory points", f"{len(time_values):,} poses", "Window time", window),
-            ("Duration", f"{duration:.3f} s", "CSV speed", "Product-relative TCP"),
-        ]
-        for row_index, row in enumerate(rows):
-            for pair_index in range(2):
-                name, value = row[pair_index * 2:pair_index * 2 + 2]
-                col = pair_index * 2
-                key = QLabel(name)
-                key.setStyleSheet("color:#9eb4bf;font-size:10px;")
-                val = QLabel(value)
-                val.setStyleSheet("color:#eff7fa;font-size:11px;font-weight:700;")
-                val.setWordWrap(True)
-                summary_grid.addWidget(key, row_index, col)
-                summary_grid.addWidget(val, row_index, col + 1)
-        summary_layout.addLayout(summary_grid)
-        right_layout.addWidget(summary_panel, 3)
         overview_row.addWidget(right, 10)
         tabs.addTab(overview, "⬡  TRAJECTORY & COVERAGE")
 
+        summary_page = QWidget()
+        summary_layout = QGridLayout(summary_page)
+        summary_layout.setContentsMargins(20, 18, 20, 18)
+        summary_layout.setHorizontalSpacing(12)
+        summary_layout.setVerticalSpacing(12)
+        summary_heading = QLabel("TRAJECTORY & PROCESS SUMMARY")
+        summary_heading.setStyleSheet("color:#f2f8fa;font-size:20px;font-weight:800;padding:4px;")
+        summary_layout.addWidget(summary_heading, 0, 0, 1, 3)
+        window = (f"{time_values[0]:.3f} → {time_values[-1]:.3f} s"
+                  if len(time_values) else "—")
+        selected_faces = np.asarray(self.data.get("selected_surface_ids", []))
+        selected_face_count = int(selected_faces.size)
+        spray_flags = np.asarray(self.path.get("spray_on", []), dtype=bool)
+        spray_state = "SPRAY ON THROUGHOUT" if len(spray_flags) and np.all(spray_flags) else "CHECK SPRAY FLAGS"
+        if "timing_before_s" in self.data and "timing_after_s" in self.data:
+            before = float(self.data["timing_before_s"])
+            after = float(self.data["timing_after_s"])
+            reduction = 100.0 * (1.0 - after / before) if before > 1e-9 else 0.0
+            validated_time = f"{before:.3f} → {after:.3f} s ({reduction:.1f}% shorter)"
+        else:
+            validated_time = "Not separately retimed"
+        summary_items = [
+            ("◉", "TRAJECTORY TYPE", "Circular trajectory", "#25d6e7"),
+            ("▱", "SELECTED SURFACE", f"{selected_face_count:,} selected faces", "#a9c8d8"),
+            ("◎", "RINGS", str(self.data.get("rings", "—")), "#e9c95a"),
+            ("↕", "SPRAYER STANDOFF", f"{float(self.data.get('standoff_mm', 0.0)):.2f} mm", "#a9c8d8"),
+            ("⌁", "TRAJECTORY POSES", f"{len(time_values):,}", "#25d6e7"),
+            ("↔", "PRODUCT X WINDOW", f"{start_x:.1f} → {end_x:.1f} mm", "#e9c95a"),
+            ("◷", "TRAJECTORY TIME WINDOW", window, "#a9c8d8"),
+            ("◷", "TOTAL EXECUTION TIME", f"{duration:.3f} s", "#ffcf38"),
+            ("⛓", "CONVEYOR SPEED", f"{conveyor:.2f} mm/s", "#25d6e7"),
+            ("▣", "ROBOT", str(self.data.get("robot_name", "—")), "#a9c8d8"),
+            ("⌕", "IK CANDIDATES", f"{len(self.data.get('attempts', [])):,}", "#a9c8d8"),
+            ("◉", "BOLT OPENINGS", str(self.data.get("bolt_openings", "—")), "#a9c8cb"),
+            ("✓", "VALIDATED TIME", validated_time, "#45e487"),
+            ("●", "SPRAY STATE", spray_state, "#45e487" if spray_state == "SPRAY ON THROUGHOUT" else "#ffcf38"),
+        ]
+        for index, (icon, label_text, value_text, accent) in enumerate(summary_items):
+            card = self._metric_card(icon, label_text, value_text, accent)
+            card.setMinimumHeight(82)
+            summary_layout.addWidget(card, 1 + index // 3, index % 3)
+        summary_layout.setRowStretch(6, 1)
+        tabs.addTab(summary_page, "▤  TRAJECTORY & PROCESS SUMMARY")
         diagnostics = QWidget()
         diagnostics_layout = QVBoxLayout(diagnostics)
         diagnostics_layout.setContentsMargins(8, 8, 8, 8)
@@ -439,9 +530,14 @@ class FlangeResultDashboard(QWidget):
         root.addWidget(tabs, 1)
         self._draw_scene()
 
+    def _update_speed_selection(self, x_position, speed, index):
+        self.selected_speed_x.setText(f"{x_position:,.1f} mm")
+        self.selected_speed_value.setText(f"{speed:,.2f} mm/s")
+        self.selected_speed_segment.setText(f"Segment {index + 1:,} · nearest sampled X position")
+
     def _diagnostic_text(self):
         lines = [
-            "F6 FLANGE · AUTOMATIC TRAJECTORY VALIDATION",
+            "FLANGE · AUTOMATIC TRAJECTORY VALIDATION",
             f"Robot: {self.data.get('robot_name', '—')}",
             f"Candidates: {len(self.data.get('attempts', []))}",
             f"Conveyor: {float(self.data.get('motion', {}).get('workspace_conveyor_speed_mm_s', 0.0)):.3f} mm/s",
@@ -469,12 +565,8 @@ class FlangeResultDashboard(QWidget):
                          f"{self.data['timing_after_s']:.6f} s")
         if "at4" in self.data:
             lines.extend(["", "AT4 PAINT SUMMARY", str(self.data["at4"].get("paint_summary", ""))])
-        lines.extend(["", "VISUAL LEGEND",
-                      "Yellow arrows: trajectory progression along the product-relative TCP path.",
-                      "Cyan arrows: tool-frame +Z / nozzle spray posture direction toward the surface.",
-                      "Green marker: trajectory start. Red marker: trajectory end.",
-                      "Green points: sampled surface area represented by the guide. Red points: missed samples.",
-                      "The dashboard is a simulation/inspection view; it does not authorize hardware execution."])
+        lines.extend(["", "SIMULATION / INSPECTION ONLY",
+                      "This dashboard does not authorize hardware execution."])
         return "\n".join(lines)
 
     def _add_direction_glyphs(self, origins, directions, color, length, count=16):
