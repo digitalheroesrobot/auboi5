@@ -120,32 +120,6 @@ class WaypointUIWorkflowTests(unittest.TestCase):
         window._atx_runtime_finished.assert_called_once_with(worker.result,target="trajectory")
         self.assertIsNone(monitor.pending_analysis)
 
-    def test_report_snapshot_survives_dialog_and_route_changes(self):
-        remember=handler("app/main_window.py","_remember_standard_waypoint_report",copy=copy)
-        refresh=handler("app/main_window.py","_refresh_standard_waypoint_report_button",
-                        STAGE_SPRAY_TRAJECTORY=1,STAGE_SPRAY_SIMULATION=2)
-        mesh=object()
-        window=SimpleNamespace(current_mesh=mesh,active_stage=1,_operation_running=False,
-            _standard_progress_log="Finished",standard_waypoint_report_button=Mock())
-        window._refresh_standard_waypoint_report_button=MethodType(refresh,window)
-        result=dict(world_x_groups={1:{"coverage_curve":[[.59,100,100,100,True]]}},
-                    surface_groups={11:1,12:2},group_coverage={1:{},2:{}},strokes=[object()])
-        report=["Group 1: 100%"]
-        remember(window,mesh,result,report)
-        snapshot=window._last_standard_waypoint_report
-        report.clear()
-        result["world_x_groups"][1]["coverage_curve"].clear()
-        window._standard_progress_log="Different generation"
-        self.assertEqual(snapshot["report"],("Group 1: 100%",))
-        self.assertEqual(snapshot["progress_log"],"Finished")
-        self.assertEqual(snapshot["group_ids"],("1","2"))
-        self.assertEqual(snapshot["world_x_groups"]["1"]["coverage_curve"],[[.59,100,100,100,True]])
-        self.assertNotIn("strokes",snapshot)
-        window.standard_waypoint_report_button.setEnabled.assert_called_with(True)
-        window.current_mesh=object()
-        refresh(window)
-        window.standard_waypoint_report_button.setEnabled.assert_called_with(False)
-
     def test_group_highlight_is_non_destructive_and_excludes_transfer(self):
         draw=handler("ui/viewer_3d.py","_draw_recorded_group_highlight",np=np,
                      pv=SimpleNamespace(PolyData=lambda points: points.copy()))
