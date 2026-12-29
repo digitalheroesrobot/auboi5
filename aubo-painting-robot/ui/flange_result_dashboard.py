@@ -6,7 +6,7 @@ from PySide6.QtCore import Qt, QRectF
 from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QWidget, QFrame, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel,
-    QTabWidget, QPlainTextEdit, QSizePolicy,
+    QTabWidget, QPlainTextEdit,
 )
 
 from core.standard_waypoints import preview_world_points
@@ -50,8 +50,7 @@ class CoverageDonut(QWidget):
         super().__init__(parent)
         self.percent = float(np.clip(percent, 0.0, 100.0))
         self.setMinimumSize(142, 142)
-        self.setMaximumWidth(180)
-        self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Expanding)
+        self.setFixedWidth(170)
 
     def paintEvent(self, _event):
         painter = QPainter(self)
