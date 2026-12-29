@@ -15,6 +15,10 @@ import trimesh
 PATCH_NORMAL_ANGLE_DEG = 25.0
 SHARP_EDGE_ANGLE_DEG = 30.0
 
+# Shared Stage 1 / Stage 2 minimum surface area, expressed in physical mm².
+MIN_SURFACE_PATCH_AREA_MM2 = 100.0
+EXCLUDED_PATCH_LABEL = -1
+
 PLANAR_DISTANCE_TOLERANCE_MM = 0.5
 CYLINDER_MIN_RADIUS_MM = 0.5
 THICKNESS_MIN_DISTANCE_MM = 0.1
@@ -396,6 +400,98 @@ def _safe_float(value, default=None):
 
     except (TypeError, ValueError):
         return default
+
+
+
+def filter_small_surface_patches(
+    labels,
+    patches,
+    minimum_area_coordinate_units2,
+    *,
+    preserve_patch_ids=(),
+):
+    """Exclude tiny generic patches without deleting or reordering CAD triangles.
+
+    Excluded triangles keep their original face indices and receive the sentinel
+    label -1. Confirmed holes/flanges can be protected by passing their patch IDs.
+    If every patch is below threshold, retain the largest one so a small complete
+    product is not accidentally reduced to an empty surface catalogue.
+    """
+    values = np.asarray(labels, dtype=np.int32)
+    threshold = _safe_float(minimum_area_coordinate_units2)
+    if values.ndim != 1 or not len(values) or np.any(values < 0):
+        raise ValueError("Small-patch filtering requires complete nonnegative Stage 1 labels.")
+    if threshold is None or threshold < 0:
+        raise ValueError("Minimum patch area must be finite and nonnegative.")
+
+    records = {int(record["patch_id"]): dict(record) for record in patches}
+    observed = set(map(int, np.unique(values)))
+    if not records or observed != set(records):
+        raise ValueError("Stage 1 patch records do not match the face labels.")
+
+    preserve = set(map(int, preserve_patch_ids))
+    unknown_preserved = preserve - observed
+    if unknown_preserved:
+        raise ValueError(f"Cannot preserve unknown surface patches: {sorted(unknown_preserved)}")
+
+    small = []
+    for patch_id, record in records.items():
+        area = _safe_float(record.get("area"))
+        if area is not None and area < threshold and patch_id not in preserve:
+            small.append((patch_id, area, record))
+
+    excluded_ids = {patch_id for patch_id, _, _ in small}
+    fallback_kept = None
+    if len(excluded_ids) == len(records) and records:
+        # Keep one representative surface on genuinely small products.
+        largest = max(
+            records,
+            key=lambda pid: (
+                _safe_float(records[pid].get("area"), -1.0),
+                -pid,
+            ),
+        )
+        excluded_ids.remove(largest)
+        fallback_kept = int(largest)
+
+    filtered = values.copy()
+    excluded_records = []
+    excluded_area = 0.0
+    excluded_faces = 0
+    for patch_id, area, record in sorted(small, key=lambda item: item[0]):
+        if patch_id not in excluded_ids:
+            continue
+        face_count = int(np.count_nonzero(values == patch_id))
+        filtered[values == patch_id] = EXCLUDED_PATCH_LABEL
+        excluded_area += area
+        excluded_faces += face_count
+        excluded_records.append({
+            "patch_id": int(patch_id),
+            "area_coordinate_units2": float(area),
+            "face_count": face_count,
+            "classification": str(record.get("classification", "unknown")),
+            "reason": "Below the minimum surface patch area; retained in CAD collision geometry but excluded from painting surfaces.",
+        })
+
+    kept = [
+        records[patch_id]
+        for patch_id in sorted(records)
+        if patch_id not in excluded_ids
+    ]
+    preserved_small = sorted(
+        patch_id for patch_id, area, _ in small
+        if patch_id in preserve
+    )
+    return filtered, kept, {
+        "minimum_area_coordinate_units2": float(threshold),
+        "excluded_patch_count": len(excluded_records),
+        "excluded_face_count": int(excluded_faces),
+        "excluded_area_coordinate_units2": float(excluded_area),
+        "excluded_patch_ids": sorted(excluded_ids),
+        "excluded_patches": excluded_records,
+        "preserved_small_patch_ids": preserved_small,
+        "fallback_kept_largest_patch_id": fallback_kept,
+    }
 
 
 def _get_valid_face_mask(mesh, area_epsilon):
@@ -1233,7 +1329,7 @@ def _analyze_bends(mesh, patch_labels, patches):
         patch_a = int(patch_labels[face_a])
         patch_b = int(patch_labels[face_b])
 
-        if patch_a == patch_b:
+        if patch_a < 0 or patch_b < 0 or patch_a == patch_b:
             continue
 
         angle = float(angles[index])
