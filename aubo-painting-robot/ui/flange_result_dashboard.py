@@ -533,13 +533,24 @@ class FlangeResultDashboard(QWidget):
         self.plot.add_points(points[[-1]], color="#e43f43", point_size=20,
                              render_points_as_spheres=True)
         try:
-            self.plot.add_point_labels(points[[0]], ["START"], font_size=13,
-                text_color="white", shape="rounded_rect", shape_color="#168342",
-                shape_opacity=0.96, margin=5, always_visible=True)
-            self.plot.add_point_labels(points[[-1]], ["END"], font_size=13,
-                text_color="white", shape="rounded_rect", shape_color="#bd3438",
-                shape_opacity=0.96, margin=5, always_visible=True)
-        except (TypeError, AttributeError):
+            span = max(20.0, float(np.max(np.ptp(points, axis=0))))
+            callouts = (
+                (points[0], "#168342", "START", np.array([-0.18, 0.12, 0.22])),
+                (points[-1], "#bd3438", "END", np.array([0.18, -0.12, 0.22])),
+            )
+            for point, color, text, offset_scale in callouts:
+                label_point = point + offset_scale * span
+                leader = pv.lines_from_points(np.vstack((label_point, point)))
+                self.plot.add_mesh(leader, color=color, line_width=3)
+                delta = point - label_point
+                arrow = pv.Arrow(start=label_point, direction=delta,
+                                 scale=float(np.linalg.norm(delta)), tip_length=0.32,
+                                 tip_radius=0.16, shaft_radius=0.045)
+                self.plot.add_mesh(arrow, color=color)
+                self.plot.add_point_labels(label_point.reshape(1, 3), [text], font_size=13,
+                    text_color="white", shape="rounded_rect", shape_color=color,
+                    shape_opacity=0.96, margin=5, always_visible=True)
+        except (TypeError, AttributeError, ValueError):
             self.plot.add_text("START · green     END · red", position="upper_right",
                                font_size=11, color="#1b2932")
         self.plot.add_axes(line_width=2)
