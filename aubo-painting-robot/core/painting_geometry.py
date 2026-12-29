@@ -72,6 +72,10 @@ def inspection_catalogue(report, world_vertical=None, *, sprayer_diameter_mm=Non
         method = record.get("recommended_method")
         explicit_kind = explicit if explicit in SURFACES else aliases.get(explicit)
         kind = explicit_kind or aliases.get(method, method)
+        if kind=="flange" and record.get("rear_flange"):
+            kind=DEFAULT_SURFACE
+            explicit=None
+            record.update(recommended_method=kind,reason="Rear flange · Curved Surface")
         if kind not in SURFACES:
             kind = DEFAULT_SURFACE
 
@@ -198,6 +202,12 @@ def classify_painting_geometry(vertices_mm,faces,labels,patches,world_vertical=(
             except (ValueError,np.linalg.LinAlgError,FloatingPointError):
                 record.update(type='side_surface',recommended_method=DEFAULT_SURFACE,reason='Geometric fit inconclusive; default Curved Surface')
         records.append(record)
+    from core.flange_back import rear_ids
+    rear=rear_ids(v,f,labels,[r["patch_id"] for r in records if r["type"]=="circle"])
+    for record in records:
+        if record["patch_id"] in rear:
+            record.update(type="side_surface",recommended_method=DEFAULT_SURFACE,
+                          rear_flange=True,reason="Rear flange · Curved Surface")
     neighbors=geometry_patch_neighbors(v,f,labels)
     attach_small_circular_holes(records,neighbors,sprayer_diameter_mm)
     for r in records:

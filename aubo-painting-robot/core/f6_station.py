@@ -37,6 +37,10 @@ def tasks(ctx, robot, mask, stop):
     if invalid:
         raise ValueError(f"Missing F6 surface types: {invalid}")
 
+    from core.flange_back import rear_ids
+    for i in rear_ids(vertices,faces,labels,[j for j in ids if kinds[j]=="flange"]):
+        kinds[i]="visible_side"
+
     def view(i):
         points = vertices[np.unique(faces[mask & (labels == i)])]
         d = points.mean(axis=0) - eye

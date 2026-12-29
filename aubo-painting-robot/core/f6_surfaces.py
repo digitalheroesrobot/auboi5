@@ -13,7 +13,7 @@ HINTS = {
     "large_opening": "Select one flat face around the opening. Click near the intended rim.",
     "hole": "Select each bore wall from its entrance. The view is saved for each bore.",
     "visible_side": "Select curved surface patches. The installed robot position determines the painting side.",
-    "flange": "Select flange fronts, one back face or two opposing back faces.",
+    "flange": "Select front faces only. Rear flange faces use Curved Surface.",
 }
 
 

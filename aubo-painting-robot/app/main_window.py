@@ -8097,6 +8097,14 @@ class MainWindow(QMainWindow):
         from core.side_scope import analyse
         spacing=None
         title="F6 · Curved Surface · Trajectory and IK checks"
+        if flange:
+            from core.flange_back import rear_ids
+            rear=rear_ids(vertices,faces,labels,selected)
+            if rear and rear!=set(selected):
+                raise ValueError("Select fronts and backs separately or use Generate Assigned Area to plan both groups.")
+            if rear:
+                flange=False
+                methods=dict.fromkeys(selected,"visible_side")
         if cavity_view is not None:
             from functools import partial
             from core.big_hole import analyse as analyse_cavity

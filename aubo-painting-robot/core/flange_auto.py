@@ -145,36 +145,9 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,spacing,event
         raise ValueError(f"Flange standoff {distance:g} mm · set at least 50 mm in Sprayer Settings")
     result=dict(status="FLANGE_INSPECTION",executable=False,attempts=[],motion=vertical_config[0],
                 robot_base=robot_base,robot_name=robot_name)
-    from core.flange_back import identify, candidates
-    backs=identify(vertices,faces,labels,allowed,selected)
-    if backs:
-        result.update(profile=dict(profile), requested_speed_mm_s=vertical_config[1],
-                      maximum_speed_mm_s=vertical_config[2], back_search=dict(trials=0, continuous=0, certified=0))
-        best=None
-        for routes,surface,info in candidates(vertices,faces,labels,backs,profile,event,stop,
-                                               progress,product,robot_base):
-            trial=dict(result,**info,region_backs=backs,
-                       region_labels=np.asarray(labels)[info["coverage_face_ids"]],
-                       rings=routes[0]["face_passes"],
-                       guides=[routes[0]["nozzle_mm"]],bolt_openings=0)
-            if min(info["back_coverage_percent"])<90:
-                trial["reason"]="Below 90% sampled coverage on a flange back"
-                return trial
-            try:
-                _inspect(trial,routes,vertices,faces,profile,[],product,robot_base,vertical_config,
-                         robot_name,event,stop,progress,info["standoff_mm"],back_surface=surface)
-            except (OSError,ImportError) as exc:
-                stop()
-                trial["reason"]=str(exc)
-                return trial
-            except (ValueError,RuntimeError) as exc:
-                stop()
-                trial["reason"]=str(exc)
-            if "at4" in trial or (trial.get("six") or {}).get("scene")=="UNAVAILABLE":
-                return trial
-            if best is None or ("trajectory" in trial and "trajectory" not in best):
-                best=trial
-        return best
+    from core.flange_back import identify
+    if identify(vertices,faces,labels,allowed,selected):
+        raise ValueError("Use Curved Surface for rear flange faces.")
     routes=circular_routes(vertices,faces,labels,allowed,selected,methods,profile,spacing,event,progress,
                            inspection=result)
     from core.flange_openings import bolt_openings
@@ -192,7 +165,7 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,spacing,event
 
 
 def _inspect(result,routes,vertices,faces,profile,openings,product,robot_base,vertical_config,
-             robot_name,event,stop,progress,distance,*,cavity_surface=None,back_surface=None):
+             robot_name,event,stop,progress,distance,*,cavity_surface=None):
     from core.aubo_preview import load_model
     from core.aubo_workplace import saved_bases
     from core.side_replay import prepare
@@ -200,7 +173,7 @@ def _inspect(result,routes,vertices,faces,profile,openings,product,robot_base,ve
     from D1_Vertical import limits
     hole=result["status"]=="HOLE_INSPECTION"
     padding=max(g["gun_clearance_mm"]+g["interpolation_margin_mm"] for g in routes) if hole else 0.
-    surface=back_surface if back_surface is not None else cavity_surface
+    surface=cavity_surface
     if surface is None:
         surface=VTKSurface(np.asarray(vertices),np.asarray(faces),profile,1.,solid_gun=True,
                        envelope_padding_mm=padding)
@@ -220,18 +193,13 @@ def _inspect(result,routes,vertices,faces,profile,openings,product,robot_base,ve
     options=dict(cavity=True,fixed_roll=bool(routes[0].get("fixed_roll"))) if cavity_surface is not None else {}
     if open_orbit:
         options["open_orbit"]=True
-    if back_surface is not None:
-        from core.flange_back_motion import back_schedules
-        paths=back_schedules(curve,product,robot_base,vertical_config,model,limits(spec),
-                             stop,progress,result)
-    else:
-        paths=schedules(curve,product,robot_base,vertical_config,model,limits(spec),stop,progress,meter,hole=hole,**options)
+    paths=schedules(curve,product,robot_base,vertical_config,model,limits(spec),stop,progress,meter,hole=hole,**options)
 
     for path in paths:
         if not meter.unique(path):continue
         if hole or open_orbit:
             path["hole_guide"]=True
-        elif back_surface is None:
+        else:
             path["flange_standoff_mm"]=distance
         result.update(trajectory=path,six=None)
         clearance(path,product,surface,stop)

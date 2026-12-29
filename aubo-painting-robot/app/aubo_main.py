@@ -201,7 +201,16 @@ class AuboWindow(MainWindow):
                     ids = set(dialog.selected()) & remaining
                     if not ids:
                         raise ValueError("No new F6 surfaces selected")
-                    selections.append((dialog.default_method.currentData(), ids, dialog.f6_options))
+                    kind=dialog.default_method.currentData()
+                    if kind=="flange":
+                        from core.flange_back import rear_ids
+                        rear=rear_ids(vertices,faces,labels,ids)
+                        if rear:
+                            selections.append(("visible_side",rear,{}))
+                        if ids-rear:
+                            selections.append(("flange",ids-rear,dialog.f6_options))
+                    else:
+                        selections.append((kind,ids,dialog.f6_options))
                     remaining -= ids
                 finally:
                     dialog.deleteLater()

@@ -8,8 +8,9 @@ class F6SurfaceTest(unittest.TestCase):
                              bore_views={1:"front",2:"back"},**kwargs)
 
     def test_only_four_types_in_order(self):
-        self.assertEqual(list(SURFACES.values()),["Large Opening","Circular Bore","Curved Surface","Flange"])
+        self.assertEqual(list(SURFACES.values()),["Large Opening","Circular Bore","Flange","Curved Surface"])
         self.assertEqual(set(SURFACES),set(HINTS))
+        self.assertIn("Rear flange faces use Curved Surface",HINTS["flange"])
 
     def test_opening_keeps_rim_pick_and_atx_mode(self):
         for atx in (True,False):
