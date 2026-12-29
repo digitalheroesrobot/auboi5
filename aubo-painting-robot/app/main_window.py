@@ -2095,54 +2095,6 @@ class MainWindow(QMainWindow):
         )
 
         # ----------------------------------------------------
-        # PAINTING SELECTION PROGRESS
-        # Exactly one patch progress bar
-        # ----------------------------------------------------
-        self.patch_progress_bar = QProgressBar()
-        self.patch_progress_bar.setRange(0, 100)
-        self.patch_progress_bar.setValue(100)
-        self.patch_progress_bar.setFormat("%p%")
-        self.patch_progress_bar.setFixedHeight(10)
-
-        patch_layout.addWidget(self.patch_progress_bar)
-
-        # ----------------------------------------------------
-        # FULL PRODUCT VIEW
-        # Restore full opacity after the operator finishes
-        # inspecting individual patches.
-        # ----------------------------------------------------
-        self.show_full_product_button = QPushButton(
-            "SHOW FULL PRODUCT"
-        )
-        self.show_full_product_button.setObjectName(
-            "PatchViewButton"
-        )
-        self.show_full_product_button.setToolTip(
-            "Clear the active surface highlight without changing Paint / No Paint decisions."
-        )
-        self.show_full_product_button.setStyleSheet("""
-            QPushButton#PatchViewButton {
-                background-color: #17465A;
-                color: #EAFBFF;
-                border: 1px solid #00B8D9;
-                border-radius: 4px;
-                padding: 7px 10px;
-                font-weight: bold;
-            }
-            QPushButton#PatchViewButton:hover {
-                background-color: #21627A;
-                border-color: #4DFFE1;
-            }
-            QPushButton#PatchViewButton:pressed {
-                background-color: #103546;
-            }
-        """)
-        self.show_full_product_button.clicked.connect(
-            self._show_full_product_view
-        )
-        patch_layout.addWidget(self.show_full_product_button)
-
-        # ----------------------------------------------------
         # PATCH LIST
         # ----------------------------------------------------
         self.patch_scroll = QScrollArea()
@@ -3319,10 +3271,8 @@ class MainWindow(QMainWindow):
         eligible=self._eligible_painting_areas()
         from core.painting_geometry import painting_area_counts
         selected=painting_area_counts(eligible,self.painting_area_assignments)["assigned"]
-        percentage=round(100*selected/len(eligible)) if eligible else 0
         pending=sum(not r.get("inspected") for r in self.patch_inspection.values())
         self.patch_progress_label.setText(f"PAINTING AREAS ASSIGNED: {selected} / {len(eligible)} · {pending} to review")
-        self.patch_progress_bar.setValue(percentage)
         self._sync_painting_area_completion()
         self._refresh_area_display()
         self._refresh_stage2_action_visibility()

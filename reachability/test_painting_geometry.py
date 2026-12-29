@@ -528,6 +528,19 @@ class TestPaintingGeometry(unittest.TestCase):
         ns["_on_viewer_background_clicked"](window)
         window._show_full_product_view.assert_not_called()
 
+    def test_surface_panel_omits_redundant_full_view_button_and_percent_bar(self):
+        path=Path(__file__).with_name("main_window.py")
+        if not path.exists():path=Path(__file__).resolve().parents[1]/"aubo-painting-robot/app/main_window.py"
+        source=path.read_text(encoding="utf-8")
+        self.assertNotIn("show_full_product_button",source)
+        self.assertNotIn("patch_progress_bar",source)
+        # The full-view action remains available through the background-click gesture.
+        self.assertIn("surface_background_clicked.connect",source)
+        self.assertIn("def _on_viewer_background_clicked",source)
+        # Keep the real robot-assignment counts; only the redundant percentage bar is removed.
+        self.assertIn("PAINTING AREAS ASSIGNED:",source)
+        self.assertIn("Assigned {counts['assigned']}/{len(eligible)}",source)
+
     def test_group_highlight_clears_to_single_and_full_product(self):
         import ast
         from types import SimpleNamespace
