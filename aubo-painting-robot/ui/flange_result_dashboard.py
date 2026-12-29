@@ -6,7 +6,7 @@ from PySide6.QtCore import Qt, QRectF
 from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QWidget, QFrame, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel,
-    QTabWidget, QPlainTextEdit,
+    QTabWidget, QPlainTextEdit, QSizePolicy,
 )
 
 from core.standard_waypoints import preview_world_points
