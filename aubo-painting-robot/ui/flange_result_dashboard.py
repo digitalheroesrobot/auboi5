@@ -74,7 +74,7 @@ class CoverageDonut(QWidget):
         painter.drawText(QRectF(0, self.height() * 0.37, self.width(), 32),
                          Qt.AlignCenter, f"{self.percent:.1f}%")
         painter.setPen(QColor("#b9cbd4"))
-        painter.setFont(QFont("DejaVu Sans", 9, QFont.DemiBold))
+        painter.setFont(QFont("DejaVu Sans", 9, QFont.Bold))
         painter.drawText(QRectF(0, self.height() * 0.56, self.width(), 24),
                          Qt.AlignCenter, "PAINTED")
         painter.setPen(QColor("#39dc88"))
@@ -143,7 +143,7 @@ class SegmentSpeedGraph(QWidget):
         painter.setPen(pen)
         painter.drawPath(curve)
         painter.setPen(QColor("#dce8ee"))
-        painter.setFont(QFont("DejaVu Sans", 8, QFont.DemiBold))
+        painter.setFont(QFont("DejaVu Sans", 8, QFont.Bold))
         painter.drawText(QRectF(left, self.height() - 18, width, 16),
                          Qt.AlignCenter, "PATH SEGMENT (INDEX)")
         painter.save()
@@ -269,11 +269,11 @@ class FlangeResultDashboard(QWidget):
         header.addLayout(title_col, 1)
         badges = QHBoxLayout()
         badges.setSpacing(6)
-        at2 = self.report.get("at2_passed")
+        raw_at2 = self.report.get("at2_passed")
+        at2 = None if raw_at2 is None else bool(raw_at2)
         at3 = bool(self.report["at3_samples"]) if "at3_samples" in self.report else None
-        at4 = self.stages.get("6-9")
-        if at4 is None and "at4" in self.data:
-            at4 = True
+        raw_at4 = self.stages.get("6-9")
+        at4 = bool(raw_at4) if raw_at4 is not None else ("at4" in self.data)
         badges.addWidget(self._badge("AT2  " + self._state(at2), at2))
         badges.addWidget(self._badge("AT3  " + self._state(at3), at3))
         badges.addWidget(self._badge("AT4 + RViz  " + self._state(at4), at4))
@@ -418,10 +418,15 @@ class FlangeResultDashboard(QWidget):
         diagnostics = QWidget()
         diagnostics_layout = QVBoxLayout(diagnostics)
         diagnostics_layout.setContentsMargins(8, 8, 8, 8)
+        raw_at2 = self.report.get("at2_passed")
+        at2_state = None if raw_at2 is None else bool(raw_at2)
+        at3_state = bool(self.report["at3_samples"]) if "at3_samples" in self.report else None
+        raw_at4 = self.stages.get("6-9")
+        at4_state = bool(raw_at4) if raw_at4 is not None else ("at4" in self.data)
         self.replay_stage_label = QLabel(
-            "AT2 · " + self._state(self.report.get("at2_passed")) +
-            "　　 AT3 · " + self._state(bool(self.report["at3_samples"]) if "at3_samples" in self.report else None) +
-            "　　 AT4 + RViz · " + self._state(self.stages.get("6-9") if self.stages.get("6-9") is not None else ("at4" in self.data)) +
+            "AT2 · " + self._state(at2_state) +
+            "　　 AT3 · " + self._state(at3_state) +
+            "　　 AT4 + RViz · " + self._state(at4_state) +
             ("　　 Replay files READY TO EXPORT" if self.at4_passed else "　　 Replay export BLOCKED")
         )
         self.replay_stage_label.setWordWrap(True)
