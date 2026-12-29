@@ -159,6 +159,15 @@ class FlangeResultDashboardDataTests(unittest.TestCase):
         states = {name: state for name, state, _detail in flange_stage_statuses(data)}
         self.assertEqual(states["AT4 + RViz"], "FAIL")
 
+    def test_spray_stage_stays_pending_until_validation_reaches_it(self):
+        data = {
+            "trajectory": {"time_s": np.array([0., 1.]),
+                           "spray_on": np.ones(2, dtype=bool)},
+            "six": {"stages": {"6-8": None}},
+        }
+        states = {name: state for name, state, _detail in flange_stage_statuses(data)}
+        self.assertEqual(states["SPRAY ON"], "NOT_REACHED")
+
     def test_direction_glyph_renderer_is_present(self):
         self.assertTrue(callable(getattr(FlangeResultDashboard, "_add_direction_glyphs", None)))
 
