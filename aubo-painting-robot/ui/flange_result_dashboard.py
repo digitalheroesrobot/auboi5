@@ -12,7 +12,7 @@ from core.standard_waypoints import preview_world_points
 
 
 def trajectory_segment_profile(path):
-    """Return product X position and product-relative TCP speed for each valid interval."""
+    """Return product X position in metres and TCP speed in mm/s per interval."""
     points = np.asarray(path.get("display_mm", []), dtype=float)
     clock = np.asarray(path.get("time_s", []), dtype=float)
     x_positions = np.asarray(path.get("origin_x_mm", []), dtype=float)
@@ -285,12 +285,11 @@ class FlangeResultDashboard(QWidget):
             QLabel#MetricValue { color:#f4fbff; font-size:24px; font-weight:800; }
             QLabel#PanelTitle { color:#f0f8fb; font-size:14px; font-weight:800;
                                 padding-bottom:5px; border-bottom:1px solid #294b5b; }
-        """)        """)
+        """)
         root = QVBoxLayout(self)
         root.setContentsMargins(12, 8, 12, 10)
         root.setSpacing(8)
 
-        time_values = np.asarray(self.path.get("time_s", []), dtype=float)
         time_values = np.asarray(self.path.get("time_s", []), dtype=float)
         x_values = np.asarray(self.path.get("origin_x_mm", []), dtype=float)
         conveyor = float(self.data.get("motion", {}).get("workspace_conveyor_speed_mm_s", 0.0))
@@ -305,7 +304,6 @@ class FlangeResultDashboard(QWidget):
         metrics.addWidget(self._metric_card("◷", "TOTAL EXECUTION TIME", f"{duration:.3f} s", "#ffcf38"), 1)
         root.addLayout(metrics)
 
-        overview = QWidget()
         overview = QWidget()
         overview_row = QHBoxLayout(overview)
         overview_row.setContentsMargins(5, 7, 5, 5)
@@ -402,7 +400,6 @@ class FlangeResultDashboard(QWidget):
         overview_row.addWidget(right, 10)
 
         root.addWidget(overview, 1)
-        root.addWidget(tabs, 1)
         self._draw_scene()
 
     def _update_speed_selection(self, x_position, speed, index):
