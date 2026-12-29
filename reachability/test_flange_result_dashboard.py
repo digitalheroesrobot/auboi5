@@ -11,7 +11,7 @@ class FlangeResultDashboardDataTests(unittest.TestCase):
             "display_mm": np.array([[0., 0., 0.], [3., 0., 0.], [3., 4., 0.]]),
             "time_s": np.array([10., 11., 13.]),
         }
-        np.testing.assert_allclose(trajectory_segment_speeds(path), [3.0, 2.5])
+        np.testing.assert_allclose(trajectory_segment_speeds(path), [3.0, 2.0])
 
     def test_invalid_or_zero_duration_intervals_are_ignored(self):
         path = {
