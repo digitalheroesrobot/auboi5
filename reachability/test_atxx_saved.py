@@ -99,6 +99,22 @@ class Import(TestCase):
             self.assertNotIn("six",path)
             self.assertNotIn("joints_rad",path)
 
+    def test_optional_proposed_clock(self):
+        self.data.update(flange_json=json.dumps(dict(selected_surface_ids=[3])),
+                         atxx_proposed_x_mm=[150.,150.75])
+        path = self.load("flange")
+        np.testing.assert_allclose(path["origin_x_mm"],[150,150.25,150.5,150.75])
+        np.testing.assert_allclose(path["world_mm"][[0,-1],0],[150,151.75])
+        self.assertTrue(path["spray_on"].all())
+        self.assertFalse(path["executable"])
+        for x in ([150,149],[150,601],[150,np.nan],[150]):
+            self.data["atxx_proposed_x_mm"] = x
+            with self.assertRaises(ValueError):
+                self.load("flange")
+        self.data["six_json"] = json.dumps(dict(passed=False))
+        with self.assertRaisesRegex(ValueError,"successful"):
+            self.load("flange")
+
     def test_changed_speed_and_cad(self):
         self.motion["workspace_conveyor_speed_mm_s"]=40.
         with self.assertRaisesRegex(ValueError,"conveyor"):

@@ -6,6 +6,37 @@ import numpy as np
 from core.side_motion import conveyor
 
 
+
+def _replan_clock(path, x, frame, motion):
+    """Reposition original TCP knots. No source joint solution is reused."""
+    from scipy.interpolate import CubicSpline
+    from scipy.spatial.transform import Rotation, RotationSpline
+    x = np.asarray(x, dtype=float)
+    speed = float(motion["workspace_conveyor_speed_mm_s"])
+    lo = 1000 * float(motion["workspace_x_min_m"])
+    hi = 1000 * float(motion["workspace_x_max_m"])
+    if (x.shape != path["origin_x_mm"].shape or not np.isfinite(x).all()
+            or np.any(np.diff(x) <= 0) or x[0] < lo or x[-1] > hi):
+        raise ValueError("Invalid ATXX proposed X clock")
+    t = (x-lo)/speed
+    xyz, quat = path["display_mm"], path["world_quat_xyzw"]
+    steps = np.ceil(np.diff(t)/.01).astype(int)
+    if (steps > 1).any():
+        if steps.sum() > max(len(t)*4, 30000):
+            raise ValueError("ATXX proposed clock exceeds sample budget")
+        dense = np.r_[np.concatenate([np.linspace(a,b,n,endpoint=False)
+                      for a,b,n in zip(t,t[1:],steps)]),t[-1]]
+        xyz = CubicSpline(t,xyz,bc_type="natural")(dense)
+        quat = RotationSpline(t,Rotation.from_quat(quat))(dense).as_quat()
+        t, x = dense, lo + speed*dense
+    world = xyz.copy()
+    world[:,0] += x - 1000*frame[0,3]
+    result = dict(path, time_s=t, origin_x_mm=x, display_mm=xyz, world_mm=world,
+                  world_quat_xyzw=quat, spray_on=np.ones(len(t),bool), executable=False)
+    conveyor(result,frame,motion)
+    return result
+
+
 def read_path(filename, kind, ctx, mask, selected):
     with np.load(filename, allow_pickle=False) as z:
         def unpack(key):
@@ -55,6 +86,10 @@ def read_path(filename, kind, ctx, mask, selected):
         path["time_s"] = path["time_s"] - path["time_s"][0] + (
             x[0]-1000*motion["workspace_x_min_m"])/motion["workspace_conveyor_speed_mm_s"]
         conveyor(path, ctx["product"], motion)
+        if "atxx_proposed_x_mm" in z.files:
+            if kind not in ("hole", "flange"):
+                raise ValueError("Only hole and flange support a proposed clock")
+            return _replan_clock(path,z["atxx_proposed_x_mm"],ctx["product"],motion)
         return path
 
 
