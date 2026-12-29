@@ -52,6 +52,7 @@ class _GroupPanel:
         self.candidate_count = 0
         self.attempts = 0
         self.target_ids = []
+        self.current_candidate = None
         self.last_stage = None
 
         self.widget = QGroupBox(title)
@@ -109,6 +110,14 @@ class _GroupPanel:
     def apply_event(self, event):
         now = time.monotonic()
         status = event.get("group_status")
+        candidate = event.get("candidate")
+        if candidate is not None:
+            if status is None and self.current_candidate is not None and candidate != self.current_candidate:
+                return
+            self.current_candidate = candidate
+        if status is None and self.group_status in (
+                "queued", "candidate_ready", "retrying", "checking", "complete", "failed", "cancelled"):
+            return
         if status == "running":
             self._resume(now)
         elif status in ("candidate_ready", "retrying", "checking", "complete", "failed", "cancelled", "queued"):
@@ -206,7 +215,8 @@ class _GroupPanel:
         if not self.assigned:
             return None
         status = _STATUS_LABELS.get(self.group_status, self.group_status)
-        return f"{self.title}: {status} · compute {_clock(self.elapsed())} · {self.candidate_count} candidate(s)"
+        return (f"{self.title}: {status} · compute {_clock(self.elapsed())} · "
+                f"{self.candidate_count} candidate(s) · {self.attempts} attempt(s)")
 
 
 class F6ParallelProgressDialog(QDialog):
