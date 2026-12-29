@@ -36,6 +36,11 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,view,event,pr
         view=dict(position_mm=v.mean(0),direction=-np.sign(dy)*y_axis,parallel=True,vertical=frame[2,:3])
     camera=CameraView(view,v,VTKSurface(v,f,profile,1.,solid_gun=True))
     p,fi,w,cross,areas=_triangle_samples(v,f,target,2.,event,budget,adaptive=True)
+    from core.f6_regions import current
+    if current.get() is not None:
+        keep=current.get().contains(p,fi)
+        p,fi,w=p[keep],fi[keep],w[keep]
+        if not len(p):raise ValueError("No curved samples inside the assessed mask")
     normals=cross[fi]/(2*areas[fi,None])
     progress("[F 1] Checking visibility against the complete CAD model")
     visible=camera.mask(p,normals,stop)
@@ -179,6 +184,11 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,view,event,pr
                                 spec,_=load_model(workspace)
                                 model=AxialIK(spec["urdf"],spec["base"],spec["tip"],spec["joints"])
                                 bounds=limits(spec)
+                                if current.get() is not None:
+                                    duration=np.ptp(candidate["time_s"])
+                                    travel=np.linalg.norm(np.diff(candidate["display_mm"],axis=0),axis=1).sum()
+                                    if np.isclose(travel,duration*current.get().requested,rtol=1e-5):
+                                        break
                                 if plan.get("relative_speed")==0:
                                     trials=refinements(result["vertical"],plan,candidate,six,frame,speed,
                                         base,model,bounds,vertical_config[2],stop,progress,camera.surface)

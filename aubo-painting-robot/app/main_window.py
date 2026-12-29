@@ -7728,7 +7728,7 @@ class MainWindow(QMainWindow):
             offset=bool(cavity_view.get("surface_offset",False))
             analyse=partial(analyse_cavity,view=cavity_view,cavity_contour=not offset,surface_offset=offset)
             spacing=float(self.robot_settings["waypoint_spacing_mm"])
-            title="F6 · Large Opening · AT2–AT4" if cavity_view.get("atx_open_orbit") else "F6 · Large Opening · Preview"
+            title="F6 · Large Opening · AT2–AT4"
         elif hole_views is not None:
             from functools import partial
             from core.hole_auto import analyse as analyse_holes
@@ -7767,7 +7767,9 @@ class MainWindow(QMainWindow):
         self._standard_progress_dialog=StandardProgressDialog(self._cancel_standard_waypoints,self)
         self._standard_progress_dialog.setWindowTitle(title)
         self._standard_progress_dialog.show()
-        worker=OperationWorker(analyse,vertices,faces,labels,allowed,selected,methods,profile,spacing,
+        from core.f6_regions import run
+        kind="large_opening" if cavity_view is not None else "hole" if hole_views is not None else "flange" if flange else "visible_side"
+        worker=OperationWorker(run,analyse,kind,cavity_view,vertices,faces,labels,allowed,selected,methods,profile,spacing,
                                self._standard_cancel_event,lambda line:self._worker.progress.emit(line),product=product,robot_base=robot_base,
                                vertical_config=vertical_config,robot_name=self.selected_robot)
         worker.progress.connect(self._standard_progress_dialog.update_progress)
@@ -7791,6 +7793,10 @@ class MainWindow(QMainWindow):
                     or self.active_stage!=STAGE_SPRAY_TRAJECTORY
                     or not np.allclose(context["product"],self._product_world_transform_m())):
                 raise ValueError("Product or robot changed during target generation; run again.")
+            if result.get("status")=="F6_REGIONS_ONLY":
+                from ui.side_scope import show_regions
+                show_regions(self,context,result)
+                return
             if result.get("status") in ("FLANGE_INSPECTION","HOLE_INSPECTION","CAVITY_INSPECTION"):
                 from ui.side_scope import FlangeScope
                 dialog=FlangeScope(context,result,self)

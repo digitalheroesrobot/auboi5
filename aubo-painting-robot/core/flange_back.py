@@ -92,6 +92,9 @@ def _arcs(back, basis, tilt, yaw, distance, fraction, surface, stop, toward=None
         if i % 16 == 0:
             stop()
         valid[i] = _valid(surface, p, d)
+    from core.f6_regions import current
+    if current.get() is not None:
+        valid &= current.get().hits(surface,points,axes,distance,stop)
     return [np.c_[points[idx], axes[idx]] for idx in _runs(valid)]
 
 
@@ -185,6 +188,12 @@ def candidates(vertices, faces, labels, backs, profile, event, stop, progress, p
     selected = [b["patch"] for b in backs]
     points, ids, weights, _, _ = _triangle_samples(v, f, np.isin(labels, selected),
                                                   4., event, 24000, adaptive=True)
+    from core.f6_regions import current
+    if current.get() is not None:
+        keep=current.get().contains(points,ids)
+        points,ids,weights=points[keep],ids[keep],weights[keep]
+        if set(np.asarray(labels)[ids])!=set(selected):
+            raise ValueError("No confirmed samples on one selected back")
     cosine = np.cos(np.radians(float(profile["spray_cone_angle_deg"])/2))
     delta = base[:3, 3]-product[:3, 3]-product[:3, :3]@np.mean(
         [b["center"] for b in backs], axis=0)/1000

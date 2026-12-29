@@ -36,9 +36,9 @@ def job(path,report,spec,station,base,bases,product,motion,maximum):
           for p,r in zip(local,quat)]
     transform=np.linalg.inv(base)@product
     axis=base[0,:3].copy()
-    current=product[0,3]
+    current_x=product[0,3]
     start=transform.copy()
-    start[:3,3]+=axis*(x[0]-current)
+    start[:3,3]+=axis*(x[0]-current_x)
     hole=path.get("hole_guide") is True
     distance_key="nearest_cad_mm" if hole else "spray_mm"
     plan=dict(status="F6_HOLE_SPLINE" if hole else "F6_CHECKED_SPLINE",robot=station,world_x_m=x[0],frame=spec["base"],
@@ -46,9 +46,10 @@ def job(path,report,spec,station,base,bases,product,motion,maximum):
               robot_model_sha256=report["robot_model_sha256"],workplace_sha256=report["workplace_sha256"],
               f_preflight=dict(at2_passed=True,at3_samples=report["at3_samples"]),
               sections=[dict(time_s=t,joints_rad=report["joints_rad"],**{distance_key:path[distance_key]})])
-    group=dict(group_id=1,selected_x_m=x[0],validated_job=dict(source_records=rows,
+    from core.f6_regions import current,GROUP
+    group=dict(group_id=GROUP[current.get().kind] if current.get() else 1,selected_x_m=x[0],validated_job=dict(source_records=rows,
                plan=plan,approved_tilt_deg=0.,robot_product_transform=start))
-    settings=dict(conveyor=speed/1000.,axis=axis,current_x=current,
+    settings=dict(conveyor=speed/1000.,axis=axis,current_x=current_x,
                   x_min=motion["workspace_x_min_m"],x_max=motion["workspace_x_max_m"],
                   paint_speed=min(350.,maximum)/1000.,nominal_mm=float(np.median(path[distance_key])),
                   scale=.001,velocity_scale=1.,acceleration_scale=1.)
@@ -101,6 +102,20 @@ def prepare(path,report,spec,station,base,bases,product,motion,maximum,vertices,
     if hasattr(surface,"cavity_coverage"):
         surface.cavity_coverage((checked["display_mm"]-1000*product[:3,3])@product[:3,:3],
                                 turns.as_matrix()[:,:,2]@product[:3,:3])
+    from core.f6_regions import current,nonsingular
+    if current.get() is not None:
+        from Axial_IK import AxialIK
+        model=AxialIK(spec["urdf"],spec["base"],spec["tip"],spec["joints"])
+        if not nonsingular(model,g.joints,stop):
+            raise ValueError("Singular AT4 joint path")
+        if str(g.name)!=str(group["group_id"]):
+            raise ValueError("AT4 method group changed")
+        hits=current.get().check(checked,product,surface,stop,dense=True)
+        if not hits.any():raise ValueError("No confirmed AT4 footprint samples")
+        if current.get().kind=="large_opening" and not hits[current.get().ok].all():
+            raise ValueError("AT4 opening pass leaves assessed wall or floor samples uncovered")
+        output["region_hits"]=hits
+        output["region_world"]=(g.time,1000*(g.target_xyz@base[:3,:3].T+base[:3,3]))
     output["paint_summary"]=paint_summary(g.time,world)
     return output
 

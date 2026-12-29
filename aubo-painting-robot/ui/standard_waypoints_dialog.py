@@ -610,7 +610,7 @@ class StandardWaypointDialog(QDialog):
             message+=" · "+HINTS[kind]
             if kind=="large_opening":
                 valid=len(selected)==1
-            self.ok.setText("Preview F6" if kind=="large_opening" and not self.atx else "Analyse F6")
+            self.ok.setText("Analyse F6")
         elif self.geometry_group_mode:
             from core.painting_geometry import mixed_painting_groups
             unresolved=selected & self.unresolved_patches - set(self.method_overrides)

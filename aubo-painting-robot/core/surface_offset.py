@@ -194,7 +194,13 @@ def strokes(v, f, labels, mask, surface, pitch, spacing, stop):
             points = np.array([p for p,_,_ in mapped])
             out = normals[[j for _,j,_ in mapped]]
             out = unit(gaussian_filter1d(out,1.,axis=0,mode="wrap" if closed else "nearest"))
-            records.append((label,points,out,narrow))
+            from core.f6_regions import current,runs
+            if current.get() is None:
+                records.append((label,points,out,narrow))
+            else:
+                keep=current.get().contains(points,np.array([j for _,j,_ in mapped]))
+                for sl in runs(keep):
+                    records.append((label,points[sl],out[sl],narrow))
     return records,missing
 
 

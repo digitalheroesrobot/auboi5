@@ -8,6 +8,50 @@ from PySide6.QtWidgets import (QDialog,QVBoxLayout,QLabel,QPushButton,QFileDialo
 from core.standard_waypoints import preview_world_points
 
 
+def show_regions(parent,ctx,data):
+    from core.f6_regions import metrics
+    from scipy.spatial.transform import Rotation
+    dlg=QDialog(parent)
+    dlg.setWindowTitle("F6 · Selected robot · Sampled coverage and motion")
+    dlg.resize(1060,820)
+    layout=QVBoxLayout(dlg)
+    text=QPlainTextEdit(metrics(data))
+    text.setReadOnly(True)
+    layout.addWidget(text,2)
+    layout.addWidget(QLabel("Grey · unresolved     Cyan · point pass     Green · AT4 footprint     Gold · path     White · spray"))
+    plot=QtInteractor(dlg)
+    layout.addWidget(plot.interactor,5)
+    try:
+        plot.set_background("#091522")
+        a=data["phase2"]
+        xyz=preview_world_points(a["points_mm"],ctx["product"])
+        hits=data.get("at4",{}).get("region_hits",np.zeros(len(xyz),bool))
+        for mask,color in ((~a["passed"],"grey"),(a["passed"]&~hits,"cyan"),(hits,"springgreen")):
+            if mask.any():plot.add_points(xyz[mask],color=color,point_size=5)
+        path=data.get("trajectory")
+        if path is not None:
+            p=path["display_mm"]
+            axes=Rotation.from_quat(path["world_quat_xyzw"]).as_matrix()[:,:,2]
+            step=max(1,len(p)//60)
+            plot.add_mesh(pv.lines_from_points(p),color="gold",line_width=3)
+            plot.add_arrows(p[::step],axes[::step],mag=16,color="white")
+        plot.reset_camera()
+        dlg.exec()
+    finally:
+        plot.close()
+        dlg.deleteLater()
+
+
+def region_summary(parent,layout,ctx,data):
+    if "phase2" not in data:return
+    a=data["phase2"]
+    pct=a["coverage_percent"]
+    coverage="unchecked" if pct is None else f"{pct:.2f}%"
+    button=QPushButton(f"Robot regions · {a['paintability_percent']:.2f}% paintable · AT4 coverage {coverage} · View areas, TCP speeds and failures")
+    button.clicked.connect(lambda:show_regions(parent,ctx,data))
+    layout.addWidget(button)
+
+
 class SideScope(QDialog):
     def __init__(self,ctx,data,parent):
         super().__init__(parent)
@@ -16,6 +60,7 @@ class SideScope(QDialog):
         layout=QVBoxLayout(self)
         self.ctx=ctx
         self.data=data
+        region_summary(self,layout,ctx,data)
         self.xyz=preview_world_points(data["points_mm"],ctx["product"])
         auto=data["auto"]
         selected=float(data["weights_mm2"].sum())
@@ -381,6 +426,7 @@ class FlangeScope(QDialog):
             return
         self.resize(1050,760)
         layout=QVBoxLayout(self)
+        region_summary(self,layout,ctx,data)
         def label(message):
             widget=QLabel(message)
             widget.setWordWrap(True)
@@ -582,6 +628,7 @@ class FlangeScope(QDialog):
         layout=QVBoxLayout(self)
         layout.setContentsMargins(8,8,8,8)
         layout.setSpacing(8)
+        region_summary(self,layout,self.ctx,self.data)
         self.dashboard=FlangeResultDashboard(self.ctx,self.data,self)
         self.plot=self.dashboard.plot
         self.replay_stage_label=self.dashboard.replay_stage_label

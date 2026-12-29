@@ -520,7 +520,10 @@ class FlangeResultDashboard(QWidget):
         painted_area = min(selected_area, raw_painted_area) if selected_area > 0 else 0.0
         missed_area = max(0.0, selected_area - painted_area)
         coverage = 100.0 * painted_area / selected_area if selected_area > 1e-9 else 0.0
-        coverage_panel, coverage_layout = self._panel("Coverage", "◔")
+        title="Coverage"
+        if "phase2" in self.data:
+            title="AT4 sampled footprint" if self.at4_passed else "AT4 coverage unchecked"
+        coverage_panel, coverage_layout = self._panel(title, "◔")
         coverage_panel.setMaximumWidth(520)
         coverage_panel.setMinimumHeight(220)
         coverage_body = QHBoxLayout()
@@ -553,6 +556,10 @@ class FlangeResultDashboard(QWidget):
         area_legend.addStretch(1)
         coverage_body.addLayout(area_legend, 1)
         coverage_layout.addLayout(coverage_body, 1)
+        if "phase2" in self.data and not self.at4_passed:
+            for widget in coverage_panel.findChildren(QWidget):
+                widget.hide()
+            coverage_layout.addWidget(QLabel("AT4 coverage unchecked · see Robot regions"))
         top_metrics = QWidget()
         top_metrics_row = QHBoxLayout(top_metrics)
         top_metrics_row.setContentsMargins(0, 0, 0, 0)

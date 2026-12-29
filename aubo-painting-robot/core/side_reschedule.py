@@ -36,6 +36,8 @@ def _passes(vertical,cycle,speed):
             or any("section" not in item or "offset_x" not in item for item in cycle["schedule"])):
         return
     a,b = cycle["reference_s"]
+    if "seconds" not in cycle:
+        cycle=dict(cycle,seconds=cycle["schedule"][-1]["end_s"]-cycle["schedule"][0]["start_s"])
     original = (cycle["schedule"][0]["start_s"]+cycle["schedule"][-1]["end_s"])/2
     aligned=original
     centres = [original, (a+b)/2, (a+b)/2-.04*(b-a), (a+b)/2+.04*(b-a)]
