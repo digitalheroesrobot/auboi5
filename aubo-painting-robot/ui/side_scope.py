@@ -319,7 +319,7 @@ class SideScope(QDialog):
                 if not file.lower().endswith(".csv"):file+=".csv"
                 csv_path,joints_path,analysis_path=save_at4_exports(file,self.data["at4"])
                 self.replay_export_paths=(csv_path,joints_path,analysis_path)
-                if hasattr(self,"replay_stage_label"):
+                if getattr(self,"replay_stage_label",None) is not None:
                     self.replay_stage_label.setText(
                         "AT2 · PASS\nAT3 · PASS\nAT4 · PASS · export payload validated\n"
                         "RViz Replay files · EXPORTED\n"
@@ -329,7 +329,7 @@ class SideScope(QDialog):
                     f"{csv_path}\n{joints_path}\n{analysis_path}\n\n"
                     "Load the CSV in RViz Replay. Keep the .joints.json beside the CSV.")
             except (OSError,ValueError,RuntimeError) as exc:
-                if hasattr(self,"replay_stage_label"):
+                if getattr(self,"replay_stage_label",None) is not None:
                     self.replay_stage_label.setText(
                         "AT2 · PASS\nAT3 · PASS\nAT4 · PASS\n"
                         "RViz Replay files · EXPORT FAILED — "+str(exc))
@@ -559,7 +559,7 @@ class FlangeScope(QDialog):
         """Use the dedicated large-format dashboard for generated flange paths only."""
         from PySide6.QtWidgets import QHBoxLayout
         from ui.flange_result_dashboard import FlangeResultDashboard
-        self.setWindowTitle("Flange Painting Simulation — Automatic Trajectory Result")
+        self.setWindowTitle("Flange Result")
         screen=self.screen()
         if screen is not None:
             available=screen.availableGeometry()
@@ -588,12 +588,12 @@ class FlangeScope(QDialog):
         layout.addWidget(self.dashboard,1)
         actions=QHBoxLayout()
         actions.setSpacing(9)
-        save=QPushButton("▣  Save Local Inspection Data\nIncludes CAD (.npz)")
+        save=QPushButton("Save inspection (.npz)")
         save.setObjectName("DashboardActionButton")
         save.setMinimumHeight(62)
         save.clicked.connect(self.save_inspection)
         actions.addWidget(save,1)
-        export=QPushButton("⇧  Export AT4 Replay\nCSV + Joints JSON + Analysis CSV")
+        export=QPushButton("Export AT4 replay")
         export.setObjectName("DashboardActionButton")
         export.setMinimumHeight(62)
         export.setEnabled(self.dashboard.at4_passed)
@@ -609,7 +609,7 @@ class FlangeScope(QDialog):
 
     def save_inspection(self):
         name="F_big_hole_inspection.npz" if self.cavity else "F_hole_inspection.npz" if self.hole else "F_flange_inspection.npz"
-        path,_=QFileDialog.getSaveFileName(self,"F6 inspection",name,"NPZ (*.npz)")
+        path,_=QFileDialog.getSaveFileName(self,"Save inspection data",name,"NPZ (*.npz)")
         if not path:return
         if not path.lower().endswith(".npz"):path+=".npz"
         try:
