@@ -210,6 +210,25 @@ def load_track(path, station, model, conveyor_mm_s, base, bases=None, *, product
             a.setflags(write=False)
         result.append(PaintGroup(name, ts, xs, q,target,quat))
         prev_t, prev_x = ts[-1], xs[-1]
+    if any("integrated_f6_phases" in g for g in groups):
+        # Keep the external CSV paint-only. Validate the embedded phase list
+        # against its exact source samples before reconstructing the AT5 spline.
+        from core.trajectory_5 import load_at5_groups, build_at5_payload
+        if (len(groups)!=3 or set(batches)!={"1","2","3"}
+                or any("integrated_f6_phases" in g for g in groups[1:])):
+            raise ValueError("Invalid Integrated F6 group layout")
+        phases=groups[0].get("integrated_f6_phases")
+        source=load_at5_groups([path],speed*1000,station)
+        full=build_at5_payload(phases,station,source)
+        if full["painting_live_limit_failures"] or full["transfer_live_limit_failures"]:
+            raise ValueError("Integrated F6 live dynamics failed")
+        import io
+        expanded=list(csv.DictReader(io.StringIO(full["csv"].decode())))
+        track=_checked_schedule(path,station,model,speed,base,bases,product,expanded,phases)
+        from dataclasses import replace
+        named=tuple(replace(g,name=result[i//2].name) if g.paint else g
+                    for i,g in enumerate(track.groups))
+        return replace(track,groups=named)
     return Track(station, path, tuple(result), speed)
 
 
@@ -240,6 +259,12 @@ def load_at5_track(path,station,model,speed,base,bases, *, product=None):
     companion=Path(str(path)+".joints.json")
     if not companion.is_file():raise ValueError("Missing matching AT5 joint JSON")
     data=json.loads(companion.read_text())
+    return _checked_schedule(path,station,model,speed,base,bases,product,rows,data)
+
+
+def _checked_schedule(path,station,model,speed,base,bases,product,rows,data):
+    from core.aubo_workplace import require_signature
+    from AT5_Paint_Spline import PaintHermite
     if not isinstance(data,list) or not data or len(data)%2!=1:raise ValueError("Invalid AT5 phase list")
     chain,model_sig=_chain(model);digest=model_identity(model);bounds=np.asarray(joint_bounds(model))
     groups=[];ts=[];qs=[];vs=[];acc=[];index=0;x0=None;names=set()

@@ -241,7 +241,7 @@ class _GroupPanel:
 
 class F6ParallelProgressDialog(QDialog):
     """One window with independent live status and compute time for each F6 method."""
-    def __init__(self, cancel, parent=None, *, robot="robot1"):
+    def __init__(self, cancel, parent=None, *, robot="robot1", integrated=False):
         super().__init__(parent)
         self.setWindowTitle(f"{robot.upper()} · F6 · Parallel Simulation")
         self.setWindowModality(Qt.WindowModal)
@@ -250,6 +250,9 @@ class F6ParallelProgressDialog(QDialog):
         self._finished = False
         self._start = time.monotonic()
         self.panels = {}
+        self.integrated = integrated
+        if integrated:
+            self.setWindowTitle(f"{robot.upper()} · Integrated F6 · Simulation")
 
         root = QVBoxLayout(self)
         heading = QLabel(f"{robot.upper()} · F6 parallel generation")
@@ -287,6 +290,8 @@ class F6ParallelProgressDialog(QDialog):
 
     def _add_panel(self, kind):
         title = _GROUP_TITLES.get(kind, "Additional group — " + kind.replace("_", " ").title())
+        if self.integrated and kind=="visible_side":
+            title="Group 3 — Side"
         panel = _GroupPanel(kind, title)
         self.panels[kind] = panel
         self.groups_layout.addWidget(panel.widget)

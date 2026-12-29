@@ -2364,6 +2364,11 @@ class MainWindow(QMainWindow):
         self.station_f6_button.clicked.connect(self._generate_station_f6)
         self.station_f6_button.hide()
         action_layout.addWidget(self.station_f6_button)
+        self.integrated_f6_button = QPushButton("INTEGRATED F6 · ONE ROBOT")
+        self.integrated_f6_button.setToolTip("Optimize assigned Flange, Hole and Side together. Simulation only.")
+        self.integrated_f6_button.clicked.connect(lambda: self._generate_station_f6(integrated=True))
+        self.integrated_f6_button.hide()
+        action_layout.addWidget(self.integrated_f6_button)
         self.standard_waypoints_button = QPushButton("GENERATE STANDARD WAYPOINTS")
         self.standard_waypoints_button.setObjectName("SecondaryButton")
         self.standard_waypoints_button.setToolTip("Generate and screen standard painting waypoints for Robot 1, 2 or 3.")
@@ -4690,6 +4695,8 @@ class MainWindow(QMainWindow):
         self.station_f6_button.setVisible(route_page)
         self.station_f6_button.setEnabled(route_page and not self._operation_running
             and self._stage_available(STAGE_SPRAY_TRAJECTORY))
+        self.integrated_f6_button.setVisible(route_page)
+        self.integrated_f6_button.setEnabled(self.station_f6_button.isEnabled())
         self.standard_waypoints_button.setVisible(route_page)
         self.atx_button.setVisible(route_page and self.selected_robot in ("robot1","robot2","robot3"))
         manual_atx=(getattr(self,"_manual_atx_mesh",None) is self.current_mesh
@@ -7981,13 +7988,16 @@ class MainWindow(QMainWindow):
             self.status_bar.showMessage(f"ATX · {len(results)} GROUP(S) SAVED · "
                 f"X={target[0,3]:.6f} m · CAD ROUTE READY · AT2 REQUIRED",15000)
 
-    def _generate_station_f6(self):
+    def _generate_station_f6(self, *, integrated=False):
         if (self._operation_running or self.active_stage != STAGE_SPRAY_TRAJECTORY
                 or self.current_mesh is None or not self._source_unit_ready()):
             return
         robot = self.selected_robot
         try:
-            from core.f6_station import generate
+            if integrated:
+                from core.integrated_f6 import generate
+            else:
+                from core.f6_station import generate
             from ui.f6_progress_dialog import F6ParallelProgressDialog
             from ui.world_robot_settings import _pose_matrix, workspace_motion_settings
             if robot not in ("robot1","robot2","robot3"):
@@ -8019,7 +8029,7 @@ class MainWindow(QMainWindow):
             self.stop_standard_waypoints_button.setEnabled(True)
             self.stop_standard_waypoints_button.show()
             self._standard_progress_dialog = F6ParallelProgressDialog(
-                self._cancel_standard_waypoints, self, robot=robot)
+                self._cancel_standard_waypoints, self, robot=robot, integrated=integrated)
             self._standard_progress_dialog.show()
             worker = OperationWorker(generate,ctx,robot,mask,parent,self._standard_cancel_event,
                                      lambda line:worker.progress.emit(line))
@@ -8044,6 +8054,13 @@ class MainWindow(QMainWindow):
         lines = [f"{c['method']} {c['patches']}  X {c['start_mm']:.1f} → {c['end_mm']:.1f} mm  {c['seconds']:.3f} s"
                  for c in plan]
         summary = "\n".join(lines)
+        if plan and "mean_mm_s" in plan[0]:
+            from core.integrated_f6 import NAMES
+            order = " → ".join(NAMES[c["method"]] for c in plan)
+            total = (plan[-1]["end_mm"]-plan[0]["start_mm"])/plan[0]["speed"]
+            gap = total-sum(c["seconds"] for c in plan)
+            summary = (f"Integrated F6 · {order}\n{total:.3f} s total · {gap:.3f} s spray off between methods"
+                       "\nAT2–AT4, AT5 and replay import passed · sampled simulation only\n" + summary)
         if group_times:
             summary += "\n\nGroup compute times\n" + group_times
         QMessageBox.information(self,"F6 · Simulation completed",
