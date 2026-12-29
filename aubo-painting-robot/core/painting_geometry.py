@@ -30,6 +30,16 @@ INSPECTION_TYPES = {
 }
 INSPECTION_TYPES["invalid"] = TYPES["invalid"]
 
+# Stable painting Group IDs: one ID for every surface type, regardless of
+# how many disconnected CAD patches carry that type.
+SURFACE_TYPE_GROUP_IDS = {
+    "surface": 1,       # Large Opening
+    "hole": 2,          # Circular Bore
+    "circle": 3,        # Flange
+    "side_surface": 4,  # Curved Surface
+}
+INVALID_GROUP_ID = 0
+
 
 def inspection_catalogue(report, world_vertical=None, *, sprayer_diameter_mm=None):
     """Project every valid patch onto exactly one of the four F6 surface choices."""
@@ -82,7 +92,11 @@ def inspection_catalogue(report, world_vertical=None, *, sprayer_diameter_mm=Non
                 type=parent["type"],
                 surface_type=parent.get("surface_type"),
             )
+    assignments = automatic_painting_groups(records, result.get("neighbors", {}))
+    for record in records:
+        record["group_id"] = assignments[int(record["patch_id"])]
     result["counts"] = dict(Counter(record["type"] for record in records))
+    result["group_count"] = len({gid for gid in assignments.values() if gid > 0})
     return result
 
 
@@ -186,7 +200,7 @@ def classify_painting_geometry(vertices_mm,faces,labels,patches,world_vertical=(
         _automatic_method_fallback(r)
     return dict(patches=records,counts=dict(Counter(r['type'] for r in records)),world_vertical_local=vertical.tolist(),
                 neighbors={str(pid):sorted(adj) for pid,adj in neighbors.items()},
-                group_count=len(set(assignments.values())),sprayer_diameter_mm=sprayer_diameter_mm,scope='GEOMETRY_SUGGESTIONS_ONLY')
+                group_count=len({gid for gid in assignments.values() if gid > 0}),sprayer_diameter_mm=sprayer_diameter_mm,scope='GEOMETRY_SUGGESTIONS_ONLY')
 
 
 def recommended_methods(catalogue,world_vertical):
@@ -279,86 +293,88 @@ def independent_painting_targets(labels, allowed, catalogue):
     return np.asarray(allowed,bool) & ~np.isin(labels,attached)
 
 
-def automatic_painting_groups(records,neighbors):
-    """Deterministic connected components of identical recommended method/type."""
-    by_id={int(r['patch_id']):r for r in records}
-    def key(p):
-        r=by_id[p]
-        return r['type'],r.get('recommended_method')
-    assignments={}
-    gid=0
-    rank={kind:i for i,kind in enumerate(TYPES)}
-    for seed in sorted(by_id,key=lambda p:(rank.get(by_id[p]['type'],len(rank)),p)):
-        if seed in assignments or by_id[seed].get('attached_to') is not None:continue
-        gid+=1
-        assignments[seed]=gid
-        if key(seed)[1] is None:continue  # invalid patches remain isolated groups
-        todo=[seed]
-        while todo:
-            for other in neighbors.get(todo.pop(),()):
-                if other in by_id and other not in assignments and by_id[other].get('attached_to') is None and key(other)==key(seed):
-                    assignments[other]=gid;todo.append(other)
-    for p,r in by_id.items():
-        if r.get('attached_to') is not None:assignments[p]=assignments[r['attached_to']]
+def automatic_painting_groups(records,neighbors=None):
+    """Assign one stable Group ID per surface type, independent of adjacency."""
+    by_id = {int(record["patch_id"]): record for record in records}
+    assignments = {
+        patch_id: SURFACE_TYPE_GROUP_IDS.get(record.get("type"), INVALID_GROUP_ID)
+        for patch_id, record in by_id.items()
+    }
+    # A small bore attached to a flange inherits the flange's type group.
+    for patch_id, record in by_id.items():
+        parent = record.get("attached_to")
+        if parent is not None and int(parent) in assignments:
+            assignments[patch_id] = assignments[int(parent)]
     return assignments
 
 
 def effective_painting_catalogue(catalogue, world_vertical=None, overrides=None, *, sprayer_diameter_mm=None):
-    """Overlay editable choices while preserving recognition and original IDs.
+    """Apply surface edits and derive Group IDs exclusively from the four surface types.
 
-    Verified bore/flange suggestions remain intrinsic. Generic valid geometry
-    normalizes to Curved Surface, and explicit group/method edits take priority.
+    Legacy per-patch Group ID overrides are intentionally ignored. A type change
+    automatically moves that patch to its type's fixed group. Robot ownership
+    and per-face Paint / No Paint decisions remain independent.
     """
-    overrides=overrides or {}
-    vertical=_vertical(catalogue.get('world_vertical_local',[0.,0.,1.]) if world_vertical is None else world_vertical)
-    records=[dict(r) for r in catalogue.get('patches',[])]
-    neighbors={int(p):adj for p,adj in catalogue.get('neighbors',{}).items()}
-    old_attachments={r['patch_id']:r.get('attached_to') for r in records}
-    threshold=catalogue.get('sprayer_diameter_mm') if sprayer_diameter_mm is None else sprayer_diameter_mm
-    attach_small_circular_holes(records,neighbors,threshold)
-    attachment_changed=any(old_attachments[r['patch_id']]!=r.get('attached_to') for r in records)
-    orientation_changed=False
-    for r in records:
-        if r['type'] in ('surface','side_surface') and 'normal_local' in r:
-            kind,method=_surface_method(r['normal_local'],r['normal_coherence'],vertical)
-            orientation_changed|=(kind!=r['type'])
-            r.update(type=kind,recommended_method=method)
-    if orientation_changed or attachment_changed or any('group_id' not in r for r in records):
-        auto=automatic_painting_groups(records,neighbors)
-        for r in records:r['group_id']=auto[r['patch_id']]
-    # Do not accidentally join a manually reassigned ID to a different automatic
-    # component after reclassification. Reserve explicit IDs only when regrouping.
-    if orientation_changed or attachment_changed:
-        reserved={int(o['group_id']) for o in overrides.values() if 'group_id' in o}
-        used=reserved|{int(r['group_id']) for r in records}
-        replacements={}
-        for r in records:
-            gid=r['group_id']
-            if gid in reserved and 'group_id' not in overrides.get(str(r['patch_id']),{}):
-                if gid not in replacements:
-                    new=1
-                    while new in used:new+=1
-                    used.add(new);replacements[gid]=new
-                r['group_id']=replacements[gid]
-    for r in records:
-        if r.get('attached_to') is not None:continue
-        edit=overrides.get(str(r['patch_id']),{})
-        if 'group_id' in edit:r['group_id']=int(edit['group_id'])
-        if 'method' in edit:
-            method=edit['method']
-            if r['type']!='invalid' and method is None:
-                r.update(type='side_surface',recommended_method=DEFAULT_SURFACE)
-            elif method in METHOD_TYPES and r['type']!='invalid':
-                r.update(type=METHOD_TYPES[method],recommended_method=method)
-    for r in records:
-        _automatic_method_fallback(r)
-    by_id={r['patch_id']:r for r in records}
-    for r in records:
-        if r.get('attached_to') is not None:
-            parent=by_id[r['attached_to']]
-            r.update(group_id=parent['group_id'],type=parent['type'],recommended_method=parent['recommended_method'])
-    return {**catalogue,'sprayer_diameter_mm':threshold,'patches':records,'counts':dict(Counter(r['type'] for r in records)),
-            'group_count':len({r['group_id'] for r in records}), 'world_vertical_local':vertical.tolist()}
+    overrides = overrides or {}
+    vertical = _vertical(
+        catalogue.get("world_vertical_local", [0., 0., 1.])
+        if world_vertical is None else world_vertical
+    )
+    records = [dict(record) for record in catalogue.get("patches", [])]
+    neighbors = {
+        int(patch_id): adjacent
+        for patch_id, adjacent in catalogue.get("neighbors", {}).items()
+    }
+    threshold = (
+        catalogue.get("sprayer_diameter_mm")
+        if sprayer_diameter_mm is None else sprayer_diameter_mm
+    )
+    attach_small_circular_holes(records, neighbors, threshold)
+
+    for record in records:
+        if record["type"] in ("surface", "side_surface") and "normal_local" in record:
+            kind, method = _surface_method(
+                record["normal_local"], record["normal_coherence"], vertical
+            )
+            record.update(type=kind, recommended_method=method)
+
+    for record in records:
+        if record.get("attached_to") is not None:
+            continue
+        edit = overrides.get(str(record["patch_id"]), {})
+        # "group_id" is a legacy field and is no longer an editable override.
+        if "method" in edit:
+            method = edit["method"]
+            if record["type"] != "invalid" and method is None:
+                record.update(type="side_surface", recommended_method=DEFAULT_SURFACE)
+            elif method in METHOD_TYPES and record["type"] != "invalid":
+                record.update(type=METHOD_TYPES[method], recommended_method=method)
+
+    for record in records:
+        _automatic_method_fallback(record)
+
+    by_id = {int(record["patch_id"]): record for record in records}
+    for record in records:
+        parent_id = record.get("attached_to")
+        if parent_id is not None:
+            parent = by_id[int(parent_id)]
+            record.update(
+                type=parent["type"],
+                recommended_method=parent["recommended_method"],
+            )
+
+    assignments = automatic_painting_groups(records, neighbors)
+    for record in records:
+        record["group_id"] = assignments[int(record["patch_id"])]
+
+    return {
+        **catalogue,
+        "sprayer_diameter_mm": threshold,
+        "patches": records,
+        "counts": dict(Counter(record["type"] for record in records)),
+        "group_count": len({gid for gid in assignments.values() if gid > 0}),
+        "world_vertical_local": vertical.tolist(),
+    }
 
 
 def mixed_painting_groups(assignments,methods):

@@ -173,27 +173,9 @@ class SurfaceListComboBox(QComboBox):
         painter.end()
 
 
-def _surface_group_choices(catalogue):
-    """Offer every assigned ID and one new ID, without expanding sparse IDs."""
-    ids = sorted({int(r["group_id"]) for r in catalogue.get("patches", [])})
-    new_id = (ids[-1]+1) if ids else 1
-    if new_id > 2147483647:
-        used = set(ids)
-        new_id = next(i for i in range(1,len(ids)+2) if i not in used)
-    return [(str(gid),gid) for gid in ids]+[(f"New: {new_id}",new_id)]
-
-
-def _fill_surface_group_selector(combo, choices, selected_id):
-    """Refresh available groups without persisting implicit selection changes."""
-    blocked = combo.blockSignals(True)
-    try:
-        combo.clear()
-        for label,group_id in choices:
-            combo.addItem(label,group_id)
-        combo.setCurrentIndex(combo.findData(int(selected_id)))
-    finally:
-        combo.blockSignals(blocked)
-
+def _surface_type_group_label(record):
+    group_id = int(record.get("group_id") or 0)
+    return f"GID {group_id}" if group_id > 0 else "—"
 
 class SurfaceReviewCheckBox(QCheckBox):
     """A label-free, high-contrast checkbox, independent of global HUD QSS."""
@@ -1289,6 +1271,9 @@ class MainWindow(QMainWindow):
         )
         self.viewer.patch_selected.connect(
             self._on_viewer_patch_selected
+        )
+        self.viewer.surface_background_clicked.connect(
+            self._on_viewer_background_clicked
         )
         self.viewer.surface_reclicked.connect(self._on_viewer_surface_reclicked)
         self.viewer.surface_shift_clicked.connect(self._toggle_selected_surface)
@@ -2661,9 +2646,8 @@ class MainWindow(QMainWindow):
         from core.painting_geometry import INSPECTION_TYPES as TYPES
         catalogue=self._effective_geometry_groups()
         by_id={int(p["patch_id"]):p for p in catalogue.get("patches",[])}
-        group_choices=_surface_group_choices(catalogue)
         for patch_id in sorted(self.patch_inspection,
-                               key=lambda pid:(by_id.get(pid,{}).get("group_id",2147483647),pid)):
+                               key=lambda pid:(int(by_id.get(pid,{}).get("group_id") or 2147483647),pid)):
 
             state = self.patch_inspection[patch_id]
 
@@ -2767,7 +2751,7 @@ class MainWindow(QMainWindow):
             row_layout.addWidget(inspected_checkbox)
             row_layout.addWidget(select_button,1)
 
-            group_editor=method_editor=None
+            group_badge=method_editor=None
             edit_row=QGridLayout()
             edit_row.setContentsMargins(0,0,0,0)
             edit_row.setHorizontalSpacing(6)
@@ -2775,15 +2759,23 @@ class MainWindow(QMainWindow):
             if suggested:
                 from core.f6_surfaces import SURFACES, HINTS, DEFAULT_SURFACE
                 group_label=QLabel("Group")
-                group_label.setToolTip("Painting Group ID")
+                group_label.setToolTip("Painting Group ID — assigned automatically by surface type")
                 row_layout.addWidget(group_label)
-                group_editor=SurfaceListComboBox()
-                group_editor.setAccessibleName("Painting Group ID")
-                _fill_surface_group_selector(group_editor,group_choices,suggested["group_id"])
-                group_editor.setToolTip("Select an existing or new Group ID; matching IDs collect surfaces in the same ATX group.")
-                group_editor.setFixedWidth(94)
-                group_editor.setFixedHeight(30)
-                row_layout.addWidget(group_editor)
+                group_badge=QLabel(_surface_type_group_label(suggested))
+                group_badge.setAccessibleName("Automatic Painting Group ID")
+                group_badge.setAlignment(Qt.AlignCenter)
+                group_badge.setFixedWidth(76)
+                group_badge.setFixedHeight(30)
+                group_badge.setStyleSheet(
+                    "color: #D9F7FF; background: #173746; border: 1px solid #356477; "
+                    "border-radius: 4px; font-weight: 700; padding: 2px 5px;"
+                )
+                group_badge.setToolTip(
+                    "Fixed by surface type: all Large Openings use GID 1, "
+                    "Circular Bores GID 2, Flanges GID 3, and Curved Surfaces GID 4. "
+                    "Robot assignment and Paint / No Paint remain per face."
+                )
+                row_layout.addWidget(group_badge)
                 method_editor=SurfaceListComboBox()
                 method_editor.setAccessibleName("F6 Surface Type")
                 if suggested["type"]=="invalid":
@@ -2800,17 +2792,13 @@ class MainWindow(QMainWindow):
                 method_editor.setFixedHeight(30)
                 attached=suggested.get("attached_to") is not None
                 method_editor.setEnabled(suggested["type"]!="invalid" and not attached)
-                group_editor.setEnabled(not attached)
                 if attached:
-                    group_editor.setToolTip(suggested["reason"])
                     method_editor.setAccessibleName("Surface type linked to parent")
                     method_editor.setToolTip(suggested["reason"])
                 edit_row.addWidget(QLabel("Surface Type"),0,0)
                 edit_row.addWidget(method_editor,1,0)
                 edit_row.setColumnStretch(0,5)
                 edit_row.setColumnStretch(1,4)
-                group_editor.currentIndexChanged.connect(lambda index,pid=patch_id,combo=group_editor:
-                    self._edit_geometry_group(pid,group_id=combo.currentData()) if index>=0 else None)
                 method_editor.currentIndexChanged.connect(lambda _,pid=patch_id,combo=method_editor:
                     self._edit_geometry_group(pid,surface_type=combo.currentData()))
             decision_column=1 if suggested else 0
@@ -2826,7 +2814,8 @@ class MainWindow(QMainWindow):
                 "select_button": select_button,
                 "checkbox": inspected_checkbox,
                 "decision": decision_selector,
-                "group":group_editor,
+                "group":None,
+                "group_badge":group_badge,
                 "method":method_editor,
                 "type_marker":marker,
                 "owner":owner_badge,
@@ -2858,6 +2847,10 @@ class MainWindow(QMainWindow):
     def _edit_geometry_group(self, patch_id, **edit):
         if not self._painting_area_editable() or self.active_stage not in (STAGE_GEOMETRY_INSPECTION, STAGE_SURFACE_IDENTIFICATION):
             return
+        # Group IDs are fixed by surface type; ignore legacy callers trying to edit one.
+        edit.pop("group_id", None)
+        if not edit:
+            return
         self._persist_geometry_group_edits({patch_id:edit},refresh_view="surface_type" in edit)
         catalogue=self._effective_geometry_groups()
         if any(r.get("attached_to")==patch_id for r in catalogue["patches"]):
@@ -2865,18 +2858,8 @@ class MainWindow(QMainWindow):
             if self.active_stage==STAGE_GEOMETRY_INSPECTION or self.current_stage2_result is None:
                 self._show_analysis_summary({**self.current_stage1_result["report"],"painting_geometry":catalogue})
             return
-        if "group_id" in edit:
-            ids=sorted(catalogue["patches"],key=lambda r:(r["group_id"],r["patch_id"]))
-            rank=next(i for i,r in enumerate(ids) if r["patch_id"]==patch_id)
-            row=self.patch_row_widgets[patch_id]["row"]
-            self.patch_rows_layout.removeWidget(row)
-            self.patch_rows_layout.insertWidget(rank,row)
-            # Existing groups and the next new ID must be consistent across all rows.
-            choices=_surface_group_choices(catalogue)
-            for record in catalogue["patches"]:
-                widgets=self.patch_row_widgets.get(record["patch_id"])
-                if widgets and widgets["group"] is not None:
-                    _fill_surface_group_selector(widgets["group"],choices,record["group_id"])
+        if "surface_type" in edit:
+
         if "surface_type" in edit:
             from core.painting_geometry import INSPECTION_TYPES as TYPES
             record=next(r for r in catalogue["patches"] if r["patch_id"]==patch_id)
@@ -2885,6 +2868,9 @@ class MainWindow(QMainWindow):
             marker.setText(f"●  {label}")
             marker.setStyleSheet(f"color: {color}; font-size: 13px; font-weight: 600;")
             marker.setToolTip(record["reason"])
+            badge=self.patch_row_widgets[patch_id].get("group_badge")
+            if badge is not None:
+                badge.setText(_surface_type_group_label(record))
             self.patch_row_widgets[patch_id]["select_button"].setToolTip(f"{label} | Surface {patch_id}")
         if self.active_stage==STAGE_GEOMETRY_INSPECTION or self.current_stage2_result is None:
             self._show_analysis_summary({**self.current_stage1_result["report"],"painting_geometry":catalogue})
@@ -2947,6 +2933,14 @@ class MainWindow(QMainWindow):
                 24,
             )
 
+    def _on_viewer_background_clicked(self):
+        """Restore the full CAD view when a click misses the product surface."""
+        if self._operation_running or self.active_stage not in (
+            STAGE_GEOMETRY_INSPECTION, STAGE_SURFACE_IDENTIFICATION
+        ):
+            return
+        self._show_full_product_view()
+
     def _show_full_product_view(self):
         """
         Clear the active surface highlight; keep all surface decisions.
@@ -3004,13 +2998,18 @@ class MainWindow(QMainWindow):
         if record is None:
             self._select_patch_in_viewer(patch_id)
             return
-        group_id=record["group_id"]
+        group_id=int(record.get("group_id") or 0)
+        if group_id <= 0 or record.get("type") == "invalid":
+            self._select_patch_in_viewer(patch_id)
+            return
         members=tuple(sorted(r["patch_id"] for r in records
-                             if r["group_id"]==group_id and r["patch_id"] in self.patch_inspection))
+                             if int(r.get("group_id") or 0)==group_id and r["patch_id"] in self.patch_inspection))
         self.viewer.set_selected_surface_group(members,patch_id)
         self.selected_patch_id=patch_id
         self._highlight_patch_rows(members,patch_id,scroll=True)
-        self.status_bar.showMessage(f"SELECTED GROUP {group_id}  |  {len(members)} SURFACES")
+        from core.painting_geometry import INSPECTION_TYPES
+        type_label=INSPECTION_TYPES[record["type"]][0]
+        self.status_bar.showMessage(f"SELECTED GROUP {group_id} · {type_label} · {len(members)} SURFACES")
 
     def _sync_surface_selection_colors(self):
         excluded={pid for pid,state in self.patch_inspection.items()

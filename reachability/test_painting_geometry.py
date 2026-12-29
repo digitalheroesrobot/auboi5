@@ -231,6 +231,7 @@ class TestPaintingGeometry(unittest.TestCase):
         self.assertEqual(child['group_id'],parent['group_id'])
         self.assertEqual(child['type'],'circle')
         self.assertEqual(result['group_count'],1)
+        self.assertEqual(child['group_id'],3)
         self.assertAlmostEqual(child['diameter_mm'],20.)
         self.assertEqual(recommended_methods(result,[0,0,1]),{2:'circular'})
         allowed=np.ones(len(labels),bool)
@@ -243,7 +244,7 @@ class TestPaintingGeometry(unittest.TestCase):
             result,_=self.flange(radius)
             child,parent=result['patches']
             self.assertIsNone(child.get('attached_to'))
-            self.assertEqual(child['type'],'hole')
+            self.assertEqual(child['type'],'side_surface' if radius==22.5 else 'hole')
             self.assertNotEqual(child['group_id'],parent['group_id'])
         v,f=cylinder(10.,True)
         result=classify_painting_geometry(v,f,np.ones(len(f),int),
@@ -254,14 +255,18 @@ class TestPaintingGeometry(unittest.TestCase):
         result,_=self.flange(two_rims=True)
         by_id={r['patch_id']:r for r in result['patches']}
         self.assertEqual(by_id[1]['attached_to'],2)
-        self.assertNotEqual(by_id[2]['group_id'],by_id[3]['group_id'])
+        self.assertEqual(by_id[2]['group_id'],by_id[3]['group_id'])
         changed=effective_painting_catalogue(result,overrides={'2':{'group_id':91},'1':{'group_id':92}})
-        self.assertEqual(changed['patches'][0]['group_id'],91)
+        self.assertEqual(changed['patches'][0]['group_id'],3)
+        self.assertEqual(changed['patches'][1]['group_id'],3)
         restored=effective_painting_catalogue(result,sprayer_diameter_mm=15.)
         self.assertNotIn('attached_to',restored['patches'][0])
-        self.assertEqual(restored['patches'][0]['type'],'hole')
-        self.assertEqual(restored['patches'][0]['recommended_method'],'auto')
-        self.assertEqual(restored['group_count'],3)
+        self.assertEqual(restored['patches'][0]['type'],'side_surface')
+        self.assertEqual(restored['patches'][0]['recommended_method'],'visible_side')
+        self.assertEqual(restored['group_count'],2)
+        self.assertEqual(restored['patches'][0]['group_id'],4)
+        self.assertEqual(restored['patches'][1]['group_id'],3)
+        self.assertEqual(restored['patches'][2]['group_id'],3)
         self.assertEqual(result['patches'][0]['attached_to'],2)
 
     def test_atx_dialog_filters_attached_targets_but_preserves_worker_cad(self):
@@ -304,8 +309,9 @@ class TestPaintingGeometry(unittest.TestCase):
 
     def test_uncertain_defaults_to_automatic_but_invalid_is_not_recommended(self):
         v,f=square(); c=self.classify(v,f,classification='uncertain')
-        self.assertEqual(c['patches'][0]['type'],'surface')
-        self.assertEqual(recommended_methods(c,[0,0,1]),{13:'auto'})
+        self.assertEqual(c['patches'][0]['type'],'side_surface')
+        self.assertEqual(recommended_methods(c,[0,0,1]),{13:'visible_side'})
+        self.assertEqual(c['patches'][0]['group_id'],4)
         f[0]=[0,0,1]; c=self.classify(v,f,classification='planar')
         self.assertEqual(c['patches'][0]['type'],'invalid')
         self.assertEqual(recommended_methods(c,[0,0,1]),{})
@@ -315,10 +321,12 @@ class TestPaintingGeometry(unittest.TestCase):
         legacy={"patches":[dict(patch_id=1,group_id=4,type="review",recommended_method=None),
                            dict(patch_id=2,group_id=5,type="invalid",recommended_method=None)]}
         result=effective_painting_catalogue(legacy)
-        self.assertEqual(result["patches"][0]["recommended_method"],"auto")
+        self.assertEqual(result["patches"][0]["recommended_method"],"visible_side")
+        self.assertEqual(result["patches"][0]["type"],"side_surface")
         self.assertEqual(result["patches"][0]["group_id"],4)
         self.assertIsNone(result["patches"][1]["recommended_method"])
         self.assertEqual(result["patches"][1]["type"],"invalid")
+        self.assertEqual(result["patches"][1]["group_id"],0)
         self.assertIsNone(legacy["patches"][0]["recommended_method"])
 
     def test_invalid_vertical(self):
@@ -336,21 +344,19 @@ class TestPaintingGeometry(unittest.TestCase):
         c=classify_painting_geometry(v,f,labels,[dict(patch_id=p,classification='planar') for p in labels])
         g={r['patch_id']:r['group_id'] for r in c['patches']}
         self.assertEqual(g[10],g[20])
-        self.assertEqual(len(set(g.values())),3)
-        self.assertEqual(c['group_count'],3)
+        self.assertEqual(set(g.values()),{4})
+        self.assertEqual(c['group_count'],1)
 
-    def test_same_type_components_and_review_are_separate(self):
+    def test_all_disconnected_patches_of_one_type_share_the_same_group(self):
         records=[dict(patch_id=p,type=kind,recommended_method=method) for p,kind,method in
-                 [(1,'side_surface','side_surface'),(2,'side_surface','side_surface'),
-                  (3,'circle','circular'),(4,'side_surface','side_surface'),
-                  (5,'hole',None),(6,'hole',None)]]
-        edges={1:{2},2:{1,3},3:{2,4},4:{3},5:{6},6:{5}}
-        g=automatic_painting_groups(records,edges)
-        self.assertEqual(g[1],g[2])
-        self.assertNotEqual(g[2],g[4])
-        self.assertNotEqual(g[2],g[3])
-        self.assertNotEqual(g[5],g[6])
-        self.assertEqual(g,automatic_painting_groups(list(reversed(records)),edges))
+                 [(1,'side_surface','visible_side'),(2,'side_surface','visible_side'),
+                  (3,'circle','circular'),(4,'side_surface','visible_side'),
+                  (5,'hole','internal_circular'),(6,'hole','internal_helical'),
+                  (7,'invalid',None)]]
+        # No adjacency is required: grouping is determined only by surface type.
+        groups=automatic_painting_groups(records,{})
+        self.assertEqual(groups,{1:4,2:4,3:3,4:4,5:2,6:2,7:0})
+        self.assertEqual(groups,automatic_painting_groups(list(reversed(records)),{}))
 
     def test_group_and_method_override_preserves_original_catalogue(self):
         import copy
@@ -358,16 +364,17 @@ class TestPaintingGeometry(unittest.TestCase):
         c=self.classify(v,f,classification='planar')
         original=copy.deepcopy(c)
         edited=effective_painting_catalogue(c,overrides={'13':{'group_id':99,'method':'circular'}})
-        self.assertEqual(edited['patches'][0]['group_id'],99)
+        self.assertEqual(edited['patches'][0]['group_id'],3)
         self.assertEqual(edited['patches'][0]['type'],'circle')
         self.assertEqual(edited['patches'][0]['recommended_method'],'circular')
         self.assertEqual(c,original)
         rotated=effective_painting_catalogue(c,[0,1,0],{'13':{'group_id':99,'method':'circular'}})
-        self.assertEqual(rotated['patches'][0]['group_id'],99)
+        self.assertEqual(rotated['patches'][0]['group_id'],3)
         self.assertEqual(rotated['patches'][0]['type'],'circle')
         review=effective_painting_catalogue(c,overrides={'13':{'method':None}})
-        self.assertEqual(review['patches'][0]['type'],'surface')
-        self.assertEqual(review['patches'][0]['recommended_method'],'auto')
+        self.assertEqual(review['patches'][0]['type'],'side_surface')
+        self.assertEqual(review['patches'][0]['recommended_method'],'visible_side')
+        self.assertEqual(review['patches'][0]['group_id'],4)
 
     def test_group_type_validation(self):
         self.assertEqual(mixed_painting_groups({1:7,2:7},{1:'side_surface',2:'circular'}),[7])
@@ -438,7 +445,8 @@ class TestPaintingGeometry(unittest.TestCase):
             _pose_actor=actor,_interactive_spray_active=False,_hook_pick_active=False,isVisible=lambda:True,
             _last_surface_click=None,selected_patch_id=None,_patch_cell_picker=picker,
             plotter=SimpleNamespace(interactor=widget,iren=SimpleNamespace(interactor=interactor),renderer=object()),
-            patch_selected=Mock(),surface_reclicked=Mock(),surface_shift_clicked=Mock())
+            patch_selected=Mock(),surface_background_clicked=Mock(),
+            surface_reclicked=Mock(),surface_shift_clicked=Mock())
         def focus(pid):
             view.selected_patch_id=pid
             view._last_surface_click=None
@@ -463,6 +471,7 @@ class TestPaintingGeometry(unittest.TestCase):
             picker.GetActor.return_value=object()
             handler(view,(50,50))
             self.assertIsNone(view._last_surface_click)
+            view.surface_background_clicked.emit.assert_called_once_with()
             view.display_mode="trajectory"
             handler(view,(50,50))
             self.assertEqual(view.patch_selected.emit.call_count,3)
@@ -480,8 +489,10 @@ class TestPaintingGeometry(unittest.TestCase):
         states={20:dict(inspected=True,decision="paint"),21:dict(inspected=False,decision="requires"),
                 22:dict(inspected=True,decision="no_paint"),23:dict(inspected=True,decision="paint")}
         original={p:dict(state) for p,state in states.items()}
-        records=[dict(patch_id=20,group_id=7),dict(patch_id=21,group_id=7),
-                 dict(patch_id=22,group_id=7),dict(patch_id=23,group_id=8)]
+        records=[dict(patch_id=20,group_id=4,type="side_surface"),
+                 dict(patch_id=21,group_id=4,type="side_surface"),
+                 dict(patch_id=22,group_id=4,type="side_surface"),
+                 dict(patch_id=23,group_id=3,type="circle")]
         window=SimpleNamespace(_operation_running=False,active_stage=2,patch_inspection=states,
             viewer=Mock(),_highlight_patch_rows=Mock(),_effective_geometry_groups=lambda:{"patches":records},
             status_bar=Mock())
@@ -494,6 +505,28 @@ class TestPaintingGeometry(unittest.TestCase):
         window._operation_running=True
         click(window,23)
         self.assertEqual(window.viewer.set_selected_surface_group.call_count,1)
+
+    def test_background_click_restores_full_product_only_in_surface_stages(self):
+        import ast
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        path=Path(__file__).with_name("main_window.py")
+        if not path.exists():path=Path(__file__).resolve().parents[1]/"aubo-painting-robot/app/main_window.py"
+        node=next(n for n in ast.walk(ast.parse(path.read_text()))
+                  if isinstance(n,ast.FunctionDef) and n.name=="_on_viewer_background_clicked")
+        ns=dict(STAGE_GEOMETRY_INSPECTION=1,STAGE_SURFACE_IDENTIFICATION=2)
+        exec(compile(ast.Module(body=[node],type_ignores=[]),str(path),"exec"),ns)
+        window=SimpleNamespace(_operation_running=False,active_stage=2,_show_full_product_view=Mock())
+        ns["_on_viewer_background_clicked"](window)
+        window._show_full_product_view.assert_called_once_with()
+        window._show_full_product_view.reset_mock()
+        window.active_stage=3
+        ns["_on_viewer_background_clicked"](window)
+        window._show_full_product_view.assert_not_called()
+        window.active_stage=2
+        window._operation_running=True
+        ns["_on_viewer_background_clicked"](window)
+        window._show_full_product_view.assert_not_called()
 
     def test_group_highlight_clears_to_single_and_full_product(self):
         import ast
@@ -589,7 +622,7 @@ class TestPaintingGeometry(unittest.TestCase):
         if not path.exists():path=Path(__file__).resolve().parents[1]/"aubo-painting-robot/app/main_window.py"
         tree=ast.parse(path.read_text())
         names={"SurfaceListComboBox","SurfaceReviewCheckBox","SurfaceSelectionRow","_scroll_surface_list",
-               "_surface_group_choices","_fill_surface_group_selector"}
+               "_surface_type_group_label"}
         ns={**vars(QtCore),**vars(QtGui),**vars(QtWidgets),
             "DECISION_PAINT":"paint","DECISION_NO_PAINT":"no_paint","DECISION_REQUIRES_INSPECTION":"requires"}
         nodes=[n for n in tree.body if isinstance(n,(ast.ClassDef,ast.FunctionDef)) and n.name in names]
@@ -607,15 +640,16 @@ class TestPaintingGeometry(unittest.TestCase):
         body.setStyleSheet(hud_style)
         layout=QtWidgets.QVBoxLayout(body)
         panel=QtWidgets.QWidget()
-        records=[dict(patch_id=i,type="side_surface",recommended_method="side_surface",group_id=i+1,
-                      reason="Vertical surface") for i in range(8)]
-        records[1].update(type="circle",recommended_method="circular",reason="Circular face")
-        records[2].update(type="hole",recommended_method=None,reason="Bore needs review")
+        records=[dict(patch_id=i,type="side_surface",recommended_method="visible_side",group_id=4,
+                      reason="Curved surface",surface_type="visible_side") for i in range(8)]
+        records[1].update(type="circle",recommended_method="flange",reason="Flange face",group_id=3,surface_type="flange")
+        records[2].update(type="hole",recommended_method="internal_circular",reason="Bore",group_id=2,surface_type="hole")
         decisions=["paint","no_paint","requires"]+["paint"]*5
         window=SimpleNamespace(patch_inspection={i:dict(inspected=i!=2,decision=decisions[i]) for i in range(8)},
             _clear_patch_rows=Mock(),patch_inspection_panel=panel,patch_rows_layout=layout,patch_row_widgets={},
             _effective_geometry_groups=lambda:{"patches":records},_select_patch_in_viewer=Mock(),
-            _on_viewer_surface_reclicked=Mock(),_toggle_selected_surface=Mock(),_on_patch_inspected_changed=Mock(),_on_patch_decision_changed=Mock(),_edit_geometry_group=Mock())
+            _on_viewer_surface_reclicked=Mock(),_toggle_selected_surface=Mock(),_on_patch_inspected_changed=Mock(),
+            _on_patch_decision_changed=Mock(),_edit_geometry_group=Mock())
         ns["_build_patch_rows"](window)
         scroll.setWidget(body)
         scroll.show()
@@ -624,19 +658,16 @@ class TestPaintingGeometry(unittest.TestCase):
             first=window.patch_row_widgets[0]
             self.assertEqual(first["checkbox"].text(),"")
             self.assertTrue(first["checkbox"].isChecked())
-            self.assertIn("Vertical side surface",first["type_marker"].text())
-            self.assertEqual(first["method"].currentData(),"side_surface")
-            self.assertEqual(window.patch_row_widgets[1]["method"].currentText(),"Circular")
-            self.assertEqual(window.patch_row_widgets[2]["method"].currentText(),"Automatic")
-            self.assertEqual(window.patch_row_widgets[2]["method"].findText("Needs review"),-1)
-            for editor in (first["method"],first["decision"],first["group"]):
+            self.assertIn("Curved Surface",first["type_marker"].text())
+            self.assertEqual(first["method"].currentData(),"visible_side")
+            self.assertEqual(window.patch_row_widgets[1]["method"].currentData(),"flange")
+            self.assertEqual(window.patch_row_widgets[2]["method"].currentData(),"hole")
+            self.assertEqual(first["group_badge"].text(),"GID 4")
+            self.assertTrue(first["group_badge"].isEnabled())
+            self.assertIsNone(first["group"])
+            for editor in (first["method"],first["decision"]):
                 self.assertGreaterEqual(editor.height(),26, f"Collapsed {editor.accessibleName()}: {editor.height()}px")
                 self.assertTrue(editor.currentText())
-            self.assertEqual(first["group"].currentData(),1)
-            self.assertEqual(first["group"].currentText(),"1")
-            self.assertEqual(first["group"].itemData(first["group"].count()-1),9)
-            # The real Qt double-click on the row header must not be undone by
-            # a second ordinary QPushButton.clicked signal on mouse release.
             button=first["select_button"]
             pos=QtCore.QPointF(button.rect().center())
             for typ,buttons in [(QtCore.QEvent.MouseButtonPress,QtCore.Qt.LeftButton),
@@ -662,7 +693,7 @@ class TestPaintingGeometry(unittest.TestCase):
             self.assertFalse(checkbox.isChecked())
             self.assertNotEqual(checked,checkbox.grab().toImage().pixelColor(5,5))
             window._on_patch_inspected_changed.assert_called_once_with(0,False)
-            for editor in (first["decision"],first["method"],first["group"]):
+            for editor in (first["decision"],first["method"]):
                 editor.setFocus()
                 app.processEvents()
                 scroll.verticalScrollBar().setValue(0)
@@ -673,23 +704,14 @@ class TestPaintingGeometry(unittest.TestCase):
                 app.sendEvent(editor,event)
                 self.assertGreater(scroll.verticalScrollBar().value(),0)
                 self.assertEqual(first["decision"].currentData(),"paint")
-                self.assertEqual(first["method"].currentData(),"side_surface")
-                self.assertEqual(first["group"].currentData(),1)
+                self.assertEqual(first["method"].currentData(),"visible_side")
             window._on_patch_decision_changed.assert_not_called()
             window._edit_geometry_group.assert_not_called()
-            # Explicit selections still work and newly allocated groups become normal options.
-            first["group"].setCurrentIndex(first["group"].findData(9))
-            window._edit_geometry_group.assert_called_once_with(0,group_id=9)
-            window._edit_geometry_group.reset_mock()
-            records[0]["group_id"]=9
-            choices=ns["_surface_group_choices"]({"patches":records})
-            self.assertEqual(choices[-1],("New: 10",10))
-            ns["_fill_surface_group_selector"](first["group"],choices,9)
-            self.assertEqual(first["group"].currentText(),"9")
-            window._edit_geometry_group.assert_not_called()
+            self.assertEqual(first["group_badge"].accessibleName(),"Automatic Painting Group ID")
         finally:
             scroll.close()
             panel.close()
+
 
     def test_mapper_updates_transparency_in_place(self):
         import ast

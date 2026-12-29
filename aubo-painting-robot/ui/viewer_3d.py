@@ -328,6 +328,7 @@ class ProductViewer(QWidget):
     pose_confirmed = Signal(dict)
     product_transform_changed = Signal(object)
     patch_selected = Signal(int)
+    surface_background_clicked = Signal()
     surface_reclicked = Signal(int)
     surface_shift_clicked = Signal(int)
     route_readiness_changed = Signal(bool)
@@ -12483,9 +12484,18 @@ class ProductViewer(QWidget):
             picker.InitializePickList()
             picker.AddPickList(self._pose_actor)
             picker.PickFromListOn()
-            if (pixel is None or not picker.Pick(pixel[0],pixel[1],0,self.plotter.renderer)
-                    or picker.GetActor()!=self._pose_actor):
+            if pixel is None:
                 self._last_surface_click=None
+                return
+            hit_product = bool(
+                picker.Pick(pixel[0],pixel[1],0,self.plotter.renderer)
+                and picker.GetActor() == self._pose_actor
+            )
+            if not hit_product:
+                self._last_surface_click=None
+                if (self.selected_patch_id is not None
+                        or getattr(self, "_selected_surface_group", None) is not None):
+                    self.surface_background_clicked.emit()
                 return
             patch_id=surface_click_patch(self.patch_labels,picker.GetCellId())
             if patch_id is None:

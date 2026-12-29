@@ -30,6 +30,7 @@ class GeometryInspectionClassificationTests(unittest.TestCase):
         record = result["patches"][0]
         self.assertEqual(record["type"], "side_surface")
         self.assertEqual(record["recommended_method"], DEFAULT_SURFACE)
+        self.assertEqual(record["group_id"], 4)
         self.assertEqual(DEFAULT_SURFACE, "visible_side")
 
     def test_inspection_catalogue_uses_only_the_four_surface_types(self):
@@ -38,6 +39,8 @@ class GeometryInspectionClassificationTests(unittest.TestCase):
             {"patch_id": 2, "type": "hole", "recommended_method": "internal_circular", "group_id": 2},
             {"patch_id": 3, "type": "circle", "recommended_method": "flange", "group_id": 3},
             {"patch_id": 4, "type": "side_surface", "recommended_method": "visible_side", "group_id": 4},
+            {"patch_id": 5, "type": "side_surface", "recommended_method": "visible_side", "group_id": 44},
+            {"patch_id": 6, "type": "hole", "recommended_method": "internal_helical", "group_id": 66},
         ]
         report = {
             "painting_geometry": {
@@ -50,6 +53,8 @@ class GeometryInspectionClassificationTests(unittest.TestCase):
                 "2": {"surface_type": "hole"},
                 "3": {"surface_type": "flange"},
                 "4": {"surface_type": "visible_side"},
+                "5": {"surface_type": "visible_side"},
+                "6": {"surface_type": "hole"},
             },
         }
 
@@ -61,11 +66,18 @@ class GeometryInspectionClassificationTests(unittest.TestCase):
         self.assertEqual(records[2]["surface_type"], "hole")
         self.assertEqual(records[3]["surface_type"], "flange")
         self.assertEqual(records[4]["surface_type"], "visible_side")
+        self.assertEqual(records[5]["surface_type"], "visible_side")
+        self.assertEqual(records[6]["surface_type"], "hole")
+        self.assertEqual(
+            {patch_id: record["group_id"] for patch_id, record in records.items()},
+            {1: 1, 2: 2, 3: 3, 4: 4, 5: 4, 6: 2},
+        )
+        self.assertEqual(result["group_count"], 4)
         self.assertEqual(
             [INSPECTION_TYPES[records[i]["type"]][0] for i in range(1, 5)],
             ["Large Opening", "Circular Bore", "Flange", "Curved Surface"],
         )
-        self.assertTrue(all(record["surface_type"] in SURFACES for record in records.values()))
+        self.assertTrue(all(record["surface_type"] in SURFACES for record in records.values() if record["type"] != "invalid"))
         self.assertNotIn("review", {record["type"] for record in records.values()})
 
     def test_small_bore_still_attaches_to_a_flange(self):
@@ -108,6 +120,7 @@ class GeometryInspectionClassificationTests(unittest.TestCase):
 
         self.assertEqual(record["surface_type"], DEFAULT_SURFACE)
         self.assertEqual(record["type"], "side_surface")
+        self.assertEqual(record["group_id"], 4)
         self.assertEqual(INSPECTION_TYPES[record["type"]][0], "Curved Surface")
 
 
