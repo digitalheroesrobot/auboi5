@@ -1,0 +1,44 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<robot name="aubo_robot">
+    
+    
+    
+    
+    
+    <group name="manipulator">
+        <chain base_link="base_link" tip_link="spray_nozzle_tcp" />
+    </group>
+    
+    <group_state name="up" group="manipulator">
+        <joint name="foreArm_joint" value="0" />
+        <joint name="shoulder_joint" value="0" />
+        <joint name="upperArm_joint" value="0" />
+        <joint name="wrist1_joint" value="0" />
+        <joint name="wrist2_joint" value="0" />
+        <joint name="wrist3_joint" value="0" />
+    </group_state>
+    <group_state name="home" group="manipulator">
+        <joint name="foreArm_joint" value="1.236" />
+        <joint name="shoulder_joint" value="0" />
+        <joint name="upperArm_joint" value="-0.0334" />
+        <joint name="wrist1_joint" value="-0.3675" />
+        <joint name="wrist2_joint" value="1.5701" />
+        <joint name="wrist3_joint" value="0" />
+    </group_state>
+    
+    
+    
+    <disable_collisions link1="base_link" link2="shoulder_Link" reason="Adjacent" />
+    <disable_collisions link1="base_link" link2="upperArm_Link" reason="Never" />
+    <disable_collisions link1="ee_link" link2="wrist1_Link" reason="Never" />
+    <disable_collisions link1="ee_link" link2="wrist2_Link" reason="Never" />
+    <disable_collisions link1="ee_link" link2="wrist3_Link" reason="Adjacent" />
+    <disable_collisions link1="foreArm_Link" link2="upperArm_Link" reason="Adjacent" />
+    <disable_collisions link1="foreArm_Link" link2="wrist1_Link" reason="Adjacent" />
+    <disable_collisions link1="shoulder_Link" link2="upperArm_Link" reason="Adjacent" />
+    <disable_collisions link1="shoulder_Link" link2="wrist1_Link" reason="Never" />
+    <disable_collisions link1="wrist1_Link" link2="wrist2_Link" reason="Adjacent" />
+    <disable_collisions link1="wrist1_Link" link2="wrist3_Link" reason="Never" />
+    <disable_collisions link1="wrist2_Link" link2="wrist3_Link" reason="Adjacent" />
+    <disable_collisions link1="wrist3_Link" link2="spray_link" reason="Adjacent" />
+    <disable_collisions link1="ee_link" link2="spray_link" reason="Never" /></robot>
