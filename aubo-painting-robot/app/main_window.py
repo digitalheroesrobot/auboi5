@@ -7812,7 +7812,6 @@ class MainWindow(QMainWindow):
                 SideScope(context,result,self).exec()
                 self.status_bar.showMessage("F · Through 6-9 · Simulation only",15000)
                 return
-            # Keep the full target set separately; it is never a motion route.
             from ui.standard_target_preview import StandardTargetPreview
             dialog=StandardTargetPreview(context["vertices"],context["faces"],context["product"],
                 context["camera"],context["robot"],result,self)
