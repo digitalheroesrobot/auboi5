@@ -12,6 +12,21 @@ from core.side_replay import paint_summary
 
 
 class CircularExport(unittest.TestCase):
+    def test_atxx_descending_starts_at_right_edge(self):
+        v,f,labels=flange_mesh()
+        routes=circular_routes(v,f,labels,labels==1,{1},{1:"flange"},
+                               dict(PROFILE,standoff_mm=100.),5.,Event(),lambda _:None)
+        pose=np.eye(4)
+        pose[:3,3]=[.1,.45,.25]
+        base=np.eye(4)
+        base[0,3]=.9
+        motion=dict(workspace_x_min_m=0.,workspace_x_max_m=.95,
+                    workspace_conveyor_speed_mm_s=30.,atxx_descending=True)
+        path=next(schedules(guide_curve(routes),pose,base,(motion,80.,250.),fixture(),
+                            (np.full(6,2.5),np.full(6,3.)),lambda:None,lambda _:None))
+        self.assertAlmostEqual(path["origin_x_mm"][-1],950.)
+        self.assertEqual(conveyor(path,pose,motion),30.)
+
     def test_moving_rings(self):
         for distance in (50.,100.,200.):
             with self.subTest(distance=distance):

@@ -13,8 +13,12 @@ class InspectionFiles(QDialog):
         self.setWindowTitle("ATXX · Group trajectories")
         self.files = {}
         grid = QGridLayout(self)
+        policy = "ATXX rechecks saved paths, then plans the other groups in free intervals."
+        if "visible_side" in kinds and kinds.intersection({"hole","flange"}):
+            policy = ("Search before the side start toward X = 0. Hole first, then flange in free gaps.\n"
+                      "AT5 checks transfers in execution order.")
         grid.addWidget(QLabel("Optional NPZ per group. Saved paths keep their X interval and timing.\n"
-                              "ATXX rechecks them first, then plans the other groups in free intervals."),0,0,1,4)
+                              + policy),0,0,1,4)
         for row, kind in enumerate(GROUP, 1):
             if kind not in kinds:
                 continue

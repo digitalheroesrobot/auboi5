@@ -194,6 +194,8 @@ def _candidate(ctx, robot, job, root, event, progress):
     key, kind, (lo, hi), mask, (selected, views) = job
     motion, requested, maximum = ctx["vertical_config"]
     motion = dict(motion, workspace_x_min_m=lo/1000, workspace_x_max_m=hi/1000)
+    if ctx.get("atxx_descending") and kind in ("hole","flange"):
+        motion["atxx_descending"] = True
     local = dict(ctx, vertical_config=(motion, requested, maximum))
 
     def report(line):

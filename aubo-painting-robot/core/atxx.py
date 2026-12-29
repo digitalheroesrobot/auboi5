@@ -86,8 +86,87 @@ def windows(bank, lo, hi):
             yield {k: v[i] for k, v in repairs.items() if i < len(v)}
 
 
-def free_windows(bank, fixed, lo, hi):
+def _gaps(lo, hi, occupied):
+    """Return vacant intervals in descending X order."""
+    right = hi
+    for c in sorted(occupied, key=lambda c:c["start_mm"], reverse=True):
+        if c["start_mm"] >= right:
+            continue
+        if c["end_mm"] < right:
+            yield max(lo, c["end_mm"]), right
+        right = max(lo, c["start_mm"])
+        if right <= lo:
+            return
+    if lo < right:
+        yield lo, right
+
+
+def before_side(bank, fixed, lo, hi, speed):
+    """Lock the side, then search holes before allocating the flange."""
+    if not set(fixed) <= bank.keys():
+        raise ValueError("NPZ supplied for an unselected or absorbed group")
+    if fixed:
+        yield {k:(lo,hi) for k in fixed}
+    locked = sorted((bank[k][0] for k in fixed), key=lambda c:c["start_mm"])
+    if any(a["end_mm"] >= b["start_mm"] for a,b in zip(locked,locked[1:])):
+        raise ValueError("Fixed NPZ groups overlap or touch. Clear one inspection.")
+    lower = max(0.,lo)
+    circles = ("hole","flange")
+    for k in circles:
+        if k in fixed and bank[k][0]["start_mm"] < lower:
+            raise ValueError(f"Fixed {k} starts below the ATXX lower X bound")
+    if "visible_side" not in fixed:
+        minimum = max([lower]+[bank[k][0]["end_mm"] for k in circles if k in fixed])
+        if minimum >= hi:
+            raise ValueError("No room for the side after the fixed circular groups")
+        for batch in windows({"visible_side":bank["visible_side"]}, minimum, hi):
+            yield batch
+            if bank["visible_side"]:
+                break
+    if not bank["visible_side"]:
+        return
+    side = bank["visible_side"][0]
+    upper = side["start_mm"]
+    if any(bank[k][0]["end_mm"] >= upper for k in circles if k in fixed):
+        raise ValueError("Fixed hole and flange must finish before the side starts")
+    missing = [k for k in (*circles,"large_opening") if k in bank and k not in fixed]
+    if lower >= upper and any(k in circles for k in missing):
+        raise ValueError("No available X range between zero and the side start")
+
+    def place(index, occupied):
+        if index == len(missing):
+            return
+        kind = missing[index]
+        start, end = (lower,upper) if kind in circles else (lo,hi)
+        gaps = list(_gaps(start,end,occupied))
+        # The first half-second is a search preference only. Also try tight
+        # windows and larger transfer allowances. AT5 certifies actual motion.
+        for step in range(12):
+            for a,b in gaps:
+                width = b-a
+                offset = min(.5*speed, .05*width)
+                if step == 11:
+                    left,right = a,b
+                else:
+                    left = a + (offset if a > start else 0.)
+                    right = b - offset - step*(width-2*offset)/11
+                if right <= left:
+                    continue
+                if bank[kind] and right-left < min(c["end_mm"]-c["start_mm"] for c in bank[kind])-1e-5:
+                    continue
+                prior = len(bank[kind])
+                yield {kind:(left,right)}
+                for choice in bank[kind][prior:]:
+                    yield from place(index+1, occupied+[choice])
+
+    yield from place(0, locked if "visible_side" in fixed else locked+[side])
+
+
+def free_windows(bank, fixed, lo, hi, speed=30.):
     """Validate fixed groups once. Interleave searches over disjoint free gaps."""
+    if "visible_side" in bank and ("hole" in bank or "flange" in bank):
+        yield from before_side(bank, fixed, lo, hi, speed)
+        return
     if not fixed:
         yield from windows(bank, lo, hi)
         return
@@ -170,6 +249,9 @@ def generate(ctx, robot, mask, parent, cancel, progress):
             lo < hi and speed > 0 and 0 < requested <= maximum):
         raise ValueError("Invalid workspace or speed settings")
     work = station.tasks(ctx, robot, mask, stop)
+    if "visible_side" in work and ("hole" in work or "flange" in work):
+        ctx = dict(ctx, atxx_descending=True)
+        progress("ATXX · side first · hole then flange · decreasing X toward zero")
     if "hole" in work:
         selected, views = work["hole"]
         views.update({p:v for p,v in (ctx.get("bore_views") or {}).items() if p in selected})
@@ -202,7 +284,7 @@ def generate(ctx, robot, mask, parent, cancel, progress):
         try:
             from core import atxx_saved
             fixed = ctx.get("atxx_files") or {}
-            for wave, batch in enumerate(free_windows(bank, fixed, lo, hi)):
+            for wave, batch in enumerate(free_windows(bank, fixed, lo, hi, speed)):
                 stop()
                 for kind, bounds in batch.items():
                     token = (kind, *np.round(bounds, 5))

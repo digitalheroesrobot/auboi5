@@ -12,20 +12,40 @@ from core.atxx_saved import read_path
 
 
 class FixedWindows(TestCase):
-    def test_side_once_then_two_free_windows(self):
+    def test_side_then_hole_then_flange_in_both_gaps(self):
         bank = dict(visible_side=[],hole=[],flange=[])
-        batches = free_windows(bank, {"visible_side":"side.npz"}, 0., 5100.)
-        self.assertEqual(next(batches), {"visible_side":(0.,5100.)})
+        batches = free_windows(bank, {"visible_side":"side.npz"}, -50., 5100.)
+        self.assertEqual(next(batches), {"visible_side":(-50.,5100.)})
         bank["visible_side"].append(dict(start_mm=937.81,end_mm=1831.2))
-        first = next(batches)
-        second = next(batches)
-        self.assertEqual(second,dict.fromkeys(("flange","hole"),(1831.2,5100.)))
-        self.assertEqual(first,dict.fromkeys(("flange","hole"),(0.,937.81)))
+        self.assertEqual(next(batches), {"hole":(0.,922.81)})
         bank["hole"].append(dict(method="hole",start_mm=500.,end_mm=700.))
+        self.assertGreater(next(batches)["flange"][0],700.)
+        self.assertLess(next(batches)["flange"][1],500.)
+        retried = False
         for batch in batches:
             self.assertNotIn("visible_side",batch)
-            for lo,hi in batch.values():
-                self.assertTrue(lo < hi and (hi<=937.81 or lo>=1831.2))
+            for kind,(lo,hi) in batch.items():
+                self.assertTrue(0 <= lo < hi <= 937.81)
+                if kind=="flange":
+                    self.assertTrue(hi<=500 or lo>=700)
+                elif hi < 922.81:
+                    retried = True
+        self.assertTrue(retried)
+
+    def test_fresh_side_first_and_no_flange_if_hole_fails(self):
+        bank = dict(visible_side=[],hole=[],flange=[])
+        batches = free_windows(bank, {}, 120., 5100.)
+        self.assertEqual(next(batches), {"visible_side":(120.,5100.)})
+        bank["visible_side"].append(dict(start_mm=930.,end_mm=1700.))
+        for batch in batches:
+            self.assertEqual(set(batch), {"hole"})
+            self.assertTrue(120. <= batch["hole"][0] < batch["hole"][1] <= 930.)
+
+    def test_fixed_flange_after_side_is_rejected(self):
+        bank = dict(visible_side=[dict(start_mm=300.,end_mm=500.)],
+                    flange=[dict(start_mm=600.,end_mm=700.)])
+        with self.assertRaisesRegex(ValueError,"before the side"):
+            list(free_windows(bank,bank,0.,1000.))
 
     def test_locked_groups_cannot_overlap_or_touch(self):
         for start in (9.,10.):

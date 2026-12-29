@@ -89,7 +89,13 @@ def schedules(curve,product,base,config,model,limits,stop,progress,meter=None,*,
     # Centre the actual TCP envelope on the shoulder, then try nearby stations.
     _,display,_=sampler(curve,product,duration)
     centre=1000*(base[0,3]+product[0,3])-(display[:,0].max()+display[:,0].min())/2
-    for offset in OFFSETS:
+    descending = motion.get("atxx_descending", False)
+    offsets = OFFSETS
+    if descending:
+        # Include the leftmost feasible start even for very short windows.
+        span = max(0., hi-lo-duration*speed)
+        offsets = tuple(dict.fromkeys(-min(span,d) for d in (0.,25.,50.,100.,150.,225.,span)))
+    for offset in offsets:
         stop()
         for roll in (meter.rolls(ROLLS) if meter else ROLLS):
             if meter:meter.begin(f"{name} X offset {offset:.0f} mm · roll {roll}°")
@@ -100,7 +106,8 @@ def schedules(curve,product,base,config,model,limits,stop,progress,meter=None,*,
                     break
                 owners=[]
                 elapsed,display,frames=sampler(curve,product,dt,**({"owners":owners} if hole else {}))
-                start=np.clip(centre+offset-speed*dt/2,lo,hi-speed*dt)
+                start=(max(lo,hi-speed*dt+offset) if descending else
+                       np.clip(centre+offset-speed*dt/2,lo,hi-speed*dt))
                 x=start+speed*elapsed
                 world=display.copy()
                 world[:,0]+=x-product[0,3]*1000
