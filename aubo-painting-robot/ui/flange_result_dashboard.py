@@ -5,8 +5,7 @@ from pyvistaqt import QtInteractor
 from PySide6.QtCore import Qt, QRectF
 from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
-    QWidget, QFrame, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel,
-    QTabWidget, QPlainTextEdit, QSizePolicy,
+    QWidget, QFrame, QVBoxLayout, QHBoxLayout, QLabel, QSizePolicy,
 )
 
 from core.standard_waypoints import preview_world_points
@@ -25,7 +24,7 @@ def trajectory_segment_profile(path):
         return np.empty(0, dtype=float), np.empty(0, dtype=float)
     dt = np.diff(clock)
     distance = np.linalg.norm(np.diff(points, axis=0), axis=1)
-    segment_x = 0.5 * (x_positions[:-1] + x_positions[1:])
+    segment_x = 0.5 * (x_positions[:-1] + x_positions[1:]) / 1000.0
     valid = (dt > 1e-9) & np.isfinite(distance) & np.isfinite(segment_x)
     return segment_x[valid], distance[valid] / dt[valid]
 
@@ -133,8 +132,8 @@ class SegmentSpeedGraph(QWidget):
         width, height = max(10.0, right - left), max(10.0, bottom - top)
         x_min, x_max = float(np.min(self.x_positions)), float(np.max(self.x_positions))
         if x_max - x_min < 1e-9:
-            x_min -= 0.5
-            x_max += 0.5
+            x_min -= 0.0005
+            x_max += 0.0005
         maximum = max(5.0, float(np.max(self.speeds)) * 1.18)
         maximum = float(np.ceil(maximum / 5.0) * 5.0)
 
@@ -156,7 +155,7 @@ class SegmentSpeedGraph(QWidget):
             painter.drawLine(int(x), int(top), int(x), int(bottom))
             painter.setPen(QColor("#b8c8d1"))
             painter.drawText(QRectF(x - 34, bottom + 5, 68, 17),
-                             Qt.AlignHCenter | Qt.AlignTop, f"{value:.1f}")
+                             Qt.AlignHCenter | Qt.AlignTop, f"{value:.4f}")
 
         coords = [
             (left + width * (float(x) - x_min) / (x_max - x_min),
@@ -191,7 +190,7 @@ class SegmentSpeedGraph(QWidget):
         painter.setPen(QColor("#dce8ee"))
         painter.setFont(QFont("DejaVu Sans", 8, QFont.Bold))
         painter.drawText(QRectF(left, self.height() - 19, width, 16),
-                         Qt.AlignCenter, "PRODUCT X POSITION (mm)")
+                         Qt.AlignCenter, "X POSITION (m)")
         painter.save()
         painter.translate(14, top + height / 2.0)
         painter.rotate(-90)
@@ -232,18 +231,6 @@ class FlangeResultDashboard(QWidget):
         self.plot = None
         self.replay_stage_label = None
         self._build()
-
-    @staticmethod
-    def _state(value):
-        return "PASS" if value is True else "FAIL" if value is False else "NOT CHECKED"
-
-    @staticmethod
-    def _badge(text, value):
-        badge = QLabel(text)
-        badge.setObjectName("PassBadge" if value is True else
-                            "FailBadge" if value is False else "NeutralBadge")
-        badge.setAlignment(Qt.AlignCenter)
-        return badge
 
     @staticmethod
     def _panel(title, icon=""):
@@ -298,91 +285,33 @@ class FlangeResultDashboard(QWidget):
             QLabel#MetricValue { color:#f4fbff; font-size:24px; font-weight:800; }
             QLabel#PanelTitle { color:#f0f8fb; font-size:14px; font-weight:800;
                                 padding-bottom:5px; border-bottom:1px solid #294b5b; }
-            QLabel#HeaderTitle { color:#f5fbff; font-size:22px; font-weight:800; }
-            QLabel#HeaderSubtitle { color:#aebfc9; font-size:11px; }
-            QLabel#MetaLine { color:#d2e0e6; font-size:11px; padding:2px 4px; }
-            QLabel#PassBadge { color:#a6ffc4; background:#103b2b; border:1px solid #31c878;
-                               border-radius:8px; padding:7px 10px; font-weight:800; }
-            QLabel#FailBadge { color:#ffc0bd; background:#482323; border:1px solid #e35b57;
-                               border-radius:8px; padding:7px 10px; font-weight:800; }
-            QLabel#NeutralBadge { color:#c0ced5; background:#1a2a34; border:1px solid #536875;
-                                  border-radius:8px; padding:7px 10px; font-weight:700; }
-            QTabWidget::pane { border:1px solid #294c5d; border-radius:8px; background:#0a1923; }
-            QTabBar::tab { background:#10232e; color:#c5d4dc; padding:9px 15px;
-                           border:1px solid #294c5d; border-bottom:0; }
-            QTabBar::tab:selected { background:#123b46; color:#f3ffff; font-weight:800; }
-            QPlainTextEdit { background:#091721; color:#d9e6eb; border:1px solid #294c5d;
-                             border-radius:7px; font-size:11px; padding:8px; }
-        """)
+        """)        """)
         root = QVBoxLayout(self)
         root.setContentsMargins(12, 8, 12, 10)
         root.setSpacing(8)
 
-        header = QHBoxLayout()
-        mark = QLabel("◉")
-        mark.setStyleSheet("color:#72d9e7;font-size:34px;font-weight:800;")
-        mark.setFixedWidth(48)
-        title_col = QVBoxLayout()
-        title = QLabel("Flange Painting")
-        title.setObjectName("HeaderTitle")
-        subtitle = QLabel("Painting Simulation · Automatic Trajectory (Post-Generation Result)")
-        subtitle.setObjectName("HeaderSubtitle")
-        title_col.addWidget(title)
-        title_col.addWidget(subtitle)
-        header.addWidget(mark)
-        header.addLayout(title_col, 1)
-        badges = QHBoxLayout()
-        badges.setSpacing(6)
-        raw_at2 = self.report.get("at2_passed")
-        at2 = None if raw_at2 is None else bool(raw_at2)
-        at3 = bool(self.report["at3_samples"]) if "at3_samples" in self.report else None
-        raw_at4 = self.stages.get("6-9")
-        at4 = bool(raw_at4) if raw_at4 is not None else ("at4" in self.data)
-        badges.addWidget(self._badge("AT2  " + self._state(at2), at2))
-        badges.addWidget(self._badge("AT3  " + self._state(at3), at3))
-        badges.addWidget(self._badge("AT4 + RViz  " + self._state(at4), at4))
-        spray_on = np.asarray(self.path.get("spray_on", []), dtype=bool)
-        spray_ok = bool(len(spray_on) and np.all(spray_on))
-        badges.addWidget(self._badge("SPRAY ON  ·  THROUGHOUT", spray_ok))
-        header.addLayout(badges)
-        root.addLayout(header)
-
+        time_values = np.asarray(self.path.get("time_s", []), dtype=float)
         time_values = np.asarray(self.path.get("time_s", []), dtype=float)
         x_values = np.asarray(self.path.get("origin_x_mm", []), dtype=float)
         conveyor = float(self.data.get("motion", {}).get("workspace_conveyor_speed_mm_s", 0.0))
-        start_x = float(x_values[0]) if len(x_values) else 0.0
-        end_x = float(x_values[-1]) if len(x_values) else 0.0
+        start_x = float(x_values[0]) / 1000.0 if len(x_values) else 0.0
+        end_x = float(x_values[-1]) / 1000.0 if len(x_values) else 0.0
         duration = max(0.0, float(time_values[-1] - time_values[0])) if len(time_values) > 1 else 0.0
         metrics = QHBoxLayout()
         metrics.setSpacing(8)
         metrics.addWidget(self._metric_card("⛓", "CONVEYOR SPEED", f"{conveyor:.2f} mm/s", "#25d6e7"), 1)
-        metrics.addWidget(self._metric_card("➜", "START X · TRAJECTORY", f"{start_x:.1f} mm", "#eaf5fb"), 1)
-        metrics.addWidget(self._metric_card("➜", "END X · TRAJECTORY", f"{end_x:.1f} mm", "#eaf5fb"), 1)
+        metrics.addWidget(self._metric_card("➜", "START X", f"{start_x:.4f} m", "#eaf5fb"), 1)
+        metrics.addWidget(self._metric_card("➜", "END X", f"{end_x:.4f} m", "#eaf5fb"), 1)
         metrics.addWidget(self._metric_card("◷", "TOTAL EXECUTION TIME", f"{duration:.3f} s", "#ffcf38"), 1)
         root.addLayout(metrics)
 
-        meta = []
-        meta.append(f"Candidates: <b>{len(self.data.get('attempts', []))}</b>")
-        if self.data.get("bolt_openings"):
-            crossings = int(np.count_nonzero(self.path.get("opening_crossing", [])))
-            meta.append(f"Bolt openings verified: <b>{int(self.data['bolt_openings'])} / {crossings} poses</b>")
-        if "timing_before_s" in self.data and "timing_after_s" in self.data:
-            before, after = float(self.data["timing_before_s"]), float(self.data["timing_after_s"])
-            change = 100.0 * (after / before - 1.0) if before > 0 else 0.0
-            meta.append(f"Validated time: <b>{before:.3f} → {after:.3f} s</b> "
-                        f"<span style='color:#45e487;font-weight:800'>({change:.1f}%)</span>")
-        self.meta_label = QLabel("　 |　 ".join(meta))
-        self.meta_label.setObjectName("MetaLine")
-        self.meta_label.setTextFormat(Qt.RichText)
-        root.addWidget(self.meta_label)
-
-        tabs = QTabWidget()
+        overview = QWidget()
         overview = QWidget()
         overview_row = QHBoxLayout(overview)
         overview_row.setContentsMargins(5, 7, 5, 5)
         overview_row.setSpacing(9)
 
-        viewer_panel, viewer_layout = self._panel("Trajectory & Coverage", "⬡")
+        viewer_panel, viewer_layout = self._panel("Trajectory", "⬡")
         viewer_panel.setMinimumWidth(500)
         self.plot = QtInteractor(viewer_panel)
         self.plot.set_background("#ffffff")
@@ -400,7 +329,7 @@ class FlangeResultDashboard(QWidget):
         painted_area = min(selected_area, raw_painted_area) if selected_area > 0 else 0.0
         missed_area = max(0.0, selected_area - painted_area)
         coverage = 100.0 * painted_area / selected_area if selected_area > 1e-9 else 0.0
-        coverage_panel, coverage_layout = self._panel("Paintable Coverage · Selected Surface", "◔")
+        coverage_panel, coverage_layout = self._panel("Coverage", "◔")
         coverage_body = QHBoxLayout()
         coverage_body.setSpacing(12)
         pie = CoveragePieChart(painted_area, missed_area)
@@ -433,7 +362,7 @@ class FlangeResultDashboard(QWidget):
         coverage_layout.addLayout(coverage_body, 1)
         right_layout.addWidget(coverage_panel, 4)
 
-        speed_panel, speed_layout = self._panel("Trajectory Speed · By Product X Position", "⌁")
+        speed_panel, speed_layout = self._panel("Speed by X Position", "⌁")
         speed_body = QHBoxLayout()
         speed_body.setSpacing(10)
         self.speed_graph = SegmentSpeedGraph(self.speed_x_positions, self.speeds)
@@ -445,21 +374,17 @@ class FlangeResultDashboard(QWidget):
         readout_layout = QVBoxLayout(selected_readout)
         readout_layout.setContentsMargins(10, 12, 10, 12)
         readout_layout.setSpacing(8)
-        readout_title = QLabel("SELECTED POSITION")
+        readout_title = QLabel("X POSITION")
         readout_title.setStyleSheet("color:#9fb4be;font-size:10px;font-weight:800;")
-        self.selected_speed_x = QLabel("— mm")
+        self.selected_speed_x = QLabel("— m")
         self.selected_speed_x.setStyleSheet("color:#f4fbff;font-size:20px;font-weight:800;")
         self.selected_speed_value = QLabel("— mm/s")
         self.selected_speed_value.setStyleSheet("color:#13d6d1;font-size:22px;font-weight:800;")
-        self.selected_speed_segment = QLabel("Click graph")
-        self.selected_speed_segment.setWordWrap(True)
-        self.selected_speed_segment.setStyleSheet("color:#9fb4be;font-size:10px;")
         readout_layout.addWidget(readout_title)
         readout_layout.addWidget(self.selected_speed_x)
-        readout_layout.addWidget(QLabel("TCP SPEED"))
+        readout_layout.addWidget(QLabel("SPEED"))
         readout_layout.addWidget(self.selected_speed_value)
         readout_layout.addStretch(1)
-        readout_layout.addWidget(self.selected_speed_segment)
         speed_body.addWidget(selected_readout)
         speed_layout.addLayout(speed_body, 1)
         self.speed_graph.on_selection = self._update_speed_selection
@@ -475,130 +400,14 @@ class FlangeResultDashboard(QWidget):
         right_layout.addWidget(speed_panel, 4)
 
         overview_row.addWidget(right, 10)
-        tabs.addTab(overview, "⬡  TRAJECTORY & COVERAGE")
 
-        summary_page = QWidget()
-        summary_layout = QGridLayout(summary_page)
-        summary_layout.setContentsMargins(20, 18, 20, 18)
-        summary_layout.setHorizontalSpacing(12)
-        summary_layout.setVerticalSpacing(12)
-        summary_heading = QLabel("TRAJECTORY & PROCESS SUMMARY")
-        summary_heading.setStyleSheet("color:#f2f8fa;font-size:20px;font-weight:800;padding:4px;")
-        summary_layout.addWidget(summary_heading, 0, 0, 1, 3)
-        window = (f"{time_values[0]:.3f} → {time_values[-1]:.3f} s"
-                  if len(time_values) else "—")
-        selected_faces = np.asarray(self.data.get("selected_surface_ids", []))
-        selected_face_count = int(selected_faces.size)
-        spray_flags = np.asarray(self.path.get("spray_on", []), dtype=bool)
-        spray_state = "SPRAY ON THROUGHOUT" if len(spray_flags) and np.all(spray_flags) else "CHECK SPRAY FLAGS"
-        if "timing_before_s" in self.data and "timing_after_s" in self.data:
-            before = float(self.data["timing_before_s"])
-            after = float(self.data["timing_after_s"])
-            reduction = 100.0 * (1.0 - after / before) if before > 1e-9 else 0.0
-            validated_time = f"{before:.3f} → {after:.3f} s ({reduction:.1f}% shorter)"
-        else:
-            validated_time = "Not separately retimed"
-        summary_items = [
-            ("◉", "TRAJECTORY TYPE", "Circular trajectory", "#25d6e7"),
-            ("▱", "SELECTED SURFACE", f"{selected_face_count:,} selected faces", "#a9c8d8"),
-            ("◎", "RINGS", str(self.data.get("rings", "—")), "#e9c95a"),
-            ("↕", "SPRAYER STANDOFF", f"{float(self.data.get('standoff_mm', 0.0)):.2f} mm", "#a9c8d8"),
-            ("⌁", "TRAJECTORY POSES", f"{len(time_values):,}", "#25d6e7"),
-            ("↔", "PRODUCT X WINDOW", f"{start_x:.1f} → {end_x:.1f} mm", "#e9c95a"),
-            ("◷", "TRAJECTORY TIME WINDOW", window, "#a9c8d8"),
-            ("◷", "TOTAL EXECUTION TIME", f"{duration:.3f} s", "#ffcf38"),
-            ("⛓", "CONVEYOR SPEED", f"{conveyor:.2f} mm/s", "#25d6e7"),
-            ("▣", "ROBOT", str(self.data.get("robot_name", "—")), "#a9c8d8"),
-            ("⌕", "IK CANDIDATES", f"{len(self.data.get('attempts', [])):,}", "#a9c8d8"),
-            ("◉", "BOLT OPENINGS", str(self.data.get("bolt_openings", "—")), "#a9c8cb"),
-            ("✓", "VALIDATED TIME", validated_time, "#45e487"),
-            ("●", "SPRAY STATE", spray_state, "#45e487" if spray_state == "SPRAY ON THROUGHOUT" else "#ffcf38"),
-        ]
-        for index, (icon, label_text, value_text, accent) in enumerate(summary_items):
-            card = self._metric_card(icon, label_text, value_text, accent)
-            card.setMinimumHeight(82)
-            summary_layout.addWidget(card, 1 + index // 3, index % 3)
-        summary_layout.setRowStretch(6, 1)
-        tabs.addTab(summary_page, "▤  TRAJECTORY & PROCESS SUMMARY")
-        diagnostics = QWidget()
-        diagnostics_layout = QVBoxLayout(diagnostics)
-        diagnostics_layout.setContentsMargins(8, 8, 8, 8)
-        raw_at2 = self.report.get("at2_passed")
-        at2_state = None if raw_at2 is None else bool(raw_at2)
-        at3_state = bool(self.report["at3_samples"]) if "at3_samples" in self.report else None
-        raw_at4 = self.stages.get("6-9")
-        at4_state = bool(raw_at4) if raw_at4 is not None else ("at4" in self.data)
-        self.replay_stage_label = QLabel(
-            "AT2 · " + self._state(at2_state) +
-            "　　 AT3 · " + self._state(at3_state) +
-            "　　 AT4 + RViz · " + self._state(at4_state) +
-            ("　　 Replay files READY TO EXPORT" if self.at4_passed else "　　 Replay export BLOCKED")
-        )
-        self.replay_stage_label.setWordWrap(True)
-        self.replay_stage_label.setStyleSheet("padding:10px;border:1px solid #385768;border-radius:7px;font-weight:800;color:#dceaf0;")
-        diagnostics_layout.addWidget(self.replay_stage_label)
-        details = QPlainTextEdit()
-        details.setReadOnly(True)
-        details.setPlainText(self._diagnostic_text())
-        diagnostics_layout.addWidget(details, 1)
-        tabs.addTab(diagnostics, "⌁  IK, COLLISION & TIMING CHECKS")
+        root.addWidget(overview, 1)
         root.addWidget(tabs, 1)
         self._draw_scene()
 
     def _update_speed_selection(self, x_position, speed, index):
-        self.selected_speed_x.setText(f"{x_position:,.1f} mm")
+        self.selected_speed_x.setText(f"{x_position:,.4f} m")
         self.selected_speed_value.setText(f"{speed:,.2f} mm/s")
-        self.selected_speed_segment.setText(f"Segment {index + 1:,} · nearest sampled X position")
-
-    def _diagnostic_text(self):
-        lines = [
-            "FLANGE · AUTOMATIC TRAJECTORY VALIDATION",
-            f"Robot: {self.data.get('robot_name', '—')}",
-            f"Candidates: {len(self.data.get('attempts', []))}",
-            f"Conveyor: {float(self.data.get('motion', {}).get('workspace_conveyor_speed_mm_s', 0.0)):.3f} mm/s",
-            f"Sampled guide coverage: {float(self.data.get('sampled_coverage_percent', 0.0)):.4f}%",
-            f"Painted / selected area: {float(self.data.get('represented_area_mm2', 0.0)):.4f} / "
-            f"{float(self.data.get('selected_area_mm2', 0.0)):.4f} mm²",
-        ]
-        for key in ("at2_passed", "at3_samples", "peak_step_deg", "margin_deg",
-                    "velocity_ratio", "acceleration_ratio", "conveyor_mm_s",
-                    "collision_cause", "checked_samples", "total_samples",
-                    "first_break", "error", "replay_error", "scene"):
-            if key in self.report:
-                lines.append(f"{key}: {self.report[key]}")
-        lines.append("")
-        lines.append("STAGE STATUS")
-        lines.extend(f"{key}: {self._state(value)}" for key, value in sorted(self.stages.items()))
-        lines.append("")
-        lines.append("SEARCH ATTEMPTS")
-        for index, attempt in enumerate(self.data.get("attempts", []), 1):
-            lines.append(f"{index}. {attempt}")
-        if self.data.get("reason"):
-            lines.extend(["", "RESULT NOTE", str(self.data["reason"])])
-        if "timing_before_s" in self.data and "timing_after_s" in self.data:
-            lines.append(f"Validated time: {self.data['timing_before_s']:.6f} → "
-                         f"{self.data['timing_after_s']:.6f} s")
-        if "at4" in self.data:
-            lines.extend(["", "AT4 PAINT SUMMARY", str(self.data["at4"].get("paint_summary", ""))])
-        lines.extend(["", "SIMULATION / INSPECTION ONLY",
-                      "This dashboard does not authorize hardware execution."])
-        return "\n".join(lines)
-
-    def _add_direction_glyphs(self, origins, directions, color, length, count=16):
-        origins = np.asarray(origins, dtype=float)
-        directions = np.asarray(directions, dtype=float)
-        if origins.ndim != 2 or directions.shape != origins.shape or len(origins) < 2:
-            return
-        norms = np.linalg.norm(directions, axis=1)
-        valid = np.isfinite(origins).all(axis=1) & np.isfinite(directions).all(axis=1) & (norms > 1e-9)
-        ids = np.flatnonzero(valid)
-        if not len(ids):
-            return
-        ids = ids[np.linspace(0, len(ids) - 1, min(count, len(ids)), dtype=int)]
-        cloud = pv.PolyData(origins[ids])
-        cloud["direction"] = directions[ids] / norms[ids, None]
-        glyph = cloud.glyph(orient="direction", scale=False, factor=float(length), geom=pv.Arrow())
-        self.plot.add_mesh(glyph, color=color, lighting=True)
 
     def _draw_scene(self):
         vertices = np.asarray(self.ctx["vertices"], dtype=float)
