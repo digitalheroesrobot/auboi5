@@ -89,6 +89,12 @@ class _GroupPanel:
         self.targets_label.setStyleSheet("color: palette(mid);")
         layout.addWidget(self.targets_label)
 
+        self.group_log = QPlainTextEdit()
+        self.group_log.setReadOnly(True)
+        self.group_log.document().setMaximumBlockCount(5)
+        self.group_log.setMaximumHeight(58)
+        layout.addWidget(self.group_log)
+
     def _pause(self, now):
         if self.running_since is not None:
             self.elapsed_accum += max(0.0, now - self.running_since)
@@ -138,6 +144,8 @@ class _GroupPanel:
 
         message = str(event.get("message", ""))
         self.detail.setText(message or "Working…")
+        if message:
+            self.group_log.appendPlainText(message)
         self.last_stage = event.get("stage", self.last_stage)
 
         if "remaining_s" in event:
@@ -256,7 +264,7 @@ class F6ParallelProgressDialog(QDialog):
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
         self.log.document().setMaximumBlockCount(250)
-        self.log.setMaximumHeight(105)
+        self.log.setMaximumHeight(72)
         root.addWidget(self.log, 1)
 
         self.cancel_button = QPushButton("Cancel generation")
