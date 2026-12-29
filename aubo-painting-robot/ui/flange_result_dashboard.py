@@ -269,9 +269,11 @@ class FlangeResultDashboard(QWidget):
         header.addLayout(title_col, 1)
         badges = QHBoxLayout()
         badges.setSpacing(6)
-        at2 = self.report.get("at2_passed") if self.stages.get("6-3") is not None else None
-        at3 = self.stages.get("6-2")
+        at2 = self.report.get("at2_passed")
+        at3 = bool(self.report["at3_samples"]) if "at3_samples" in self.report else None
         at4 = self.stages.get("6-9")
+        if at4 is None and "at4" in self.data:
+            at4 = True
         badges.addWidget(self._badge("AT2  " + self._state(at2), at2))
         badges.addWidget(self._badge("AT3  " + self._state(at3), at3))
         badges.addWidget(self._badge("AT4 + RViz  " + self._state(at4), at4))
@@ -418,8 +420,8 @@ class FlangeResultDashboard(QWidget):
         diagnostics_layout.setContentsMargins(8, 8, 8, 8)
         self.replay_stage_label = QLabel(
             "AT2 · " + self._state(self.report.get("at2_passed")) +
-            "　　 AT3 · " + self._state(self.stages.get("6-2")) +
-            "　　 AT4 + RViz · " + self._state(self.stages.get("6-9")) +
+            "　　 AT3 · " + self._state(bool(self.report["at3_samples"]) if "at3_samples" in self.report else None) +
+            "　　 AT4 + RViz · " + self._state(self.stages.get("6-9") if self.stages.get("6-9") is not None else ("at4" in self.data)) +
             ("　　 Replay files READY TO EXPORT" if self.at4_passed else "　　 Replay export BLOCKED")
         )
         self.replay_stage_label.setWordWrap(True)
