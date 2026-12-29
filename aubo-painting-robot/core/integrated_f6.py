@@ -124,7 +124,7 @@ def opening_candidate(ctx,robot,job,root,event,progress):
                 payload_id=hashlib.sha256(csv+joints).hexdigest())
 
 
-def candidate(key, kind, bounds, root, *, saved_mean=None):
+def candidate(key, kind, bounds, root, *, saved_mean=None, record=None):
     from core.f6_cell import _event
     ctx,robot,mask,work = station._inputs
     if kind=="large_opening":
@@ -138,7 +138,7 @@ def candidate(key, kind, bounds, root, *, saved_mean=None):
         for label,view in mouths.items():
             shell[view["shell_rows"]] = label
         ctx = dict(ctx,labels=shell)
-    else:
+    elif record is None:
         record = station._compute(key,kind,bounds,root)
     group, = replay(ctx,robot,root/(key+".csv")).groups
     base, product = ctx["bases"][robot], ctx["product"]

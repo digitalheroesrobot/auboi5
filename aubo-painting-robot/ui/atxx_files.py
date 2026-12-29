@@ -1,7 +1,7 @@
 """Optional fixed inspection for each selected ATXX method."""
 from pathlib import Path
 from functools import partial
-from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QFileDialog, QGridLayout,
+from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QGridLayout,
                                QLabel, QPushButton)
 from core.f6_groups import GROUP
 from core.f6_surfaces import SURFACES
@@ -17,7 +17,11 @@ class InspectionFiles(QDialog):
         if "visible_side" in kinds and kinds.intersection({"hole","flange"}):
             policy = ("Search before the side start toward X = 0. Hole first, then flange in free gaps.\n"
                       "AT5 checks transfers in execution order.")
-        grid.addWidget(QLabel("Optional NPZ per group. Saved paths keep their X interval and timing.\n"
+        if kinds == {"visible_side","hole","flange"}:
+            policy = ("Leave all groups on Calculate for parallel F6 and automatic placement.\n"
+                      "Preserve hole and side mean speeds, target the requested flange speed.\n"
+                      "Side runs last. AT5 validates both transfers.")
+        grid.addWidget(QLabel("Optional NPZ per group. Loaded paths stay fixed by default.\n"
                               + policy),0,0,1,4)
         for row, kind in enumerate(GROUP, 1):
             if kind not in kinds:
@@ -37,7 +41,12 @@ class InspectionFiles(QDialog):
         buttons.button(QDialogButtonBox.Ok).setText("Run ATXX")
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
-        grid.addWidget(buttons,5,0,1,4)
+        self.relocate = QCheckBox("Allow automatic repositioning of loaded Hole and Flange NPZ files",self)
+        if kinds == {"visible_side","hole","flange"}:
+            grid.addWidget(self.relocate,5,0,1,4)
+        else:
+            self.relocate.hide()
+        grid.addWidget(buttons,6,0,1,4)
 
     def choose(self,kind,label,clear,*_):
         path, _ = QFileDialog.getOpenFileName(self,SURFACES[kind]+" inspection",

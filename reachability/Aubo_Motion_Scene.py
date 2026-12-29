@@ -40,5 +40,9 @@ class AuboMotionScene(Scene):
         if self.target is not None and np.array_equal(target,self.target):
             self.verify()
             return
+        previous = self.target
         super().place(target)
-        self.adds+=1
+        if previous is not None and getattr(self, "atx_fast_move", False):
+            self.moves += 1
+        else:
+            self.adds += 1

@@ -8048,6 +8048,7 @@ class MainWindow(QMainWindow):
                     picker.deleteLater()
                     return
                 ctx["atxx_files"] = dict(picker.files)
+                ctx["atxx_relocate"] = picker.relocate.isChecked()
                 picker.deleteLater()
                 ctx["bore_views"] = bore_views
             self._start_operation_ui(f"{robot.upper()} · ATXX" if atxx else f"{robot.upper()} · F6 ASSIGNED AREA")

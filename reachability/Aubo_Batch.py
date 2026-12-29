@@ -11,7 +11,7 @@ def connect(scene,stage="F AT3"):
         print(f"[{stage}] Serial MoveIt checks · {reason}",flush=True)
         return None
 
-    if os.environ.get("AUBO_AT4_SERIAL" if stage=="AT4" else "AUBO_AT3_SERIAL")=="1":
+    if os.environ.get(f"AUBO_{stage}_SERIAL" if stage in ("AT4","AT5") else "AUBO_AT3_SERIAL")=="1":
         return serial("explicit serial mode")
     try:
         from auboi5_collision_batch.srv import CheckBatch
@@ -82,7 +82,7 @@ def check_path(scene,robot,frame,q,x,stop,*,early=False):
     return dict(executable=False,joint_names=scene.model["joints"],blocked=blocked,checked=end)
 
 
-def check_at4(points,axis,service,serial,stop):
+def check_at4(points,axis,service,serial,stop,*,stage="AT4"):
     """AT4 positions are absolute conveyor metres, axis is in robot base."""
     stop()
     first=serial(*points[0])  # places and verifies the live reference mesh
@@ -94,14 +94,14 @@ def check_at4(points,axis,service,serial,stop):
     flags=np.asarray(flags)
     if (flags.shape!=(len(points),) or flags.dtype.kind not in "iu"
             or not np.isin(flags,[0,1]).all() or not 1<=workers<=min(4,len(points))):
-        raise RuntimeError("Incomplete or malformed AT4 MoveIt batch")
-    compare=os.environ.get("AUBO_AT4_COMPARE")=="1"
+        raise RuntimeError(f"Incomplete or malformed {stage} MoveIt batch")
+    compare=os.environ.get(f"AUBO_{stage}_COMPARE")=="1"
     for i,(position,joints) in enumerate(points):
         if compare or i in (0,len(points)-1):
             stop()
             reference=first if i==0 else serial(position,joints)
             if bool(flags[i])!=reference:
-                raise RuntimeError(f"AT4 batch/serial MoveIt disagreement at X={position:.9f}m")
+                raise RuntimeError(f"{stage} batch/serial MoveIt disagreement at X={position:.9f}m")
     return flags
 
 

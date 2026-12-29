@@ -69,6 +69,9 @@ def run(directory):
             selected_base=rigid(mesh["base"]).copy()
             session=(scene_type if context is not None else at5_scene_class(scene_type))(node,mesh["vertices"],mesh["faces"],selected_base,budget)
         if context is not None:
+            # Reuse the verified AUBO pose-only MOVE transaction. Scene.place
+            # falls back to full ADD on unsupported messages/explicit rejection.
+            session.atx_fast_move=True
             from core.aubo_workplace import verify_conveyor_context
             verify_conveyor_context(context["workplace_base"],session.base,settings)
         if session.runtime_mode not in ("hardware_free","fake_hardware"):
@@ -102,9 +105,8 @@ def run(directory):
         def state(q):
             return set_left_positions(session.original.robot_state,list(map(float,q)))
         timings=dict(place=0.,validity=0.,verify=0.,samples=0,proposals=0.,proposal_count=0)
-        def collision(x,q):
+        def reference(x,q):
             begin=time.monotonic()
-            sample_started=begin
             place(x)
             timings["place"]+=time.monotonic()-begin
             query=GetStateValidity.Request()
@@ -115,9 +117,29 @@ def run(directory):
             begin=time.monotonic()
             session.verify()
             timings["verify"]+=time.monotonic()-begin
-            timings["samples"]+=1
-            budget.record_collision_sample(time.monotonic()-sample_started)
             return bool(valid)
+        def collision(x,q):
+            begin=time.monotonic()
+            valid=reference(x,q)
+            budget.record_collision_sample(time.monotonic()-begin)
+            timings["samples"]+=1
+            return valid
+        if context is not None:
+            from Aubo_Batch import connect, check_at4
+            service=connect(session,"AT5")
+            if service is not None:
+                log("[AT5] Parallel MoveIt · up to 128 states · independent endpoint checks")
+                def batch(points):
+                    begin=time.monotonic()
+                    before=timings.copy()
+                    flags=check_at4(points,axis,service,reference,stop,stage="AT5")
+                    elapsed=time.monotonic()-begin
+                    timings["validity"]+=elapsed-sum(timings[k]-before[k] for k in ("place","validity","verify"))
+                    for _ in points:
+                        budget.record_collision_sample(elapsed/len(points))
+                    timings["samples"]+=len(points)
+                    return flags
+                collision.batch=batch
         def propose(q0,q1,x):
             begin=time.monotonic()
             place(x)
@@ -167,7 +189,7 @@ def run(directory):
             f"postcheck={timings['verify']:.2f}s; "
             f"MoveIt proposals={timings['proposal_count']} ({timings['proposals']:.2f}s); "
             f"numerical/other={max(0.,time.monotonic()-started-sum(timings[k] for k in ('place','validity','verify','proposals'))):.2f}s; "
-            f"byte-identical mesh reads={getattr(session,'at5_mesh_hits',0)}")
+            f"pose moves={session.moves}; full uploads={session.adds}; byte-identical mesh reads={getattr(session,'at5_mesh_hits',0)}")
         result=export_schedule(phases,model,settings,robot)
         for entry in result:
             entry["model_signature"]=signature

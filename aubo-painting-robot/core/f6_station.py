@@ -187,7 +187,7 @@ def _compute(key, kind, bounds, root):
     return _worker(_candidate, ctx, robot, (key, kind, bounds, mask, work[kind]), root)
 
 
-def _candidate(ctx, robot, job, root, event, progress):
+def _candidate(ctx, robot, job, root, event, progress, *, capture=None):
     from core.f6_cell import analyse_method
     from core.f6_groups import GROUP
     from core.standard_waypoints import PROGRESS_PREFIX
@@ -231,8 +231,9 @@ def _candidate(ctx, robot, job, root, event, progress):
     (root / (key+".summary")).write_text(_json(record))
     digest = hashlib.sha256(csv)
     digest.update(joints)
-    return dict(record, key=key, start_mm=float(xs[0]), end_mm=float(xs[-1]),
+    item = dict(record, key=key, start_mm=float(xs[0]), end_mm=float(xs[-1]),
                 payload_id=digest.hexdigest())
+    return item if capture is None else (item,capture(data))
 
 
 def validate(ctx, robot, plan, root, folder, cancel, progress):

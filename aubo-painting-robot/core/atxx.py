@@ -258,9 +258,17 @@ def generate(ctx, robot, mask, parent, cancel, progress):
             lo < hi and speed > 0 and 0 < requested <= maximum):
         raise ValueError("Invalid workspace or speed settings")
     work = station.tasks(ctx, robot, mask, stop)
+    fixed = ctx.get("atxx_files") or {}
+    if set(work)=={"visible_side","hole","flange"} and ctx.get("atxx_relocate"):
+        fixed = {k:v for k,v in fixed.items() if k not in ("hole","flange")}
+    automatic = (set(work) == {"visible_side","hole","flange"}
+                 and set(fixed) <= {"visible_side"})
+    if automatic:
+        progress("ATXX · parallel independent F6 · reuse verified TCP paths · side last")
     if "visible_side" in work and ("hole" in work or "flange" in work):
         ctx = dict(ctx, atxx_descending=True)
-        progress("ATXX · side first · parallel hole and flange probes · decreasing X toward zero")
+        if not automatic:
+            progress("ATXX · side first · parallel hole and flange probes · decreasing X toward zero")
     if "hole" in work:
         selected, views = work["hole"]
         views.update({p:v for p,v in (ctx.get("bore_views") or {}).items() if p in selected})
@@ -292,19 +300,35 @@ def generate(ctx, robot, mask, parent, cancel, progress):
         pending = {}
         try:
             from core import atxx_saved
-            fixed = ctx.get("atxx_files") or {}
-            for wave, batch in enumerate(free_windows(bank, fixed, lo, hi, speed)):
+            from core import atxx_auto
+            attempts = dict.fromkeys(bank,0)
+            def trials():
+                if automatic:
+                    for i,b in enumerate(atxx_auto.batches(root,bank,fixed,lo,hi,speed,requested,vmax)):
+                        yield (atxx_auto.original if i==0 else atxx_auto.relocated),b
+                    # Never silently substitute a fresh F6 path for user-selected sources.
+                    if set(ctx.get("atxx_files") or {})-set(fixed):
+                        return
+                    progress("ATXX · no verified placement yet · trying residual windows")
+                for b in free_windows(bank,fixed,lo,hi,speed):
+                    yield checks.candidate,b
+            for wave,(method,batch) in enumerate(trials()):
                 stop()
                 for kind, bounds in batch.items():
-                    token = (kind, *np.round(bounds, 5))
+                    if kind in fixed and bank[kind]:
+                        continue
+                    if automatic and method is checks.candidate and kind=="visible_side" and bank[kind]:
+                        continue
+                    token = (method,kind, *np.round(bounds, 5))
                     if token in seen:
                         continue
                     seen.add(token)
                     key = f"{kind}_{wave}"
+                    attempts[kind]+=1
                     station._progress_event(progress, kind, "candidate_queued",
                         f"ATXX {key} · {bounds[0]:.2f}–{bounds[1]:.2f} mm",
-                        group_status="queued", candidate=key, attempt=wave+1)
-                    solver = atxx_saved.candidate if kind in fixed else checks.candidate
+                        group_status="queued", candidate=key, attempt=attempts[kind])
+                    solver = atxx_saved.candidate if kind in fixed else method
                     if kind in fixed:
                         progress(f"ATXX · {kind} · revalidating {Path(fixed[kind]).name}")
                     pending[pool.submit(solver, key, kind, bounds, root)] = kind
@@ -316,9 +340,13 @@ def generate(ctx, robot, mask, parent, cancel, progress):
                         kind = pending.pop(future)
                         try:
                             c = future.result()
+                            if c is None:
+                                station._progress_event(progress,kind,"candidate_retime",
+                                    "Source path cached · scheduling a new conveyor clock",group_status="retrying")
+                                continue
                         except (ValueError, RuntimeError) as exc:
                             stop()
-                            if kind in fixed:
+                            if kind in fixed or (method is atxx_auto.original and kind in (ctx.get("atxx_files") or {})):
                                 raise ValueError(f"ATXX · {kind} NPZ rejected: {exc}. "
                                                  "Clear the file to calculate this group.") from exc
                             errors.append(f"{kind}: {exc}")
@@ -333,6 +361,10 @@ def generate(ctx, robot, mask, parent, cancel, progress):
                             f"{c['start_mm']:.2f} → {c['end_mm']:.2f} mm",
                             group_status="candidate_ready", candidate_count=len(bank[kind]))
                 options = schedules(bank, speed, vmax, tried)
+                if automatic:
+                    options = [(rank,plan) for rank,plan in options
+                               if plan[-1]["method"]=="visible_side"
+                               and all(c["start_mm"]>=0 for c in plan[:-1])]
                 progress(f"ATXX · {len(options)} new complete schedules · {len(tried)} tested")
                 for rank, plan in options:
                     stop()

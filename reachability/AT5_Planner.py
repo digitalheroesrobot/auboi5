@@ -37,13 +37,16 @@ def sample_times(plan, conveyor):
     step=.01
     if plan.get("paint") and plan.get("cruise_speed",0.)>STANDARD_PAINT_SPEED_M_S:
         step=min(step,.001/plan["cruise_speed"])
-    chunks=[];count=0
-    for i,(a,b) in enumerate(zip(knots,knots[1:])):
-        n=max(1,math.ceil((b-a)/step),math.ceil(float(vc[i])*(b-a)/math.radians(.25)))
-        count+=n
-        if count>=MAX_SAMPLES:raise PlanRejected("AT5 phase exceeds dense simulation sample budget")
-        chunks.append(np.asarray([a]) if n==1 else np.linspace(a,b,n+1)[:-1])
-    base=np.r_[np.concatenate(chunks),knots[-1]]
+    widths=np.diff(knots)
+    counts=np.maximum(1,np.maximum(np.ceil(widths/step),np.ceil(vc*widths/math.radians(.25))))
+    if not np.isfinite(counts).all() or counts.sum()>=MAX_SAMPLES:
+        raise PlanRejected("AT5 phase exceeds dense simulation sample budget")
+    counts=counts.astype(int)
+    starts=np.cumsum(counts)-counts
+    idx=np.arange(int(counts.sum()))
+    # Same arithmetic as linspace with the endpoint left to the next interval.
+    base=np.r_[np.repeat(knots[:-1],counts)
+               +(idx-np.repeat(starts,counts))*np.repeat(widths/counts,counts),knots[-1]]
     # Same linspace subdivision as AT4, with a fast path for the normal
     # one-millimetre conveyor condition. No sample is removed.
     divisions=np.maximum(1,np.ceil(np.diff(base)*abs(conveyor)/.001)).astype(int)
@@ -245,14 +248,25 @@ def _checked(plan, start, origin, conveyor, collision, stop, reserve, log, label
         coarse=np.unique(np.linspace(0,len(samples)-1,9).round().astype(int))
         order=np.r_[coarse,np.setdiff1d(order,coarse)]
     joints=plan["spline"](samples)
-    for i,index in enumerate(order):
-        t=samples[index]
+    batch=getattr(collision,"__dict__",{}).get("batch")
+    size=128 if batch is not None else 1
+    for offset in range(0,len(order),size):
         stop()
-        x=origin+conveyor*(start+float(t))
-        if not collision(x,joints[index]):
-            raise PlanRejected(f"{label}: collision at t={start+t:.6f}s, World X={x:.6f}m")
-        if (i+1)%100==0 or i+1==len(samples):
-            log(f"[AT5] {label}: {i+1}/{len(samples)} sampled states checked")
+        indices=order[offset:offset+size]
+        points=[(origin+conveyor*(start+float(samples[j])),joints[j]) for j in indices]
+        if batch is None:
+            flags=[collision(*points[0])]
+        else:
+            flags=np.asarray(batch(points))
+            if (flags.shape!=(len(points),) or flags.dtype.kind not in "biu"
+                    or not np.isin(flags,[0,1]).all()):
+                raise RuntimeError("Malformed AT5 collision results")
+        for index,valid,(x,_) in zip(indices,flags,points):
+            if not valid:
+                raise PlanRejected(f"{label}: collision at t={start+samples[index]:.6f}s, World X={x:.6f}m")
+        done=offset+len(indices)
+        if done==len(samples) or done//100>offset//100:
+            log(f"[AT5] {label}: {done}/{len(samples)} sampled states checked")
     return samples
 
 
@@ -441,6 +455,9 @@ def build_schedule(groups, settings, model, limits, collision, *, stop=lambda:No
             log(f"[AT5 SIMULATION ONLY] Group {g['group_id']} exceeds live painting limits: {exc}")
         paint.append((g,plan,prechecked))
         previous_end=float(ts[-1])
+    # Reject impossible gaps before thousands of paint collision requests.
+    # Keep output chronological, and still check every accepted phase.
+    bridges={}
     for index,(g,plan,prechecked) in enumerate(paint):
         stop()
         start=float(g["time_s"][0])
@@ -458,8 +475,13 @@ def build_schedule(groups, settings, model, limits, collision, *, stop=lambda:No
             except PlanRejected as exc:
                 bridge["transfer_live_limits_passed"]=False
                 log(f"[AT5 SIMULATION ONLY] Transfer {old['group_id']} → {g['group_id']} exceeds live dynamics: {exc}")
-            phases.append(dict(start=end,plan=bridge,samples=samples,group=None,
-                               before=old["group_id"],after=g["group_id"]))
+            bridges[index]=dict(start=end,plan=bridge,samples=samples,group=None,
+                               before=old["group_id"],after=g["group_id"])
+    for index,(g,plan,prechecked) in enumerate(paint):
+        stop()
+        start=float(g["time_s"][0])
+        if index:
+            phases.append(bridges[index])
         samples=prechecked
         if samples is None:
             samples=sample_times(plan,conveyor)
