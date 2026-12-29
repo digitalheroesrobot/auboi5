@@ -4,7 +4,12 @@ from pathlib import Path
 import numpy as np
 import trimesh
 
-from core.geometry_analyzer import analyze_geometry
+from core.geometry_analyzer import (
+    analyze_geometry,
+    SUPPORTED_UNITS_TO_MM,
+    MIN_SURFACE_PATCH_AREA_MM2,
+    filter_small_surface_patches,
+)
 from core.result_manager import ResultManager
 
 
@@ -235,12 +240,80 @@ def execute_stage1(
         mesh,
         coordinate_unit=detected_unit,
     )
-    from core.geometry_analyzer import SUPPORTED_UNITS_TO_MM
     from core.painting_geometry import classify_painting_geometry
+
+    vertices_mm = np.asarray(mesh.vertices, float) * SUPPORTED_UNITS_TO_MM[detected_unit]
+    initial_catalogue = classify_painting_geometry(
+        vertices_mm, mesh.faces, patch_labels,
+        report["surface_segmentation"]["patches"], world_vertical,
+        sprayer_diameter_mm=sprayer_diameter_mm,
+    )
+
+    # Do not discard small, positively identified holes or flanges. The area
+    # filter targets generic segmentation scraps, not real special features.
+    protected_ids = {
+        int(record["patch_id"])
+        for record in initial_catalogue.get("patches", [])
+        if record.get("type") in ("hole", "circle")
+        or record.get("attached_to") is not None
+    }
+    mm_per_unit = float(SUPPORTED_UNITS_TO_MM[detected_unit])
+    minimum_area_coordinate_units2 = MIN_SURFACE_PATCH_AREA_MM2 / (mm_per_unit ** 2)
+    segmentation = report["surface_segmentation"]
+    patch_labels, retained_patches, area_filter = filter_small_surface_patches(
+        patch_labels,
+        segmentation["patches"],
+        minimum_area_coordinate_units2,
+        preserve_patch_ids=protected_ids,
+    )
+
+    excluded_ids = set(area_filter["excluded_patch_ids"])
+    segmentation["patches"] = retained_patches
+    segmentation["patch_count"] = len(retained_patches)
+    segmentation["planar_patch_count"] = sum(
+        patch.get("classification") == "planar" for patch in retained_patches
+    )
+    segmentation["curved_patch_count"] = sum(
+        patch.get("classification") == "curved" for patch in retained_patches
+    )
+    segmentation["invalid_patch_count"] = sum(
+        patch.get("classification") in ("invalid", "uncertain")
+        for patch in retained_patches
+    )
+    area_filter.update({
+        "minimum_area_mm2": float(MIN_SURFACE_PATCH_AREA_MM2),
+        "excluded_area_mm2": float(area_filter["excluded_area_coordinate_units2"] * mm_per_unit ** 2),
+    })
+    segmentation["small_patch_filter"] = area_filter
+    report["analysis"]["minimum_surface_patch_area_mm2"] = float(MIN_SURFACE_PATCH_AREA_MM2)
+
+    # Keep patch-level advanced reports consistent with the filtered catalogue.
+    advanced = report.get("advanced_geometry", {})
+    for section_name in ("cylindrical_features", "hole_candidates"):
+        section = advanced.get(section_name)
+        if isinstance(section, dict):
+            features = [
+                item for item in section.get("features", [])
+                if int(item.get("patch_id", -1)) not in excluded_ids
+            ]
+            section["features"] = features
+            section["count"] = len(features)
+    bends = advanced.get("bends")
+    if isinstance(bends, dict):
+        candidates = [
+            item for item in bends.get("candidates", [])
+            if int(item.get("patch_a", -1)) not in excluded_ids
+            and int(item.get("patch_b", -1)) not in excluded_ids
+        ]
+        bends["candidates"] = candidates
+        bends["bend_candidate_count"] = len(candidates)
+
+    # Rebuild the catalogue from retained labels so excluded scraps cannot
+    # remain in neighbours, method choices, or downstream robot assignment.
     report["painting_geometry"] = classify_painting_geometry(
-        np.asarray(mesh.vertices,float)*SUPPORTED_UNITS_TO_MM[detected_unit],
-        mesh.faces, patch_labels, report["surface_segmentation"]["patches"], world_vertical,
-        sprayer_diameter_mm=sprayer_diameter_mm)
+        vertices_mm, mesh.faces, patch_labels, retained_patches, world_vertical,
+        sprayer_diameter_mm=sprayer_diameter_mm,
+    )
 
     # --------------------------------------------------------
     # 5. Source information
