@@ -190,7 +190,7 @@ def classify_painting_geometry(vertices_mm,faces,labels,patches,world_vertical=(
 
 
 def recommended_methods(catalogue,world_vertical):
-    """Re-evaluate orientation-dependent suggestions using the current pose."""
+    """Return F6 method choices, defaulting generic patches to Curved Surface."""
     vertical=_vertical(world_vertical);result={}
     for r in catalogue.get('patches',[]):
         if r.get('attached_to') is not None:continue
@@ -304,10 +304,10 @@ def automatic_painting_groups(records,neighbors):
 
 
 def effective_painting_catalogue(catalogue, world_vertical=None, overrides=None, *, sprayer_diameter_mm=None):
-    """Overlay editable choices; retain original recognition and all original IDs.
+    """Overlay editable choices while preserving recognition and original IDs.
 
-    If product orientation changes, reclassify automatic side/general suggestions
-    and recompute automatic groups. Explicit group and method edits take priority.
+    Verified bore/flange suggestions remain intrinsic. Generic valid geometry
+    normalizes to Curved Surface, and explicit group/method edits take priority.
     """
     overrides=overrides or {}
     vertical=_vertical(catalogue.get('world_vertical_local',[0.,0.,1.]) if world_vertical is None else world_vertical)

@@ -3062,7 +3062,7 @@ class ProductViewer(QWidget):
             record["nozzle_point_world"] = nozzle_world.copy()
             record["spray_direction_world"] = direction_world.copy()
 
-        # Keep all remaining route points visible but explicitly unclassified.
+        # Keep all remaining route points visible and mark them not analyzed.
         # They must never be colored as unreachable merely because analysis stopped.
         for record in records[len(results):]:
             record.pop("_fixed_x_dynamic_status",None)
