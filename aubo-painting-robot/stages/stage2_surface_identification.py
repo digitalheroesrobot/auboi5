@@ -9,13 +9,14 @@ import numpy as np
 import trimesh
 
 from core.result_manager import ResultManager
+from core.geometry_analyzer import MIN_SURFACE_PATCH_AREA_MM2
 
 
 # ============================================================
 # STAGE 2 CONFIGURATION
 # ============================================================
 
-MIN_PATCH_AREA_MM2 = 100.0
+MIN_PATCH_AREA_MM2 = MIN_SURFACE_PATCH_AREA_MM2
 
 MIN_NORMAL_COHERENCE = 0.85
 INSPECTION_NORMAL_COHERENCE = 0.70
@@ -881,9 +882,9 @@ def identify_paintable_surfaces(
             "Mesh contains no triangle faces."
         )
 
-    if np.any(patch_labels < 0):
+    if np.any(patch_labels < -1):
         raise ValueError(
-            "patch_labels contains negative values."
+            "patch_labels contains an unsupported negative value; -1 is reserved for excluded small fragments."
         )
 
     # Retrieve Stage 1 patches.
@@ -906,7 +907,11 @@ def identify_paintable_surfaces(
     mesh_patch_ids = set(
         int(value)
         for value in np.unique(patch_labels)
+        if int(value) >= 0
     )
+
+    if not mesh_patch_ids:
+        raise ValueError("No retained surface patches remain after the Stage 1 minimum-area filter.")
 
     if report_patch_ids != mesh_patch_ids:
         raise ValueError(
@@ -980,6 +985,9 @@ def identify_paintable_surfaces(
         FACE_INVALID,
         dtype=np.uint8,
     )
+    # The original triangles remain in the CAD mesh for collision checking,
+    # but Stage 1 excluded scraps are never paintable or reviewable surfaces.
+    face_status_labels[patch_labels == -1] = FACE_EXCLUDED
 
     for patch_id, status_value in patch_status_lookup.items():
 
@@ -1225,6 +1233,7 @@ def identify_paintable_surfaces(
             "coordinate_unit": resolved_unit,
 
             "total_patches": int(len(classified_patches)),
+            "excluded_small_fragment_faces": int(np.count_nonzero(patch_labels == -1)),
             "total_faces": int(len(mesh.faces)),
         },
 
