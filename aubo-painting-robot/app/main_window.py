@@ -9662,11 +9662,20 @@ class MainWindow(QMainWindow):
             self.summary_chart.hide()
             catalogue=self._effective_geometry_groups()
             counts=catalogue["counts"]
+            filter_info=report.get("surface_segmentation",{}).get("small_patch_filter",{})
+            minimum_area=float(filter_info.get("minimum_area_mm2",100.0))
+            excluded_count=int(filter_info.get("excluded_patch_count",0))
+            excluded_faces=int(filter_info.get("excluded_face_count",0))
+            filter_note=(
+                f"<br><span style='color:#91A3B0'>MINIMUM PATCH AREA: {minimum_area:.0f} mm²"
+                f" · SMALL FRAGMENTS EXCLUDED: {excluded_count:,} patches / {excluded_faces:,} triangles</span>"
+            )
             self.analysis_summary.setStyleSheet("QLabel { color: #D8E5ED; font-size: 9pt; }")
             self.analysis_summary.setText(
                 f"<b style='color:#00E5FF'>{len(catalogue['patches']):,} SURFACES · {catalogue.get('group_count',len(catalogue['patches'])):,} GROUPS</b><br>"+
                 "<br>".join(f"<span style='color:{color}'>● {label.upper()}: {counts.get(kind,0):,}</span>"
                             for kind,(label,color) in TYPES.items())+
+                filter_note+
                 "<br><br>Set Surface Type for each face, then assign painting areas.")
             return
         segmentation = report.get("surface_segmentation", {})
