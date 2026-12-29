@@ -23,7 +23,7 @@ class FlangeResultDashboardDataTests(unittest.TestCase):
         }
         minimum, average, maximum = trajectory_speed_statistics(path)
         self.assertAlmostEqual(minimum, 2.0)
-        self.assertAlmostEqual(average, (3.0 + 2.5 + 4.0) / 3.0)
+        self.assertAlmostEqual(average, (3.0 + 2.0 + 4.0) / 3.0)
         self.assertAlmostEqual(maximum, 4.0)
 
     def test_speed_statistics_return_empty_values_without_valid_segments(self):
