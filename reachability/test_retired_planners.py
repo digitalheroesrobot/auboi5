@@ -22,17 +22,27 @@ class PlannerCleanupTests(unittest.TestCase):
                        "_generate_conveyor_assisted_waypoints",
                        "_generate_conveyor_native_waypoints", "_remember_zone_feedback"):
             self.assertNotIn(method, methods)
-        for method in ("_choose_atx_method", "_analyse_trajectory_x", "_load_atx_result",
+        for method in ("_choose_atx_method", "_analyse_trajectory_x",
                        "_optimize_side_surface", "_generate_standard_waypoints",
                        "_analyse_interactive_trajectory", "_analyse_fixed_x_trajectory",
                        "_analyse_trajectory_3", "_analyse_trajectory_4",
                        "_merge_at4_trajectories", "_finish_interactive_spray_path"):
             self.assertIn(method, methods)
-        for attr in ("atx_button", "atx_load_button", "optimize_side_surface_button",
+        for attr in ("atx_button", "optimize_side_surface_button",
                      "standard_waypoints_button", "analyse_trajectory_2_button",
                      "analyse_trajectory_3_button", "analyse_trajectory_4_button",
                      "merge_at4_button"):
             self.assertIn(attr, attributes)
+
+    def test_atx_result_reopening_uses_npz(self):
+        main = ast.parse((APP / "app/main_window.py").read_text())
+        attributes = {n.attr for n in ast.walk(main) if isinstance(n, ast.Attribute)}
+        methods = {n.name for n in ast.walk(main) if isinstance(n, ast.FunctionDef)}
+        self.assertNotIn("atx_load_button", attributes)
+        self.assertNotIn("_load_atx_result", methods)
+        self.assertIn("atx_npz_open_button", attributes)
+        self.assertIn("_open_saved_atx_npz", methods)
+        self.assertIn("_open_saved_atx_npz", attributes)
 
     def test_retired_modules_not_present(self):
         for name in ("conveyor_assisted", "conveyor_native", "conveyor_native_annular",

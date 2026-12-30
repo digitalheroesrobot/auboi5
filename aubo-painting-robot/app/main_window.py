@@ -2412,12 +2412,6 @@ class MainWindow(QMainWindow):
         self.at5_import_button.clicked.connect(self._analyse_trajectory_5)
         self.at5_import_button.hide()
         action_layout.addWidget(self.at5_import_button)
-        self.atx_load_button=QPushButton("LOAD ATX RESULT (JSON)")
-        self.atx_load_button.setObjectName("SecondaryButton")
-        self.atx_load_button.setToolTip("Load an exported ATX pose catalogue and verify its saved geometry context.")
-        self.atx_load_button.clicked.connect(self._load_atx_result)
-        self.atx_load_button.hide()
-        action_layout.addWidget(self.atx_load_button)
         self.atx_npz_open_button=QPushButton("OPEN SAVED ATX RESULT (NPZ)")
         self.atx_npz_open_button.setObjectName("SecondaryButton")
         self.atx_npz_open_button.setToolTip(
@@ -4792,9 +4786,6 @@ class MainWindow(QMainWindow):
         self.at5_import_button.setVisible(route_page and self.selected_robot in ("robot1","robot2","robot3"))
         self.at5_import_button.setEnabled(route_page and self.current_mesh is not None
             and self.selected_robot in ("robot1","robot2","robot3") and not self._operation_running)
-        self.atx_load_button.setVisible(route_page and self.selected_robot in ("robot1","robot2","robot3"))
-        self.atx_load_button.setEnabled(route_page and self.selected_robot in ("robot1","robot2","robot3")
-            and not self._operation_running and self._stage_available(STAGE_SPRAY_TRAJECTORY))
         self.atx_npz_open_button.setVisible(route_page and self.selected_robot in ("robot1","robot2","robot3"))
         self.atx_npz_open_button.setEnabled(route_page and self.selected_robot in ("robot1","robot2","robot3")
             and not self._operation_running)
@@ -7688,67 +7679,6 @@ class MainWindow(QMainWindow):
 
         except Exception as exc:
             QMessageBox.warning(self,"Analyse Trajectory X",str(exc))
-
-    def _load_atx_result(self):
-        """Restore a saved independent pose catalogue, not a validated motion plan."""
-        if (self._operation_running or self.active_stage!=STAGE_SPRAY_TRAJECTORY
-                or self.selected_robot not in ("robot1","robot2","robot3") or self.current_mesh is None
-                or not self._source_unit_ready()):
-            return
-        path,_=QFileDialog.getOpenFileName(self,"Load exported ATX pose catalogue",
-            "", "ATX pose JSON (*.json)")
-        if not path:return
-        try:
-            from core.atx_catalogue import load_catalogue
-            from core.standard_waypoints import preview_world_camera
-            from ui.standard_waypoints_dialog import StandardProgressDialog
-            from ui.world_robot_settings import _pose_matrix,workspace_motion_settings
-            if not self.world_robot_settings.get("product_world_configured"):
-                raise ValueError("Confirm the product World pose in World Robot Settings first.")
-            motion=workspace_motion_settings(self.world_robot_settings)
-            factor=float(MM_PER_UNIT[self.coordinate_unit])
-            vertices=np.asarray(self.current_mesh.vertices,float).copy()*factor
-            faces=np.asarray(self.current_mesh.faces,int).copy()
-            labels=np.asarray(self.current_stage1_result["patch_labels"],int).copy()
-            full_allowed=(np.asarray(self.current_stage2_result["face_status_labels"])==FACE_PAINTABLE_CANDIDATE)&(labels>=0)
-            allowed=self._robot_paintable_mask(labels,full_allowed)
-            actor=self.viewer.get_product_transform().copy()
-            product=self._product_world_transform_m(actor)
-            robot=_pose_matrix(self.world_robot_settings["robots"][self.selected_robot])
-            main_camera=self.viewer.plotter.camera
-            camera=preview_world_camera(dict(position=main_camera.GetPosition(),focal=main_camera.GetFocalPoint(),
-                up=main_camera.GetViewUp(),parallel=main_camera.GetParallelProjection(),
-                parallel_scale=main_camera.GetParallelScale(),angle=main_camera.GetViewAngle()),actor,factor,product)
-            profile=dict(self._get_current_spray_parameters()["sprayer_profile"])
-            footprint=_calculate_spray_footprint(profile,float(profile["standoff_mm"]))
-            profile["spray_cone_angle_deg"]=float(footprint["included_angle_deg"])
-            context=(vertices,faces,labels,allowed,profile,
-                float(self.robot_settings["waypoint_spacing_mm"]),fixed_x_tilt_limit(self.robot_settings))
-            self._atx_snapshot=(self.current_mesh,vertices,faces,product,camera,
-                copy.deepcopy(self.world_robot_settings),copy.deepcopy(self.robot_settings),copy.deepcopy(profile),context)
-            self._atx_stop=threading.Event()
-            self._atx_handoff=None
-            self._start_operation_ui("LOAD ATX RESULT")
-            self._atx_progress=StandardProgressDialog(self._cancel_atx,self)
-            self._atx_progress.setWindowTitle("Load ATX result — "+self.selected_robot.upper())
-            self._atx_progress.stage.setText("Checking saved catalogue and CAD compatibility (no IK)…")
-            self._atx_progress.show()
-            from core.ui_analysis_preparation import prepare_atx_report
-            worker=OperationWorker(prepare_atx_report,load_catalogue,context,path,vertices,faces,labels,allowed,profile,
-                float(self.robot_settings["waypoint_spacing_mm"]),product,robot,motion,self._atx_stop,
-                tilt_deg=fixed_x_tilt_limit(self.robot_settings),robot_name=self.selected_robot,
-                legacy_allowed=full_allowed,
-                side_speed_bounds=(float(self.robot_settings["at2_min_paint_speed_mm_s"]),
-                    float(self.robot_settings["painting_speed_mm_s"]),float(self.robot_settings["at2_max_paint_speed_mm_s"])),
-                report_cancel=self._atx_stop, progress_callback=lambda line:self._worker.progress.emit(line))
-            worker.progress.connect(self._atx_progress.update_progress)
-            worker.succeeded.connect(self._atx_completed)
-            worker.failed.connect(self._atx_failed)
-            worker.finished.connect(self._on_worker_thread_finished)
-            self._worker=worker
-            worker.start()
-        except Exception as exc:
-            self._atx_failed(str(exc))
 
     def _open_saved_atx_npz(self):
         """Open a successful ATX inspection NPZ as a historical read-only dashboard."""
