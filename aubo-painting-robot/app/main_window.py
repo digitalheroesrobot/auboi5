@@ -2413,6 +2413,12 @@ class MainWindow(QMainWindow):
         self.atx_npz_open_button.clicked.connect(self._open_saved_atx_npz)
         self.atx_npz_open_button.hide()
         action_layout.addWidget(self.atx_npz_open_button)
+        self.atxxx_button=QPushButton("ATXXX · 3-ROBOT COVERAGE")
+        self.atxxx_button.setObjectName("SecondaryButton")
+        self.atxxx_button.setToolTip("Compare three final ATXX NPZ files on the open product.")
+        self.atxxx_button.clicked.connect(self._open_atxxx)
+        self.atxxx_button.hide()
+        action_layout.addWidget(self.atxxx_button)
         self.stop_standard_waypoints_button = QPushButton("CANCEL WAYPOINT GENERATION")
         self.stop_standard_waypoints_button.clicked.connect(self._cancel_standard_waypoints)
         self.stop_standard_waypoints_button.hide()
@@ -4818,6 +4824,9 @@ class MainWindow(QMainWindow):
         self.at5_import_button.setVisible(route_page and self.selected_robot in ("robot1","robot2","robot3"))
         self.at5_import_button.setEnabled(route_page and self.current_mesh is not None
             and self.selected_robot in ("robot1","robot2","robot3") and not self._operation_running)
+        self.atxxx_button.setVisible(route_page)
+        self.atxxx_button.setEnabled(route_page and not self._operation_running
+                                     and self.current_mesh is not None and self.current_stage2_result is not None)
         self.atx_npz_open_button.setVisible(route_page and self.selected_robot in ("robot1","robot2","robot3"))
         self.atx_npz_open_button.setEnabled(route_page and self.selected_robot in ("robot1","robot2","robot3")
             and not self._operation_running)
@@ -7711,6 +7720,23 @@ class MainWindow(QMainWindow):
 
         except Exception as exc:
             QMessageBox.warning(self,"Analyse Trajectory X",str(exc))
+
+    def _open_atxxx(self):
+        if self._operation_running or not self._source_unit_ready():
+            return
+        try:
+            from ui.atxxx import Comparison
+            labels=np.asarray(self.current_stage1_result["patch_labels"],int)
+            target=np.isin(labels, list(self._eligible_painting_areas()))
+            target &= np.asarray(self.current_stage2_result["face_status_labels"])==FACE_PAINTABLE_CANDIDATE
+            if not target.any():
+                raise ValueError("No reviewed paintable surfaces on the current product.")
+            dialog=Comparison(self,np.asarray(self.current_mesh.vertices,float)*MM_PER_UNIT[self.coordinate_unit],
+                              np.asarray(self.current_mesh.faces,int),target,labels,copy.deepcopy(self.coating_process))
+            dialog.exec()
+            dialog.deleteLater()
+        except Exception as exc:
+            QMessageBox.warning(self,"ATXXX",str(exc))
 
     def _open_saved_atx_npz(self):
         """Open a successful ATX inspection NPZ as a historical read-only dashboard."""
