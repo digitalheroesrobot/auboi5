@@ -361,6 +361,10 @@ def generate(ctx, robot, mask, parent, cancel, progress):
                     if files:
                         return
                     progress("ATXX · no verified placement yet · trying residual windows")
+                    # Automatic fallback can use gaps on either side of Side.
+                    for b in windows(bank,lower,hi):
+                        yield checks.candidate,b
+                    return
                 for b in free_windows(bank,fixed,lo,hi,speed):
                     yield checks.candidate,b
             for wave,(method,batch) in enumerate(trials()):
@@ -379,7 +383,7 @@ def generate(ctx, robot, mask, parent, cancel, progress):
                     attempts[kind]+=1
                     station._progress_event(progress, kind, "candidate_queued",
                         f"ATXX {key} · {bounds[0]:.2f}–{bounds[1]:.2f} mm",
-                        group_status="queued", candidate=key, attempt=attempts[kind])
+                        group_status="queued", candidate=key, attempt=attempts[kind], remaining_s=None)
                     solver = atxx_saved.candidate if kind in fixed else method
                     if kind in fixed:
                         progress(f"ATXX · {kind} · revalidating {Path(fixed[kind]).name}")
@@ -403,7 +407,7 @@ def generate(ctx, robot, mask, parent, cancel, progress):
                                                  "Clear the file to calculate this group.") from exc
                             errors.append(f"{kind}: {exc}")
                             station._progress_event(progress, kind, "candidate_rejected",
-                                                    str(exc), group_status="retrying")
+                                                    str(exc), group_status="retrying", remaining_s=None)
                             continue
                         if kind in fixed:
                             progress(f"ATXX · fixed {kind} X {c['start_mm']:.3f}–{c['end_mm']:.3f} mm")
@@ -415,13 +419,12 @@ def generate(ctx, robot, mask, parent, cancel, progress):
                             group_status="candidate_ready", candidate_count=len(bank[kind]))
                 if not added:
                     continue
-                options = schedules(bank, speed, vmax, tried, added=added, stop=stop,
-                                    side_last=automatic and "visible_side" in bank)
+                options = schedules(bank, speed, vmax, tried, added=added, stop=stop)
                 if automatic and "visible_side" in bank:
                     options = [(rank,plan) for rank,plan in options
-                               if plan[-1]["method"]=="visible_side"
-                               and all(c["start_mm"]>=0 for c in plan[:-1])]
-                progress(f"ATXX · {len(options)} new complete schedules · {len(tried)} tested")
+                               if all(c["start_mm"]>=0 for c in plan if c["method"]!="visible_side")]
+                counts = ", ".join(f"{k} {len(v)}" for k,v in bank.items())
+                progress(f"ATXX · saved candidates: {counts} · {len(options)} new complete schedules · {len(tried)} tested")
                 for rank, plan in options:
                     stop()
                     tried.add(rank[-1])

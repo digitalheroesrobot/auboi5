@@ -1,5 +1,5 @@
 """Offline ATXX placement, clock and six-axis preflight checks. No controller."""
-from itertools import combinations
+from itertools import combinations, permutations
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -41,14 +41,14 @@ class MixedPlacement(TestCase):
                         for batch in auto.pack(dict.fromkeys(kinds,15.),dict.fromkeys(kinds,x),
                                                0.,5100.,30.,limits[0]):
                             self.assertEqual(set(batch),set(kinds))
-                            if auto.SIDE in batch:
-                                self.assertEqual(max(batch,key=batch.get),auto.SIDE)
+                            self.assertEqual(tuple(batch),tuple(sorted(batch,key=batch.get)))
                             windows = sorted(batch.values())
                             self.assertTrue(all(a[1]<b[0] for a,b in zip(windows,windows[1:])))
                             try:
                                 for k,bounds in batch.items():
                                     path,_ = auto.preflight(src,bounds,frame,base,motion,model,limits,
-                                                           lambda:None,redistribute=k=="hole")
+                                                           lambda:None,redistribute=k in ("hole",auto.SIDE),
+                                                           speed_cap=350. if k==auto.SIDE else None)
                                     self.assertFalse(path["executable"])
                                     np.testing.assert_allclose(path["origin_x_mm"][[0,-1]],bounds)
                             except ValueError:
@@ -86,3 +86,63 @@ class MixedPlacement(TestCase):
         expected = [r for r,p in atxx.schedules(*args) if p[-1]["method"]==auto.SIDE]
         self.assertTrue(expected)
         self.assertEqual(expected,[r for r,p in atxx.schedules(*args,side_last=True)])
+
+
+class CandidateReuse(TestCase):
+    def test_every_order_including_side_first_and_middle(self):
+        for kinds in (("flange",auto.SIDE,"hole"),tuple(GROUP)):
+            proposals=auto.pack(dict.fromkeys(kinds,20.),dict.fromkeys(kinds,200.),
+                                0.,500.,30.,np.ones(6)*3)
+            self.assertEqual({tuple(sorted(p,key=p.get)) for p in proposals},set(permutations(kinds)))
+
+    def test_existing_alternative_can_complete_each_order(self):
+        from test_atxx import item
+        for order in permutations(("flange","hole",auto.SIDE)):
+            bank={k:[item(k,i*60.,i*60.+40.)] for i,k in enumerate(order)}
+            middle=order[1]
+            saved=bank[middle][0]
+            bank[middle].insert(0,item(middle,10.,130.))
+            plans=atxx.schedules(bank,30.,np.ones(6),set(),added={saved["payload_id"]})
+            self.assertEqual(len(plans),1)
+            self.assertEqual(tuple(c["method"] for c in plans[0][1]),order)
+            self.assertIs(plans[0][1][1],saved)
+
+    def test_new_candidate_reused_before_next_wave(self):
+        from test_atxx import item
+        bank={auto.SIDE:[item(auto.SIDE,100,150)],"flange":[],"hole":[]}
+        proposals=[{auto.SIDE:(100,150),"flange":(210,250),"hole":(270,310)},
+                   {"hole":(0,40),auto.SIDE:(100,150),"flange":(210,250)}]
+        stream=auto.reuse_batches(proposals,bank,set(bank),dict(flange=210,hole=270,visible_side=100))
+        self.assertEqual(next(stream),dict(flange=(210,250),hole=(270,310)))
+        bank["flange"].append(item("flange",210,250))
+        self.assertEqual(next(stream),dict(hole=(0,40)))
+        self.assertEqual(list(stream),[])
+
+    def test_repair_between_saved_groups(self):
+        from test_atxx import item
+        bank={"flange":[item("flange",0,100)],"hole":[item("hole",400,500)],auto.SIDE:[]}
+        proposals=list(auto.gap_repairs(bank,{auto.SIDE:100},{auto.SIDE:200},
+                                         {auto.SIDE},0.,500.,30.,np.ones(6)*3))
+        self.assertEqual(proposals,[(auto.SIDE,{"flange":(0,100),auto.SIDE:(200,300),"hole":(400,500)})])
+
+    def test_side_redistribution_rechecks_dynamics_and_keeps_clock(self):
+        t=np.linspace(0.,.2,41)
+        src=dict(origin_x_mm=30*t,time_s=t,display_mm=np.c_[t*20,t*0,t*0],
+                 world_quat_xyzw=np.tile([0.,0.,0.,1.],(len(t),1)))
+        motion=dict(workspace_x_min_m=0.,workspace_x_max_m=1.,workspace_conveyor_speed_mm_s=30.)
+        def branches(model,xyz,*args):
+            q=np.zeros((len(xyz),6))
+            return [(q,None)]
+        def check(ok):
+            return (None,dict(position_ok=True,dynamics_ok=ok,velocity_ratio=[.8 if ok else 1.2],
+                              acceleration_ratio=[.5],margin_deg=[10]))
+        with patch("Trajectory_Search.ranked",side_effect=branches), \
+             patch("Trajectory_Search.spline_bounds",side_effect=[check(False),check(True)]) as bounds, \
+             patch("Trajectory_Search.demand",return_value=np.r_[np.ones(20)*1.5,np.ones(21)]):
+            path,n=auto.preflight(src,(200.,206.),np.eye(4),np.eye(4),motion,None,None,
+                                  lambda:None,redistribute=True,refinements=4,speed_cap=50.)
+        self.assertEqual((n,bounds.call_count),(1,2))
+        np.testing.assert_allclose(path["origin_x_mm"][[0,-1]],[200,206])
+        self.assertAlmostEqual(auto.mean_speed(path),20.)
+        self.assertTrue(path["spray_on"].all())
+        self.assertFalse(path["executable"])

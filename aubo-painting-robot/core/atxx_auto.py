@@ -1,6 +1,6 @@
 """ATXX-only reuse of independently solved F6 paths, scoped to one run."""
 from functools import partial
-from itertools import permutations
+from itertools import permutations, product
 
 import numpy as np
 from scipy.ndimage import gaussian_filter1d, maximum_filter1d
@@ -144,7 +144,7 @@ def pack(widths, preferred, lo, hi, speed, vmax, *, fixed=()):
     if room < 0 or (len(kinds) > 1 and room <= 0):
         return
     gap = speed * 1.875 * np.pi / min(vmax)
-    orders = [order for order in permutations(kinds) if SIDE not in widths or order[-1] == SIDE]
+    orders = list(permutations(kinds))
     seen = set()
     for scale in (1., .6, 1.6, .3, 2.5):
         spacing = min(gap*scale, room/max(1,len(kinds)-1) * .95)
@@ -193,6 +193,50 @@ def pack(widths, preferred, lo, hi, speed, vmax, *, fixed=()):
             yield proposal
 
 
+def gap_repairs(bank, widths, preferred, movable, lo, hi, speed, vmax):
+    """Insert one missing group around compatible saved intervals.
+
+    Use a small sample for proposing new positions only. The final schedule
+    search compares every validated candidate, including older alternatives.
+    """
+    margin = speed * 1.875 * np.pi / min(vmax)
+    for k in bank:
+        if k not in movable or len(bank)<2:
+            continue
+        others = [rows for name,rows in bank.items() if name!=k]
+        # Bound this heuristic to four choices per neighbour (at most 4**3).
+        choices = [rows if len(rows)<=4 else [rows[0], *rows[-3:]] for rows in others]
+        best = {}
+        for group in product(*choices):
+            rows = sorted(group,key=lambda c:c["start_mm"])
+            if rows[0]["start_mm"]<lo or rows[-1]["end_mm"]>hi:
+                continue
+            if any(a["end_mm"]>=b["start_mm"] for a,b in zip(rows,rows[1:])):
+                continue
+            for i in range(len(rows)+1):
+                left = rows[i-1]["end_mm"] if i else lo
+                right = rows[i]["start_mm"] if i<len(rows) else hi
+                room = right-left-widths[k]
+                if room<=0:
+                    continue
+                # Adjacent saved groups still require a feasible transfer.
+                if any(np.any(abs(a["q"][-1]-b["q"][0])*speed >
+                              (b["start_mm"]-a["end_mm"]+1e-9*speed)*vmax)
+                       for j,(a,b) in enumerate(zip(rows,rows[1:]),1) if j!=i):
+                    continue
+                gap = min(margin, .95*room/(2 if 0<i<len(rows) else 1))
+                x = min(right-widths[k]-(gap if i<len(rows) else 0.),
+                        max(left+(gap if i else 0.),preferred[k]))
+                parts = [(c["method"],(c["start_mm"],c["end_mm"])) for c in rows]
+                parts.insert(i,(k,(x,min(hi,x+widths[k]))))
+                order = tuple(name for name,_ in parts)
+                score = (-gap,abs(x-preferred[k]))
+                if order not in best or score<best[order][0]:
+                    best[order] = score,dict(parts)
+        for _,proposal in best.values():
+            yield k,proposal
+
+
 def mixed_batches(root, bank, lo, hi, speed, requested, vmax):
     """Read each source clock once. Only request new group positions."""
     widths, preferred, movable = {}, {}, set()
@@ -215,20 +259,84 @@ def mixed_batches(root, bank, lo, hi, speed, requested, vmax):
             preferred[kind] = c["start_mm"]
         else:
             return
-    for proposal in pack(widths,preferred,lo,hi,speed,vmax, fixed=widths.keys()-movable):
-        batch = {}
-        for k,(a,b) in proposal.items():
-            if any(abs(c["start_mm"]-a)<1e-5 and abs(c["end_mm"]-b)<1e-5 for c in bank[k]):
+    fixed = widths.keys()-movable
+    proposals = list(pack(widths,preferred,lo,hi,speed,vmax,fixed=fixed))
+    # Include placements around an existing validated interval. A rigid
+    # translation of the whole sequence cannot always keep this interval.
+    for k in bank:
+        if k not in movable or not bank[k] or len(bank)<2:
+            continue
+        anchor = bank[k][0]
+        span = anchor["end_mm"]-anchor["start_mm"]
+        anchored = pack({**widths,k:span},{**preferred,k:anchor["start_mm"]},
+                        lo,hi,speed,vmax,fixed=fixed|{k})
+        # One additional placement per order and anchor. Keep all of the
+        # unanchored search as fallback, including alternative transfer gaps.
+        orders = set()
+        for proposal in anchored:
+            order = tuple(proposal)
+            if order not in orders:
+                proposals.append(proposal)
+                orders.add(order)
+    def repairs():
+        return gap_repairs(bank,widths,preferred,movable,lo,hi,speed,vmax)
+    yield from reuse_batches(proposals,bank,movable,preferred,repairs)
+
+
+def reuse_batches(proposals, bank, movable, preferred, repairs=tuple):
+    """Re-rank pending windows as each wave adds validated group positions."""
+    def token(k,bounds):
+        return k,round(float(bounds[0]),5),round(float(bounds[1]),5)
+
+    pending = []
+    def add(proposal):
+        order = tuple(proposal)
+        distance = sum((a-preferred[k])**2 for k,(a,b) in proposal.items())
+        pending.append((order,distance,[(token(k,bounds),bounds) for k,bounds in proposal.items()]))
+    for proposal in proposals:
+        add(proposal)
+    attempted = set()
+    visits = {}
+    repaired = set()
+    sizes = None
+    while True:
+        current = tuple(map(len,bank.values()))
+        if sizes!=current:
+            sizes=current
+            for kind,proposal in repairs():
+                slot = kind,tuple(proposal)
+                if slot not in repaired:
+                    repaired.add(slot)
+                    add(proposal)
+        known = {token(k,(c["start_mm"],c["end_mm"])) for k,rows in bank.items() for c in rows}
+        cost = {k:1./len(rows) if rows else 0. for k,rows in bank.items()}
+        best = None
+        remaining = []
+        for order,distance,items in pending:
+            missing = [(key,bounds) for key,bounds in items if key not in known]
+            # A rejected window cannot complete this proposal. Still allow
+            # its other positions to participate in different combinations.
+            fresh = [(key,bounds) for key,bounds in missing if key not in attempted]
+            if not fresh or any(key[0] not in movable for key,_ in missing):
                 continue
-            if k not in movable:
-                break
-            batch[k] = (a,b)
-        else:
-            if batch:
-                yield batch
+            remaining.append((order,distance,items))
+            # Try different orders before repeatedly shifting the same sequence.
+            # Prefer retaining a scarce Side pass when counts are otherwise tied.
+            moves_side = bool(bank.get(SIDE)) and any(key[0]==SIDE for key,_ in fresh)
+            rank = (len(fresh)!=len(missing), visits.get(order,0), len(fresh),
+                    sum(cost[key[0]] for key,_ in fresh), moves_side, distance)
+            if best is None or rank < best[0]:
+                best = rank,order,fresh
+        if best is None:
+            return
+        _,order,fresh = best
+        visits[order] = visits.get(order,0)+1
+        attempted.update(key for key,_ in fresh)
+        pending = remaining
+        yield {key[0]:bounds for key,bounds in fresh}
 
 
-def preflight(src,bounds,frame,base,motion,model,limits,stop,*,redistribute):
+def preflight(src,bounds,frame,base,motion,model,limits,stop,*,redistribute, refinements=40, speed_cap=None):
     """Recompute world poses and six-axis IK on each proposed clock."""
     from Trajectory_Search import ranked, spline_bounds, demand
     from core.f6_envelope import burden, priority
@@ -238,12 +346,16 @@ def preflight(src,bounds,frame,base,motion,model,limits,stop,*,redistribute):
     duration = (end-start)/speed
     dt = dt*(duration/dt.sum())
     best = np.inf
-    for iteration in range(41 if redistribute else 1):
+    for iteration in range(1+refinements if redistribute else 1):
         stop()
         x = start+speed*np.r_[0.,np.cumsum(dt)]
         x[-1] = end
         path = atxx_saved._replan_clock(src,x,frame,motion)
         t = path["time_s"]
+        if iteration and speed_cap is not None:
+            local_speed = np.linalg.norm(np.diff(path["display_mm"],axis=0),axis=1)/np.diff(t)
+            if np.any(local_speed > speed_cap+1e-6):
+                break
         xyz = (path["world_mm"]/1000-base[:3,3])@base[:3,:3]
         rot = base[:3,:3].T@Rotation.from_quat(path["world_quat_xyzw"]).as_matrix()
         penalty = winner = None
@@ -274,7 +386,16 @@ def preflight(src,bounds,frame,base,motion,model,limits,stop,*,redistribute):
         if np.ptp(factor)<1e-10:
             break
         dt *= factor**.7
-        dt *= duration/dt.sum()
+        if speed_cap is None:
+            dt *= duration/dt.sum()
+        else:
+            # Reserve travel time for each original segment, then distribute
+            # only the spare time. Never extend the group or shift a neighbour.
+            floor = np.linalg.norm(np.diff(src["display_mm"],axis=0),axis=1)/speed_cap
+            spare = duration-floor.sum()
+            if spare<=0:
+                break
+            dt = floor+dt*(spare/dt.sum())
     if not np.isfinite(best):
         raise ValueError("No continuous analytic IK within joint reserves")
     raise ValueError(f"Fixed-duration preflight failed · best time stretch {best:.4f}")
@@ -286,7 +407,7 @@ def relocated(key,kind,bounds,root):
     from Axial_IK import AxialIK
     from D1_Vertical import limits
     ctx,robot,_,_ = station._inputs
-    motion,requested,_ = ctx["vertical_config"]
+    motion,requested,maximum = ctx["vertical_config"]
     def stop():
         if _event.is_set():
             raise RuntimeError("ATXX cancelled")
@@ -302,7 +423,9 @@ def relocated(key,kind,bounds,root):
         _event.atxx_sources[kind] = source(root,kind)
     src = _event.atxx_sources[kind]
     path,it = preflight(src,bounds,ctx["product"],ctx["bases"][robot],motion,model,
-                        limits(spec),stop,redistribute=kind=="hole")
+                        limits(spec),stop,redistribute=kind in ("hole",SIDE),
+                        refinements=4 if kind==SIDE else 40,
+                        speed_cap=maximum if kind==SIDE else None)
     stop()
     mean = requested if kind=="flange" else mean_speed(src)
     if not np.isclose(mean_speed(path),mean,rtol=.001,atol=1e-5):

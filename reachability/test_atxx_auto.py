@@ -102,6 +102,39 @@ class Automatic(TestCase):
                                lambda:None,redistribute=True)
 
 
+    def test_reuse_first_wave_in_every_three_group_order(self):
+        from itertools import permutations
+        from test_atxx import item
+        class Pool:
+            def __init__(self,*args,**kwargs): pass
+            def __enter__(self): return self
+            def __exit__(self,*args): pass
+            def submit(self,solver,key,kind,bounds,root):
+                if solver is not auto.original:
+                    raise AssertionError("Compatible stored candidates were recomputed")
+                start=100.+200.*order.index(kind)
+                result=Future()
+                result.set_result(item(kind,start,start+50.))
+                return result
+        model=dict(joints=list("abcdef"),limits={j:dict(max_velocity=3.) for j in "abcdef"})
+        motion=dict(workspace_x_min_m=0.,workspace_x_max_m=1.,workspace_conveyor_speed_mm_s=30.)
+        ctx=dict(vertical_config=(motion,100.,200.))
+        work={k:({i},{}) for i,k in enumerate(["flange","hole","visible_side"])}
+        for order in permutations(work):
+            with self.subTest(order=order), TemporaryDirectory() as tmp, \
+                 patch.object(atxx,"ProcessPoolExecutor",Pool), \
+                 patch("core.aubo_motion.enabled",return_value=True), \
+                 patch("core.aubo_preview.load_model",return_value=(model,None)), \
+                 patch.object(atxx.station,"tasks",return_value=work), \
+                 patch.object(atxx.station,"validate",return_value=({},{})) as validate, \
+                 patch.object(atxx.checks,"package"),patch.object(atxx.checks,"replay") as replay, \
+                 patch.object(atxx,"dashboard"):
+                _,plan,_,_=atxx.generate(ctx,"robot1",None,tmp,Event(),lambda line:None)
+                validate.assert_called_once()
+                replay.assert_called_once()
+                self.assertEqual(tuple(c["method"] for c in plan),order)
+
+
 class Batch(TestCase):
     def test_all_points_and_early_rejection(self):
         samples=np.arange(277)/100.

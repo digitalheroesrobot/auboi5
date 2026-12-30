@@ -121,8 +121,16 @@ class StationTest(TestCase):
 
     def test_retry_and_export(self):
         work = {kind:({i},{}) for i,kind in enumerate(GROUP)}
+        # The archive reads the final AT5 samples, including spray-off transfers.
+        phases = []
+        for i in range(2*len(work)-1):
+            t = np.array([2*i,2*i+1],float)
+            zeros = [[0.]*6]*2
+            phases.append(dict(time_s=t.tolist(),world_x_m=(.03*t).tolist(),
+                               poses=[[0,0,0,0,0,0,1]]*2,spray_on=[i%2==0]*2,
+                               joints=zeros,joint_velocity_rad_s=zeros,joint_acceleration_rad_s2=zeros))
         success = dict(painting_live_limit_failures=[],transfer_live_limit_failures=[],
-                       joints=b"[]",csv=b"test")
+                       joints=json.dumps(phases).encode(),csv=b"test")
         with TemporaryDirectory() as tmp, patch.object(station,"tasks",return_value=work), \
              patch.object(station,"_compute",compute), \
              patch("core.aubo_motion.export_identity",return_value=(list("abcdef"),None)), \
@@ -135,6 +143,12 @@ class StationTest(TestCase):
                 self.assertTrue(np.all(np.diff(z["time_s"])>0))
                 self.assertEqual(set(z["group_id"]),{1,2,3,4})
                 self.assertTrue(z["transfer_checked"])
+                ids = [GROUP[r["method"]] for r in records]
+                np.testing.assert_array_equal(z["at5_method_ids"],ids)
+                np.testing.assert_array_equal(z["ml_method"][::2],[ids[0],0,ids[1],0,ids[2],0,ids[3]])
+                np.testing.assert_array_equal(z["ml_spray_on"],z["ml_method"]!=0)
+                self.assertEqual(json.loads(str(z["schedule_json"])),records)
+                self.assertTrue(all(json.loads(str(z["candidates_json"])).values()))
                 self.assertIn("gap",str(z["failures_json"]))
                 self.assertEqual(z["output_csv"].tobytes(),(folder/"robot1.csv").read_bytes())
                 self.assertNotIn(b"spray_on",z["output_csv"].tobytes())

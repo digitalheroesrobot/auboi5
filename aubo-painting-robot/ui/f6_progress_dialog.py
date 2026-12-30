@@ -225,7 +225,7 @@ class _GroupPanel:
             self.remaining_label.setText("Remaining: —")
         elif self.remaining_s is not None and self.remaining_at is not None:
             left = max(0.0, self.remaining_s - (now - self.remaining_at))
-            self.remaining_label.setText("Remaining: ~" + _clock(left))
+            self.remaining_label.setText("Remaining: ~" + _clock(left) if left >= 1. else "Remaining: estimating")
         elif self.group_status in ("queued", "running", "retrying"):
             self.remaining_label.setText("Remaining: estimating")
         else:
