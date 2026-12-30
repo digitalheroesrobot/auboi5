@@ -62,6 +62,17 @@ def trajectory_speed_statistics(path):
     return float(np.min(speeds)), float(np.mean(speeds)), float(np.max(speeds))
 
 
+def _generation_time_text(value):
+    """Format the measured F6/ATXX wall-clock generation time in seconds."""
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return "— s"
+    if not np.isfinite(seconds) or seconds < 0.0:
+        return "— s"
+    return f"{seconds:.2f} s"
+
+
 def _spray_on_waypoint_count(path, fallback_path=None):
     """Count Spray-ON samples; fall back when replay display omits spray metadata."""
     if not isinstance(path, dict):
@@ -427,6 +438,9 @@ class TrajectoryResultDashboard(QWidget):
          self.selected_area_mm2, self.represented_area_mm2,
          self.coverage_label, self.coverage_available) = _dashboard_coverage(data)
         self.path = data.get("trajectory") or {}
+        self.generation_time_text = _generation_time_text(
+            data.get("generation_time_s")
+        )
         source_trajectory = data.get("trajectory") or {}
         self.spray_on_waypoints = _spray_on_waypoint_count(self.path, source_trajectory)
         self.report = data.get("six") or {}
@@ -587,7 +601,11 @@ class TrajectoryResultDashboard(QWidget):
             "FAIL": ("✕", "#ff6670", "#421e27", "FAIL"),
             "NOT_REACHED": ("○", "#8797a1", "#1b2932", "NOT REACHED"),
         }
-        for index, (name, state, detail) in enumerate(flange_stage_statuses(self.data)):
+        # AT2, AT3 and AT4 + RViz remain validation stages. The former
+        # SPRAY ON chip is replaced by the measured generation duration.
+        for index, (name, state, detail) in enumerate(
+            flange_stage_statuses(self.data)[:3]
+        ):
             symbol, accent, background, state_text = appearances[state]
             chip = QFrame()
             chip.setObjectName("StageStatusChip")
@@ -595,7 +613,7 @@ class TrajectoryResultDashboard(QWidget):
                 f"QFrame#StageStatusChip {{ background:{background}; "
                 f"border:1px solid {accent}; border-radius:8px; }}"
             )
-            chip.setToolTip(f"{name} · {state_text}\n{detail}")
+            chip.setToolTip(f"{name} · {state_text}\\n{detail}")
             chip_row = QHBoxLayout(chip)
             chip_row.setContentsMargins(10, 6, 10, 6)
             chip_row.setSpacing(8)
@@ -614,11 +632,45 @@ class TrajectoryResultDashboard(QWidget):
             chip_row.addWidget(icon)
             chip_row.addLayout(text_column, 1)
             row.addWidget(chip, 1)
-            if index < 3:
-                separator = QLabel("›")
-                separator.setAlignment(Qt.AlignCenter)
-                separator.setStyleSheet("color:#68818d;font-size:22px;font-weight:700;")
-                row.addWidget(separator)
+            separator = QLabel("›")
+            separator.setAlignment(Qt.AlignCenter)
+            separator.setStyleSheet("color:#68818d;font-size:22px;font-weight:700;")
+            row.addWidget(separator)
+
+        generation_chip = QFrame()
+        generation_chip.setObjectName("StageStatusChip")
+        generation_chip.setStyleSheet(
+            "QFrame#StageStatusChip { background:#103b2d; "
+            "border:1px solid #35d99a; border-radius:8px; }"
+        )
+        generation_chip.setToolTip(
+            "Total wall-clock time spent generating this trajectory, "
+            "from starting F6/ATXX calculation until the result was ready."
+        )
+        generation_row = QHBoxLayout(generation_chip)
+        generation_row.setContentsMargins(10, 6, 10, 6)
+        generation_row.setSpacing(8)
+        generation_icon = QLabel("⏱")
+        generation_icon.setAlignment(Qt.AlignCenter)
+        generation_icon.setFixedWidth(25)
+        generation_icon.setStyleSheet(
+            "color:#35d99a;font-size:23px;font-weight:900;border:0;"
+        )
+        generation_text = QVBoxLayout()
+        generation_text.setSpacing(1)
+        generation_title = QLabel("TOTAL GENERATION TIME")
+        generation_title.setStyleSheet(
+            "color:#f1f7fa;font-size:12px;font-weight:800;border:0;"
+        )
+        generation_value = QLabel(self.generation_time_text)
+        generation_value.setStyleSheet(
+            "color:#35d99a;font-size:12px;font-weight:900;border:0;"
+        )
+        generation_text.addWidget(generation_title)
+        generation_text.addWidget(generation_value)
+        generation_row.addWidget(generation_icon)
+        generation_row.addLayout(generation_text, 1)
+        row.addWidget(generation_chip, 1)
         return bar
 
     def _build(self):
