@@ -117,6 +117,30 @@ class FlangeResultDashboardDataTests(unittest.TestCase):
                 self.assertEqual(saved_summary["motion"], data["motion"])
                 self.assertEqual(saved_summary["paint_summary"], "validated")
 
+    def test_duplicate_inspection_npz_uses_incremented_filename(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "flange_inspection.npz"
+            ctx = {
+                "vertices": np.array([[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]]),
+                "faces": np.array([[0, 1, 2]]),
+                "product": np.eye(4),
+            }
+            data = {
+                "coverage_surface_mm": np.array([[10., 20., 30.]]),
+                "coverage_face_ids": np.array([7]),
+                "coverage_weights_mm2": np.array([12.5]),
+                "coverage_owner_index": np.array([0]),
+                "six": {"passed": True, "stages": {f"6-{i}": True for i in range(1, 10)}},
+                "trajectory": {"display_mm": np.array([[0., 0., 0.], [1., 0., 0.]]),
+                              "time_s": np.array([0., 1.]), "origin_x_mm": np.array([800., 810.])},
+                "at4": {"paint_summary": "validated"},
+            }
+            first = save_inspection(str(path), ctx, data)
+            second = save_inspection(str(path), ctx, data)
+            self.assertEqual(first.name, "flange_inspection.npz")
+            self.assertEqual(second.name, "flange_inspection_1.npz")
+            self.assertTrue(first.is_file() and second.is_file())
+
     def test_all_four_dashboard_stages_show_pass(self):
         data = {
             "six": {
