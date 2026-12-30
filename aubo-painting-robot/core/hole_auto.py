@@ -172,14 +172,20 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,spacing,event
 
 
 def save_inspection(path,ctx,data):
-    from core.trajectory_export_naming import inspection_npz_path
+    from core.trajectory_export_naming import inspection_npz_path, unique_export_path
 
-    path = inspection_npz_path(path, data)
+    base_path = inspection_npz_path(path, data)
 
     def encode(x):
         return json.dumps(x,default=lambda a:a.tolist())
     info={k:v for k,v in data.items() if k not in ("at4","six","trajectory","guides")}
     info["paint_summary"]=data.get("at4",{}).get("paint_summary")
-    with open(path,"xb") as out:
-        np.savez_compressed(out,vertices_mm=ctx["vertices"],faces=ctx["faces"],product=ctx["product"],
-            hole_json=encode(info),six_json=encode(data.get("six")),trajectory_json=encode(data.get("trajectory")))
+    while True:
+        target = unique_export_path(base_path)
+        try:
+            with open(target,"xb") as out:
+                np.savez_compressed(out,vertices_mm=ctx["vertices"],faces=ctx["faces"],product=ctx["product"],
+                    hole_json=encode(info),six_json=encode(data.get("six")),trajectory_json=encode(data.get("trajectory")))
+            return target
+        except FileExistsError:
+            base_path = target
