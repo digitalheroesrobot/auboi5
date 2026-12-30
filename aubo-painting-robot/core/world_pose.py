@@ -55,3 +55,16 @@ def build_cad_to_world_transform(roll_pitch_yaw_deg, cad_origin_world_xyz):
     transform[:3, :3] = world_rpy_to_rotation_matrix(roll_pitch_yaw_deg)
     transform[:3, 3] = position
     return transform
+
+
+def world_pose_record_to_matrix(pose):
+    """Convert a World Robot Settings pose record to a validated 4x4 transform.
+
+    Settings store translation in metres and absolute World-frame RPY in
+    degrees. The resulting matrix maps the STEP CAD frame into the World frame.
+    """
+    if not isinstance(pose, dict):
+        raise ValueError("World product pose settings must be a mapping.")
+    if "position" not in pose or "rpy_deg" not in pose:
+        raise ValueError("World product pose requires position and rpy_deg.")
+    return build_cad_to_world_transform(pose["rpy_deg"], pose["position"])
