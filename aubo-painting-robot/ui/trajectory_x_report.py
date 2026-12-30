@@ -843,14 +843,23 @@ class ATXPoseReport(QDialog):
         if not path: return
         try:
             if not path.lower().endswith(".csv"):path+=".csv"
-            with open(path,"w",encoding="utf-8",newline="") as f:
-                writer=csv.writer(f)
-                writer.writerow(["catalogue_kind","pose_id","surface_id","group_id","world_x_m",
-                    "tcp_product_x_mm","tcp_product_y_mm","tcp_product_z_mm",
-                    "tcp_robot_x_m","tcp_robot_y_m","tcp_robot_z_m","qx","qy","qz","qw",
-                    *self.result["joint_names"],"special_kind","special_phase","special_point_index","spray_on"])
-                for station,p,row in chain((first,),rows):
-                    writer.writerow(["ATX_HOLE_IK_PROVISIONAL_NOT_EXECUTABLE" if self.provisional else "ATX_INDEPENDENT_POSE_NOT_EXECUTABLE",p["pose_id"],p["surface_id"],p["group_id"],
-                            row.get("actual_world_x_m",station["x_m"]),*p["nozzle_mm"],*row["tcp_robot_m"],*row["quaternion_robot_xyzw"],*row["joints_rad"],p.get("special_kind",""),p.get("special_phase",""),p.get("special_point_index",""),p.get("spray_on","")])
+            from core.trajectory_export_naming import unique_export_path
+            base_path = path
+            while True:
+                candidate = unique_export_path(base_path)
+                try:
+                    with open(candidate,"x",encoding="utf-8",newline="") as f:
+                        writer=csv.writer(f)
+                        writer.writerow(["catalogue_kind","pose_id","surface_id","group_id","world_x_m",
+                            "tcp_product_x_mm","tcp_product_y_mm","tcp_product_z_mm",
+                            "tcp_robot_x_m","tcp_robot_y_m","tcp_robot_z_m","qx","qy","qz","qw",
+                            *self.result["joint_names"],"special_kind","special_phase","special_point_index","spray_on"])
+                        for station,p,row in chain((first,),rows):
+                            writer.writerow(["ATX_HOLE_IK_PROVISIONAL_NOT_EXECUTABLE" if self.provisional else "ATX_INDEPENDENT_POSE_NOT_EXECUTABLE",p["pose_id"],p["surface_id"],p["group_id"],
+                                    row.get("actual_world_x_m",station["x_m"]),*p["nozzle_mm"],*row["tcp_robot_m"],*row["quaternion_robot_xyzw"],*row["joints_rad"],p.get("special_kind",""),p.get("special_phase",""),p.get("special_point_index",""),p.get("spray_on","")])
+                    break
+                except FileExistsError:
+                    base_path = candidate
+            QMessageBox.information(self,"ATX export",f"CSV saved to:\\n{candidate}")
         except Exception as exc: QMessageBox.warning(self,"ATX export",str(exc))
 
