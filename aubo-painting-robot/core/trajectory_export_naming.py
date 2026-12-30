@@ -57,7 +57,11 @@ def trajectory_export_stem(ctx, data):
     if (product.shape != (4, 4) or not np.isfinite(product).all()
             or not np.allclose(product[3], [0.0, 0.0, 0.0, 1.0], atol=1e-8)):
         raise ValueError("The current product World pose is unavailable for the export filename.")
-    rpy = Rotation.from_matrix(product[:3, :3]).as_euler("xyz", degrees=True)
+    configured_rpy = np.asarray(ctx.get("product_rpy_deg", []), dtype=float)
+    if configured_rpy.shape == (3,) and np.isfinite(configured_rpy).all():
+        rpy = configured_rpy
+    else:
+        rpy = Rotation.from_matrix(product[:3, :3]).as_euler("xyz", degrees=True)
 
     return "_".join((
         robot,
