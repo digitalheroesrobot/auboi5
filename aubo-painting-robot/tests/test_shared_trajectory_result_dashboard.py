@@ -5,7 +5,8 @@ import numpy as np
 
 from ui.flange_result_dashboard import (
     FlangeResultDashboard, TrajectoryResultDashboard,
-    _dashboard_coverage, _indexed_profile, _spray_on_waypoint_count,
+    _dashboard_coverage, _generation_time_text, _indexed_profile,
+    _spray_on_waypoint_count,
 )
 
 
@@ -13,6 +14,22 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class SharedTrajectoryDashboardTests(unittest.TestCase):
+    def test_total_generation_time_is_formatted_in_seconds(self):
+        self.assertEqual(_generation_time_text(46.511), "46.51 s")
+        self.assertEqual(_generation_time_text(0.0), "0.00 s")
+
+    def test_missing_or_invalid_generation_time_is_not_fabricated(self):
+        self.assertEqual(_generation_time_text(None), "— s")
+        self.assertEqual(_generation_time_text(float("nan")), "— s")
+        self.assertEqual(_generation_time_text(-1.0), "— s")
+
+    def test_dashboard_replaces_spray_on_chip_with_generation_time(self):
+        source = (ROOT / "ui" / "flange_result_dashboard.py").read_text()
+        self.assertIn("flange_stage_statuses(self.data)[:3]", source)
+        self.assertIn('QLabel("⏱")', source)
+        self.assertIn('QLabel("TOTAL GENERATION TIME")', source)
+        self.assertIn("self.generation_time_text", source)
+
     def test_hole_does_not_claim_unmeasured_coating_coverage(self):
         result = _dashboard_coverage({
             "status": "HOLE_INSPECTION",
