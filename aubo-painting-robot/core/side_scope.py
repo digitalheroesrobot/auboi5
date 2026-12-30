@@ -104,9 +104,14 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,view,event,pr
                 result["passage"]=passage(result,v,f,frame,camera.surface,stop,progress)
                 progress("[F 4] "+result["passage"]["status"])
                 from core.side_cycle import cycle
-                result["cycle"]=cycle(result,v,f,frame,camera.surface,
-                                      float(profile.get("spray_cone_angle_deg",0)),stop,progress)
-                progress("[F 4] "+result["cycle"]["status"])
+                cone=float(profile.get("spray_cone_angle_deg",0))
+                def fresh_plans():
+                    first=cycle(result,v,f,frame,camera.surface,cone,stop,progress)
+                    progress("[F 4] "+first["status"])
+                    alternatives=first.pop("alternatives",[])
+                    result.setdefault("cycle",first)
+                    return [first,*alternatives]
+
                 from core.side_reschedule import schedules,trial_count
                 from core.f_search_progress import SearchProgress
                 from core.side_validation import clearance,validate
@@ -118,9 +123,6 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,view,event,pr
                     from pathlib import Path
                     workspace=Path(__file__).resolve().parents[2]
                     base=np.asarray(robot_base)
-                    first=result["cycle"]
-                    alternatives=first.pop("alternatives",[])
-                    plans=[first,*alternatives]
                     speed=result["passage"]["speed_mm_s"]
                     previous=None
                     if side_seed is not None:
@@ -133,9 +135,26 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,view,event,pr
                             progress(f"[F] Previous path skipped · {exc}")
                         else:
                             progress(f"[F] Previous path · current coverage {previous[0]['percent']:.4f}% · rechecking AT2–AT4")
-                            plans=[previous[0]]+[p for p in plans if p.get("schedule")]
+                    # A rechecked preferred seed can finish without rebuilding every
+                    # stroke combination. Resume the ordinary search on rejection.
+                    lazy=previous is not None and (isinstance(side_seed,str) or
+                                                   previous[0]["percent"]>=PREFERRED_PERCENT)
+                    plans=[] if lazy else fresh_plans()
+                    if previous is not None:
+                        plans=[previous[0]]+[p for p in plans if p.get("schedule")]
                     meter=SearchProgress(progress,trial_count(result["vertical"],plans,speed))
-                    options=schedules(result["vertical"],plans,speed,frame,base,workspace,stop,progress,meter,previous=previous)
+                    goal=min(PREFERRED_PERCENT,max((p.get("percent",0) for p in plans),default=0.))
+                    def proposals():
+                        nonlocal goal
+                        if lazy:
+                            meter.begin("previous schedule")
+                            yield previous
+                            plans.extend(p for p in fresh_plans() if p.get("schedule"))
+                            meter.total=trial_count(result["vertical"],plans,speed)
+                            goal=min(PREFERRED_PERCENT,max(p.get("percent",0) for p in plans))
+                        yield from schedules(result["vertical"],plans,speed,frame,base,workspace,
+                                             stop,progress,meter,previous=previous,previous_checked=lazy)
+                    options=proposals()
                     from itertools import chain
                     from core.side_recovery import CollisionRetries
                     retries=CollisionRetries()
@@ -146,6 +165,8 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,view,event,pr
                     if previous is None:
                         options=chain(automatic(result["vertical"],plans,speed,frame,base,workspace,
                                                 vertical_config,camera.surface,stop,progress),options)
+                    cad_queue=[]
+                    tried_cad=set()
                     local_queue=[]
                     tried_local=set()
                     roll_queue=[]
@@ -153,6 +174,12 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,view,event,pr
                     def with_roll_retries(original):
                         for trial in original:
                             yield trial
+                            while cad_queue:
+                                from core.side_seed import repair_contacts
+                                plan,path,report=cad_queue.pop()
+                                for repaired,payload in repair_contacts(plan,path,report,result,v,f,
+                                                                      frame,camera.surface,cone,stop,progress):
+                                    yield repaired,payload
                             while local_queue:
                                 plan,path,report=local_queue.pop()
                                 try:
@@ -174,10 +201,6 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,view,event,pr
                                     stop()
                                     progress(f"[F6] Roll proposal unavailable · {exc}")
                     options=with_roll_retries(options)
-                    # Reordering, rolling and retiming preserve the same witnesses.
-                    # Once the best available coverage passes, no additional
-                    # search can improve the area on this set of plans.
-                    goal=min(PREFERRED_PERCENT,max((p.get("percent",0) for p in plans),default=0.))
                     history=[]
                     best=None
                     for index,(plan,candidate) in enumerate(options):
@@ -200,6 +223,13 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,view,event,pr
                         meter.cause=six.get("collision_cause")
                         retries.record(plan,candidate,six)
                         reason=six["scene"]
+                        if (reason=="BLOCKED_BY_CAD" and plan.get("relative_speed")==0
+                                and plan.get("order_change")!="CAD-clear stroke run" and len(tried_cad)<3
+                                and np.any(six.get("gun_collision",()))):
+                            token=tuple((r.get("row"),r.get("offset_x"),r["up"]) for r in plan["schedule"])
+                            if token not in tried_cad:
+                                tried_cad.add(token)
+                                cad_queue.append((plan,candidate,six))
                         if (reason in ("COLLISION","BLOCKED_BY_SPLINE","INCOMPLETE_IK",
                                        "BLOCKED_NO_CONTINUOUS_IK","BLOCKED_BEFORE_AT3")
                                 and not candidate.get("roll_search")
@@ -224,6 +254,10 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,view,event,pr
                         six["schedule_history"]=history
                         score=validation_rank(plan,candidate,six)
                         valid=score[0]
+                        if reason=="UNAVAILABLE":
+                            progress("[F AT3] Validation unavailable · "+str(six.get("error",""))[-500:])
+                            if best is not None and best[0]:
+                                break
                         if best is not None and score<=best:
                             continue
                         best=score
@@ -266,7 +300,7 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,view,event,pr
                                 break
                             progress(f"[F6] Retained validated {plan['percent']:.3f}% · searching for higher coverage")
                             continue
-                        if six["scene"]=="UNAVAILABLE":
+                        if reason=="UNAVAILABLE":
                             break
                 except ValueError as exc:
                     result["trajectory_error"]=str(exc)

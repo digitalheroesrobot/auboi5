@@ -186,7 +186,7 @@ def saved_solution(raw,path,base,model,stop):
                 peak_step_deg=float(np.rad2deg(peak)))
 
 
-def _validate(path,frame,base,surface,profile,vertices,faces,name,event,stop,progress,*,motion,solution=None):
+def _validate(path,frame,base,surface,profile,vertices,faces,name,event,stop,progress,*,motion,solution=None,gun_contacts=None):
     from core.aubo_preview import load_model
     from core.aubo_atx import run_scan,validate_profile
     from Axial_IK import AxialIK
@@ -197,8 +197,10 @@ def _validate(path,frame,base,surface,profile,vertices,faces,name,event,stop,pro
     stages["6-1"]=bool(not path["bad_spray"].any() and not path["too_close"].any() and not path["too_far"].any())
     out=dict(executable=False,passed=False,stages=stages,scene="BLOCKED_NO_CONTINUOUS_IK",
              at2_passed=False,at3_samples=0)
-    progress("[F 6-2] Checking gun against full moving CAD")
-    out["gun_collision"]=gun_test(path,frame,surface,stop)
+    if gun_contacts is None:
+        progress("[F 6-2] Checking gun against full moving CAD")
+        gun_contacts=gun_test(path,frame,surface,stop)
+    out["gun_collision"]=gun_contacts
     workspace=Path(__file__).resolve().parents[2]
     source="Optimized Side" if path.get("auto_side") else "Saved Side"
     try:
@@ -348,13 +350,17 @@ def validate(path,frame,base,surface,profile,vertices,faces,name,event,stop,prog
     solution={"_side_joints":raw,"generated":generated} if raw is not None else None
     budget=8
     final_rejection=None
+    # Only the identical TCP knots within this one call share the gun/CAD
+    # query. Each branch still checks its own spline, midpoints and scene.
+    gun_contacts=None
     history=[]
     for attempt in range(9):
         if attempt>=budget:
             break
         stop()
         out=_validate(path,frame,base,surface,profile,vertices,faces,name,event,stop,progress,
-                      motion=motion,solution=solution)
+                      motion=motion,solution=solution,gun_contacts=gun_contacts)
+        gun_contacts=out.get("gun_collision")
         if out.pop("_no_alternative",False):
             return out
         pending=out.pop("_pending",[])

@@ -3,7 +3,7 @@ import json
 import numpy as np
 from core.side_coverage import accepted
 from scipy.spatial.transform import Rotation
-from core.side_cycle import hits
+from core.side_cycle import hits, clear_segments
 from core.side_trajectory import trajectory
 
 
@@ -134,9 +134,9 @@ def reassess(seed,data,vertices,faces,frame,surface,cone,stop):
             ids=np.flatnonzero(target & ~mask)
             hit,origins=hits(item["section"],up,item["start_s"],xyz[ids],normals[ids],
                              item["offset_x"],0.,slope,5.,stop)
-            for k,(i,p) in enumerate(zip(ids[hit],(origins[hit]-offset)@rot)):
-                if k%256==0:stop()
-                mask[i]=surface.clear_to_plane(p,points[i])
+            chosen=ids[hit]
+            if len(chosen):
+                mask[chosen]=clear_segments(surface,(origins[hit]-offset)@rot,points[chosen],stop)
     total=w.sum()
     percent=float(100*w[mask].sum()/total) if total>0 else 0.
     if not accepted(percent):
@@ -144,3 +144,47 @@ def reassess(seed,data,vertices,faces,frame,surface,cone,stop):
     plan.update(mask=mask,percent=percent)
     path["met"]=True
     return plan,path
+
+
+def clear_runs(plan,path,report):
+    """Split at recorded gun contacts, preserving whole strokes and internal links."""
+    if plan.get("relative_speed")!=0 or not plan.get("schedule"):
+        return
+    t=np.asarray(path["time_s"])
+    blocked=np.asarray(report["gun_collision"],bool)
+    if blocked.shape!=t.shape or not blocked.any():
+        return
+    contacts=t[blocked]
+    items=plan["schedule"]
+    runs=[]
+    first=0
+    for i,item in enumerate(items):
+        a,b=item["start_s"],item["end_s"]
+        on_stroke=np.any((contacts>=a-1e-8)&(contacts<=b+1e-8))
+        on_link=i and np.any((contacts>items[i-1]["end_s"])&(contacts<a))
+        if on_stroke or on_link:
+            if i>first:runs.append(items[first:i])
+            first=i+int(on_stroke)
+    if first<len(items):runs.append(items[first:])
+    for run in sorted(runs,key=lambda rows:rows[-1]["end_s"]-rows[0]["start_s"],reverse=True):
+        if len(run)==len(items) or any("section" not in row for row in run):
+            continue
+        # No inherited hit mask, witnesses, saved IK or time-dependent blending.
+        yield dict(relative_speed=0.,schedule=[dict(run[0],transfer_s=0.),*run[1:]])
+
+
+def repair_contacts(plan,path,report,data,vertices,faces,frame,surface,cone,stop,progress):
+    """Offer a re-scored continuous alternative to the normal F6 validator."""
+    for source in clear_runs(plan,path,report):
+        stop()
+        try:
+            repaired,candidate=reassess((frame,source,np.empty((0,4))),data,vertices,
+                                        faces,frame,surface,cone,stop)
+        except ValueError as exc:
+            progress(f"[F6 CAD] Skipping stroke run · {exc}")
+            continue
+        repaired.update(order_change="CAD-clear stroke run",contact_retry=True)
+        progress(f"[F6 CAD] Rechecking {len(source['schedule'])}/{len(plan['schedule'])} "
+                 f"whole strokes · {repaired['percent']:.3f}% of original area")
+        yield repaired,candidate
+        return

@@ -219,18 +219,20 @@ def trial_count(vertical,plans,speed):
         for _,centres,angles,_,_ in _passes(vertical,plan,speed))
 
 
-def schedules(vertical, plans, speed, frame, base, workspace, stop, progress,meter=None,*,previous=None):
+def schedules(vertical, plans, speed, frame, base, workspace, stop, progress,meter=None,*,previous=None,previous_checked=False):
     from core.aubo_preview import load_model
     from Axial_IK import AxialIK
     from D1_Vertical import limits
     pending=[]
     for plan in plans:
         stop()
-        if meter:meter.begin("original schedule")
-        if previous is not None and plan is previous[0]:
-            yield previous
-        else:
-            yield plan,trajectory(vertical,plan,speed,frame,stop)
+        saved=previous is not None and plan is previous[0]
+        if not (saved and previous_checked):
+            if meter:meter.begin("original schedule")
+            if saved:
+                yield previous
+            else:
+                yield plan,trajectory(vertical,plan,speed,frame,stop)
         if plan.get("relative_speed")==0 and accepted(plan.get("percent",0)):
             pending.append(list(_passes(vertical,plan,speed)))
     pending=[group for group in pending if group]

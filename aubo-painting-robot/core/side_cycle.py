@@ -288,9 +288,9 @@ def tracking_candidates(rows,sample,xyz,normals,ref,speed,low,slope,maximum,stop
                 continue
             for section in rays.sections(r,x):
                 hit,origins=hits(section,True,0.,points,normals[sample],x,0.,slope,8.,stop)
-                for k in np.flatnonzero(hit):
-                    hit[k]=rays.surface.clear_to_plane((origins[k]-rays.offset)@rays.rotation,
-                                                       (points[k]-rays.offset)@rays.rotation)
+                if hit.any():
+                    hit[hit]=clear_segments(rays.surface,(origins[hit]-rays.offset)@rays.rotation,
+                                            (points[hit]-rays.offset)@rays.rotation,stop)
                 if hit.any():
                     legacy.append(x in grid)
                     probes.append((len(rows)+len(extra),x,hit))
@@ -327,12 +327,15 @@ def tracking_candidates(rows,sample,xyz,normals,ref,speed,low,slope,maximum,stop
                 links=1.875*np.maximum(dist/min(250.,maximum-speed),angle[:,None]/2.)
             dt=links+cost[:,None]
             scores=np.where(t+dt<=b,gain[:,None]/dt**power,0.)
-            while scores.max()>0:
-                k,h=np.unravel_index(scores.argmax(),scores.shape)
+            # Stable order reproduces repeated argmax, without rescanning
+            # every probe for every blocked link.
+            for flat in np.argsort(-scores.ravel(),kind="stable"):
+                k,h=divmod(int(flat),2)
+                if scores[k,h]<=0:break
                 if (last is None or rays is None or
                         rays.link(endpoint(last[0],1-last[1]),endpoint(k,h))):break
-                scores[k,h]=0.
             else:break
+            if scores[k,h]<=0:break
             j=int(index[k])
             schedule.append(dict(row=j,index=rows[j]["index"],up=bool(h==0),
                 transfer_s=links[k,h],start_s=t+links[k,h],end_s=t+dt[k,h],offset_x=xs[k]))

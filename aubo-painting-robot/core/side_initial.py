@@ -21,7 +21,7 @@ def traversals(cycle, cap):
             yield dict(reverse, order_change="rotate reverse")
 
 
-def placements(plan, path, speed, base, model):
+def placements(plan, path, speed, base, model, *, expand_if=None, preferred_x_mm=None):
     lo, hi = plan["reference_s"]
     t = path["time_s"]
     centre = (t[0]+t[-1])/2
@@ -31,7 +31,18 @@ def placements(plan, path, speed, base, model):
     best = balanced_shift(path["world_mm"], base, model, left, right)
     # The two late proposals leave room for preceding groups in ATXX.
     seen = []
-    for shift in (left+.94*(right-left), left+.73*(right-left), best):
+    shifts=[left+.94*(right-left), left+.73*(right-left), best]
+    if preferred_x_mm is not None:
+        dx=float(preferred_x_mm)-float(path["origin_x_mm"][0])
+        if left<=dx<=right:
+            shifts.insert(0,dx)
+    def candidates():
+        yield from shifts
+        # Probe the full connected interval only if preferred clocks failed.
+        if expand_if is not None and expand_if():
+            for fraction in (.06,.27,.5,0.,1.):
+                yield left+fraction*(right-left)
+    for shift in candidates():
         if all(abs(shift-old) > .5 for old in seen):
             seen.append(shift)
             yield centre+shift/speed, shift
@@ -97,7 +108,11 @@ def proposals(vertical, cycle, speed, frame, base, model, limits, stop, surface=
         edges = [item[k] for item in plan["schedule"] for k in ("start_s","end_s")]
         idx = np.unique(np.r_[np.arange(0,len(t),5), np.searchsorted(t, np.array(edges)-1e-8)])
         frames = base[:3,:3].T @ Rotation.from_quat(path["world_quat_xyzw"]).as_matrix()
-        for centre, shift in placements(plan, path, speed, base, model):
+        before=len(choices)
+        preferred=1000.*frame[0,3]
+        for centre,shift in placements(plan,path,speed,base,model,
+                                       expand_if=lambda:len(choices)==before,
+                                       preferred_x_mm=preferred):
             stop()
             xyz = ((path["world_mm"]+[shift,0,0])/1000-base[:3,3]) @ base[:3,:3]
             # Smooth on the actual clock before decimation, as in dense _search.
