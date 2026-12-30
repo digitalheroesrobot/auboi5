@@ -197,7 +197,7 @@ class TestPaintingGeometry(unittest.TestCase):
         path=Path(__file__).with_name("main_window.py")
         if not path.exists():path=Path(__file__).resolve().parents[1]/"aubo-painting-robot/app/main_window.py"
         tree=ast.parse(path.read_text(encoding="utf-8"))
-        names={"_painting_area_storage","_save_painting_areas","_restore_painting_areas"}
+        names={"_legacy_surface_patch_fingerprint","_painting_area_storage","_save_painting_areas","_restore_painting_areas"}
         main_class=next(n for n in tree.body if isinstance(n,ast.ClassDef) and n.name=="MainWindow")
         methods=[n for n in main_class.body if isinstance(n,ast.FunctionDef) and n.name in names]
         ns={"Path":Path,"json":json,"DECISION_TO_FACE_STATUS":{
@@ -254,7 +254,7 @@ class TestPaintingGeometry(unittest.TestCase):
         path=Path(__file__).with_name("main_window.py")
         if not path.exists():path=Path(__file__).resolve().parents[1]/"aubo-painting-robot/app/main_window.py"
         tree=ast.parse(path.read_text(encoding="utf-8"))
-        names={"_geometry_surface_method_storage","_geometry_surface_method_map",
+        names={"_legacy_surface_patch_fingerprint","_geometry_surface_method_storage","_geometry_surface_method_map",
                "_save_geometry_surface_methods","_restore_or_initialize_geometry_surface_methods"}
         main_class=next(n for n in tree.body if isinstance(n,ast.ClassDef) and n.name=="MainWindow")
         methods=[n for n in main_class.body if isinstance(n,ast.FunctionDef) and n.name in names]
@@ -802,7 +802,8 @@ class TestPaintingGeometry(unittest.TestCase):
         self.assertIn("def _on_viewer_background_clicked",source)
         # Keep the real robot-assignment counts; only the redundant percentage bar is removed.
         self.assertIn("PAINTING AREAS ASSIGNED:",source)
-        self.assertIn("Assigned {counts['assigned']}/{len(eligible)}",source)
+        self.assertIn("self.area_overview.refresh(",source)
+        self.assertNotIn("Remove R{i}",source)
 
     def test_group_highlight_clears_to_single_and_full_product(self):
         import ast
@@ -899,10 +900,17 @@ class TestPaintingGeometry(unittest.TestCase):
         tree=ast.parse(path.read_text())
         names={"SurfaceListComboBox","SurfaceReviewCheckBox","SurfaceSelectionRow","_scroll_surface_list",
                "_surface_type_group_label"}
+        # Qt modules may expose widget classes lazily.
         ns={**vars(QtCore),**vars(QtGui),**vars(QtWidgets),
             "DECISION_PAINT":"paint","DECISION_NO_PAINT":"no_paint","DECISION_REQUIRES_INSPECTION":"requires"}
         nodes=[n for n in tree.body if isinstance(n,(ast.ClassDef,ast.FunctionDef)) and n.name in names]
         build=next(n for n in ast.walk(tree) if isinstance(n,ast.FunctionDef) and n.name=="_build_patch_rows")
+        for node in ast.walk(ast.Module(body=nodes+[build],type_ignores=[])):
+            if isinstance(node,ast.Name) and (node.id.startswith("Q") or node.id=="Signal"):
+                for module in (QtCore,QtGui,QtWidgets):
+                    if hasattr(module,node.id):
+                        ns[node.id]=getattr(module,node.id)
+                        break
         exec(compile(ast.Module(body=nodes+[build],type_ignores=[]),str(path),"exec"),ns)
         app=QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
         scroll=QtWidgets.QScrollArea()

@@ -2176,21 +2176,14 @@ class MainWindow(QMainWindow):
             buttons.addWidget(button)
             self.robot_area_buttons.append(button)
         area_layout.addLayout(buttons)
-        remove_row=QHBoxLayout()
-        for i,robot in enumerate(ROBOT_AREA_COLORS,1):
-            button=QPushButton(f"Remove R{i}")
-            button.setToolTip(f"Remove Robot {i} from selected surfaces and linked features. Keep other robots.")
-            button.clicked.connect(lambda checked=False,r=robot:self._assign_selected_painting_area(r,remove=True))
-            remove_row.addWidget(button)
-            self.robot_area_buttons.append(button)
-        area_layout.addLayout(remove_row)
-        self.robot_area_counts=QLabel()
-        self.robot_area_counts.setWordWrap(True)
-        area_layout.addWidget(self.robot_area_counts)
         clear_button=QPushButton("Clear all robots from selection")
         clear_button.clicked.connect(lambda:self._assign_selected_painting_area(None))
         area_layout.addWidget(clear_button)
         self.robot_area_buttons.append(clear_button)
+        from ui.robot_assignments import AssignmentOverview
+        self.area_overview=AssignmentOverview()
+        self.area_overview.filter_changed.connect(self._filter_area_rows)
+        area_layout.addWidget(self.area_overview)
         patch_layout.addWidget(self.robot_area_controls)
         self.robot_area_controls.hide()
 
@@ -2721,6 +2714,7 @@ class MainWindow(QMainWindow):
         from core.painting_geometry import INSPECTION_TYPES as TYPES
         catalogue=self._effective_geometry_groups()
         by_id={int(p["patch_id"]):p for p in catalogue.get("patches",[])}
+        from ui.robot_assignments import SurfaceOwners
         for patch_id in sorted(self.patch_inspection,
                                key=lambda pid:(int(by_id.get(pid,{}).get("group_id") or 2147483647),pid)):
 
@@ -2760,7 +2754,9 @@ class MainWindow(QMainWindow):
                 marker=QLabel(f"●  {label}")
                 marker.setStyleSheet(f"color: {color}; font-size: 13px; font-weight: 600;")
             outer.addWidget(marker)
-            owner_badge=QLabel("Unassigned")
+            owner_badge=SurfaceOwners(patch_id)
+            owner_badge.changed.connect(lambda pid,r,checked:
+                self._assign_selected_painting_area(r,remove=not checked,patch_id=pid))
             owner_badge.hide()
             outer.addWidget(owner_badge)
 
@@ -2897,6 +2893,7 @@ class MainWindow(QMainWindow):
             }
 
         self.patch_rows_layout.addStretch()
+        self._area_controls_state=None
 
 
     def _effective_geometry_groups(self, world_vertical=None):
@@ -3127,6 +3124,9 @@ class MainWindow(QMainWindow):
         self._highlighted_patch_row_id=primary if primary in selected_ids else None
         self._refresh_area_buttons()
         if scroll and primary in selected_ids:
+            if self.patch_row_widgets[primary]["row"].isHidden():
+                self.area_overview.scope.setCurrentIndex(0)
+                self.area_overview.search.clear()
             self._expand_patch_inspection_section()
             self.patch_inspection_panel.show()
             self.patch_scroll.ensureWidgetVisible(
@@ -3407,14 +3407,14 @@ class MainWindow(QMainWindow):
                     or getattr(self.viewer,"_interactive_pending_spray_strokes",[])
                     or getattr(self.viewer,"_interactive_spray_stroke_input_poses",[]))
 
-    def _assign_selected_painting_area(self, robot, *, remove=False):
+    def _assign_selected_painting_area(self, robot, *, remove=False, patch_id=None):
         if self.current_stage2_result is None or self.active_stage!=STAGE_SURFACE_IDENTIFICATION:
             return
         if not self._painting_area_editable():
             QMessageBox.warning(self,"Assign Painting Area","Clear the current spray route before changing its robot assignments.")
             return
         from core.painting_geometry import assign_robot_area
-        selected=set(getattr(self,"_highlighted_patch_row_ids",set()))
+        selected={patch_id} if patch_id is not None else self._visible_area_selection()
         updated,changed=assign_robot_area(self.painting_area_assignments,selected,
             self._eligible_painting_areas(),self._effective_geometry_groups(),robot,remove=remove)
         if not changed:
@@ -3555,33 +3555,54 @@ class MainWindow(QMainWindow):
             return self._persist_patch_inspection()
         return self._save_geometry_surface_methods()
 
+    def _visible_area_selection(self):
+        return {pid for pid in getattr(self,"_highlighted_patch_row_ids",())
+                if pid in self.patch_row_widgets and not self.patch_row_widgets[pid]["row"].isHidden()}
+
+    def _filter_area_rows(self):
+        active=self.current_stage2_result is not None and self.active_stage==STAGE_SURFACE_IDENTIFICATION
+        shown=0
+        for pid,widgets in self.patch_row_widgets.items():
+            owner=widgets["owner"]
+            method=widgets["method"]
+            label=method.currentText() if method is not None else widgets["type_marker"].text()
+            visible=not active or self.area_overview.accepts(pid,label,owner.eligible,owner.robots)
+            widgets["row"].setVisible(visible)
+            shown+=int(visible)
+        total=len(self.patch_row_widgets)
+        self.area_overview.matches.setText(f"Showing {shown} of {total} surfaces" if shown
+                                           else "No matches · Change the filter or search")
+        self._refresh_area_buttons()
+
     def _refresh_area_display(self):
-        from core.painting_geometry import assigned_robots, robot_area_color, painting_area_counts
+        from core.painting_geometry import assigned_robots
         active=self.current_stage2_result is not None
-        self.robot_area_controls.setVisible(active and self.active_stage==STAGE_SURFACE_IDENTIFICATION)
         eligible=self._eligible_painting_areas()
         owners=self.painting_area_assignments
+        editable=self._painting_area_editable()
         for pid,widgets in self.patch_row_widgets.items():
-            robots=assigned_robots(owners.get(pid)) if active and pid in eligible else ()
-            badge=widgets["owner"]
-            badge.setVisible(active)
-            badge.setText(" + ".join(r.upper() for r in robots) if robots else ("Unassigned" if pid in eligible else "Not assigned"))
-            badge.setStyleSheet("font-weight: 600; color: "+(robot_area_color(robots) if robots else "#AFC3D0"))
+            robots=assigned_robots(owners.get(pid)) if pid in eligible else ()
+            widgets["owner"].refresh(pid in eligible,robots,editable)
         if active:
             self.viewer.set_surface_robot_assignments({p:r for p,r in owners.items() if p in eligible})
-        counts=painting_area_counts(eligible,owners)
-        per=counts["per_robot"]
-        self.robot_area_counts.setText(
-            f"R1 {per['robot1']}   ·   R2 {per['robot2']}   ·   R3 {per['robot3']}\n"
-            f"Assigned {counts['assigned']}/{len(eligible)}   ·   Shared {counts['overlap']}   ·   Unassigned {counts['unassigned']}")
-        self._refresh_area_buttons()
+        self.area_overview.refresh(self.patch_row_widgets,eligible,owners)
+        self._filter_area_rows()
 
     def _refresh_area_buttons(self):
         if not hasattr(self,"robot_area_buttons"):
             return
-        enabled=(self.active_stage==STAGE_SURFACE_IDENTIFICATION and self.current_stage2_result is not None
-                 and self._painting_area_editable() and bool(getattr(self,"_highlighted_patch_row_ids",set())))
-        self.robot_area_controls.setVisible(self.current_stage2_result is not None and self.active_stage==STAGE_SURFACE_IDENTIFICATION)
+        active=self.current_stage2_result is not None and self.active_stage==STAGE_SURFACE_IDENTIFICATION
+        editable=active and self._painting_area_editable()
+        self.robot_area_controls.setVisible(active)
+        if getattr(self,"_area_controls_state",None)!=(active,editable):
+            self._area_controls_state=(active,editable)
+            for widgets in self.patch_row_widgets.values():
+                owner=widgets["owner"]
+                owner.setVisible(active)
+                owner.setEnabled(editable and owner.eligible)
+                if not active:
+                    widgets["row"].show()
+        enabled=editable and bool(self._visible_area_selection())
         for button in self.robot_area_buttons:
             button.setEnabled(enabled)
 
@@ -4000,6 +4021,8 @@ class MainWindow(QMainWindow):
         self.patch_inspection_path = None
 
         if hasattr(self, "patch_inspection_panel"):
+            self.area_overview.scope.setCurrentIndex(0)
+            self.area_overview.search.clear()
             self._clear_patch_rows()
             self.patch_inspection_panel.hide()
 
@@ -4479,6 +4502,8 @@ class MainWindow(QMainWindow):
 
         # Moving to planning must never modify or persist robot ownership.
         self.active_stage = stage_index
+        if stage_index == STAGE_SURFACE_IDENTIFICATION and self.current_stage2_result is not None:
+            self._filter_area_rows()
         if stage_index == STAGE_SPRAY_TRAJECTORY:
             self.stage_completed[STAGE_SURFACE_IDENTIFICATION] = True
         self._refresh_workflow_ui()

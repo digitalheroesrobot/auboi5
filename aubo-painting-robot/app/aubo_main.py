@@ -34,12 +34,6 @@ class AuboWindow(MainWindow):
             self._atx_handoff=None
             self._confirmed_x_export_state=None
             self.status_bar.showMessage("AUBO installation updated. Verify Robot 1 Y before use. Regenerate ATX–AT5 if mounts changed.",20000)
-        compare = QPushButton("Compare 3 robots · Auto assign")
-        compare.clicked.connect(self._compare_painting_areas)
-        self.robot_area_controls.layout().addWidget(compare)
-        batch = QPushButton("F6 · Generate 3 tracks")
-        batch.clicked.connect(self._generate_cell_f6)
-        self.robot_area_controls.layout().addWidget(batch)
         self.product_file_settings = QSettings("DigitalHeroesRobot","AuboI5PaintingRobot")
         # The live simulation profile already applies the requested 5% margin.
         # Migrate the old AUBO defaults once; future explicit user settings
