@@ -104,7 +104,10 @@ class AT5Tests(unittest.TestCase):
             path=Path(tmp)/"at5.csv";csv_path,joint=save_at5_exports(path,payload)
             self.assertTrue(csv_path.is_file() and joint.is_file())
             self.assertFalse(Path(str(path)+".plan.json").exists())
-            with self.assertRaises(ValueError):save_at5_exports(path,payload)
+            numbered_csv,numbered_joint=save_at5_exports(path,payload)
+            self.assertEqual(numbered_csv.name,"at5_1.csv")
+            self.assertEqual(numbered_joint.name,"at5_1.csv.joints.json")
+            self.assertTrue(numbered_csv.is_file() and numbered_joint.is_file())
 
     def test_stationary_tcp_transfer_zero_is_valid_for_all_robots(self):
         groups=[group(1,[0.,.5,1.],[.4,.415,.43],[[0,0,0]]*3),
