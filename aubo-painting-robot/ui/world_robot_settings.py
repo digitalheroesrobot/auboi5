@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 
 from core.aubo_workplace import ROBOT3_POSITION
-from core.world_pose import world_pose_record_to_matrix, world_rpy_to_rotation_matrix
+from core.world_pose import world_pose_record_to_matrix
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QKeyEvent
 from PySide6.QtWidgets import (
@@ -49,10 +49,6 @@ def workspace_motion_settings(settings):
     if values["workspace_x_min_m"] >= values["workspace_x_max_m"]:
         raise ValueError("Workspace minimum World X must be less than maximum World X.")
     return values
-
-
-def _rotation_from_rpy(rpy_deg):
-    return world_rpy_to_rotation_matrix(rpy_deg)
 
 
 def _rpy_from_rotation(rotation):
