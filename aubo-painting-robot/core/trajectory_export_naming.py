@@ -74,6 +74,28 @@ def trajectory_export_stem(ctx, data):
     ))
 
 
+def unique_export_path(path, *, related_paths=None):
+    """Return the first unused numbered destination without replacing any file.
+
+    related_paths may be a callable receiving the candidate primary path
+    and returning companion paths that must be free as one export set.
+    """
+    target = Path(path)
+    index = 0
+    while True:
+        candidate = (
+            target if index == 0 else
+            target.with_name(f"{target.stem}_{index}{target.suffix}")
+        )
+        companions = related_paths(candidate) if callable(related_paths) else (
+            related_paths or ()
+        )
+        destinations = (candidate, *(Path(item) for item in companions))
+        if not any(item.exists() or item.is_symlink() for item in destinations):
+            return candidate
+        index += 1
+
+
 def trajectory_export_filename(ctx, data, extension):
     """Return a consistent default filename with the requested extension."""
     extension = str(extension).strip().lower().lstrip(".")
