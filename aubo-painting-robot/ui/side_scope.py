@@ -435,7 +435,7 @@ class SideScope(QDialog):
                 except FileExistsError:
                     # A concurrent save claimed this candidate after the check.
                     base_path = path
-            QMessageBox.information(self,"Inspection saved",f"Inspection data saved to:\\n{path}")
+            QMessageBox.information(self,"Inspection saved",f"Inspection data saved to:\n{path}")
         except OSError as exc:
             QMessageBox.warning(self,"Inspection save failed",str(exc))
 
@@ -651,7 +651,7 @@ class FlangeScope(QDialog):
             else:
                 from core.flange_auto import save_inspection
             saved_path = save_inspection(path,self.ctx,self.data)
-            QMessageBox.information(self,"Inspection saved",f"Inspection data saved to:\\n{saved_path}")
+            QMessageBox.information(self,"Inspection saved",f"Inspection data saved to:\n{saved_path}")
         except (OSError,TypeError,ValueError) as exc:
             QMessageBox.warning(self,"Inspection save failed",str(exc))
 
