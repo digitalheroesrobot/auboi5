@@ -603,9 +603,7 @@ class TrajectoryResultDashboard(QWidget):
         }
         # AT2, AT3 and AT4 + RViz remain validation stages. The former
         # SPRAY ON chip is replaced by the measured generation duration.
-        for index, (name, state, detail) in enumerate(
-            flange_stage_statuses(self.data)[:3]
-        ):
+        for name, state, detail in flange_stage_statuses(self.data)[:3]:
             symbol, accent, background, state_text = appearances[state]
             chip = QFrame()
             chip.setObjectName("StageStatusChip")
@@ -640,8 +638,8 @@ class TrajectoryResultDashboard(QWidget):
         generation_chip = QFrame()
         generation_chip.setObjectName("StageStatusChip")
         generation_chip.setStyleSheet(
-            "QFrame#StageStatusChip { background:#103b2d; "
-            "border:1px solid #35d99a; border-radius:8px; }"
+            "QFrame#StageStatusChip { background:#332b13; "
+            "border:1px solid #ffcf38; border-radius:8px; }"
         )
         generation_chip.setToolTip(
             "Total wall-clock time spent generating this trajectory, "
@@ -654,7 +652,7 @@ class TrajectoryResultDashboard(QWidget):
         generation_icon.setAlignment(Qt.AlignCenter)
         generation_icon.setFixedWidth(25)
         generation_icon.setStyleSheet(
-            "color:#35d99a;font-size:23px;font-weight:900;border:0;"
+            "color:#ffcf38;font-size:23px;font-weight:900;border:0;"
         )
         generation_text = QVBoxLayout()
         generation_text.setSpacing(1)
@@ -664,7 +662,7 @@ class TrajectoryResultDashboard(QWidget):
         )
         generation_value = QLabel(self.generation_time_text)
         generation_value.setStyleSheet(
-            "color:#35d99a;font-size:12px;font-weight:900;border:0;"
+            "color:#ffcf38;font-size:12px;font-weight:900;border:0;"
         )
         generation_text.addWidget(generation_title)
         generation_text.addWidget(generation_value)
