@@ -498,22 +498,35 @@ class TrajectoryResultDashboard(QWidget):
             diameters = [float(item["diameter_mm"]) for item in holes if item.get("diameter_mm") is not None]
             diameter_text = (" · orbit diameters " + ", ".join(f"Ø{x:.1f} mm" for x in diameters[:6])
                              + (" …" if len(diameters) > 6 else "")) if diameters else ""
-            return f"{robot} · {len(holes)} circular bore(s){diameter_text} · coating coverage not evaluated"
+            retries = len(self.data.get("radius_history", []))
+            retry_text = f" · {retries} radius refinements" if retries else ""
+            return (f"{robot} · {len(holes)} circular bore(s){diameter_text}{retry_text}"
+                    " · coating coverage not evaluated")
         if status == "CAVITY_INSPECTION":
             details = [str(self.data.get("classification") or "Big Hole")]
             if self.data.get("depth_mm") is not None:
                 details.append(f"depth {float(self.data['depth_mm']):.1f} mm")
             if "sampled_coverage_percent" in self.data:
                 details.append(f"sampled coverage {float(self.data['sampled_coverage_percent']):.2f}%")
+            if self.data.get("excess_samples"):
+                details.append(f"{int(self.data['excess_samples'])} high-exposure samples")
             return " · ".join(details)
         if status == "F_SIDE_SCOPE_ONLY":
             auto = self.data.get("auto") or {}
+            vertical = self.data.get("vertical") or {}
+            passage = self.data.get("passage") or {}
             cycle = self.data.get("cycle") or {}
             details = [f"same-side geometry {float(auto.get('percent', 0.0)):.2f}%"]
+            if vertical.get("percent") is not None:
+                details.append(f"vertical reach {float(vertical['percent']):.2f}% at X {float(vertical.get('x', 0.0)):.1f} mm")
+            if passage.get("status"):
+                details.append(f"full-stroke {passage['status']} · {float(passage.get('seconds', 0.0)):.2f} s")
             if cycle.get("percent") is not None:
                 details.append(f"timed sample coverage {float(cycle['percent']):.2f}%")
             if cycle.get("seconds") is not None:
                 details.append(f"{float(cycle['seconds']):.2f} s")
+            if self.data.get("trajectory_error"):
+                details.append(str(self.data["trajectory_error"]))
             return " · ".join(details)
         if status == "FLANGE_INSPECTION":
             details = [f"{int(self.data.get('rings', 0))} rings"]
