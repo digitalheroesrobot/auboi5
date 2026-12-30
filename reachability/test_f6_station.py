@@ -120,7 +120,7 @@ class StationTest(TestCase):
             self.assertFalse(station.schedules(bank,set()))
 
     def test_retry_and_export(self):
-        work = {kind:({i},{}) for i,kind in enumerate(GROUP) if kind!="rear_flange"}
+        work = {kind:({i},{}) for i,kind in enumerate(GROUP)}
         # The archive reads the final AT5 samples, including spray-off transfers.
         phases = []
         for i in range(2*len(work)-1):

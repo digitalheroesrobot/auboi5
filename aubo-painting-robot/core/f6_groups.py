@@ -1,7 +1,7 @@
 """Method identity for F6 AT4 exports; deliberately contains no reachability logic."""
 from contextvars import ContextVar
 
-GROUP = {"flange": 1, "hole": 2, "large_opening": 3, "visible_side": 4, "rear_flange": 5}
+GROUP = {"flange": 1, "hole": 2, "large_opening": 3, "visible_side": 4}
 _METHOD = ContextVar("f6_method_context", default=None)
 
 

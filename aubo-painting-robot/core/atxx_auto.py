@@ -163,7 +163,7 @@ def pack(widths, preferred, lo, hi, speed, vmax, *, fixed=()):
     offsets must be nondecreasing. Pool adjacent violations to minimize
     squared displacement, then clip to the shared workspace interval.
     """
-    kinds = tuple(k for k in ("hole", "flange", "large_opening", "rear_flange", SIDE) if k in widths)
+    kinds = tuple(k for k in ("hole", "flange", "large_opening", SIDE) if k in widths)
     if not kinds or len(kinds)!=len(widths) or any(
             not np.isfinite([widths[k],preferred[k]]).all() or widths[k]<=0 for k in kinds):
         raise ValueError("Invalid ATXX source clock or method")

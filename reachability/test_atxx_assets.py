@@ -23,7 +23,7 @@ class Assets(TestCase):
                       bases={"robot1":np.eye(4)},atxx_files={},vertical_config=(self.motion,100.,250.))
         self.mask=np.ones(5,bool)
         self.work={k:({i},{}) for k,i in GROUP.items()}
-        self.starts=dict(flange=100.,hole=250.,large_opening=400.,visible_side=560.,rear_flange=800.)
+        self.starts=dict(flange=100.,hole=250.,large_opening=400.,visible_side=560.)
         self.jobs=[]
         self.log=[]
 
@@ -89,19 +89,19 @@ class Assets(TestCase):
             package.assert_called_once()
             return result
 
-    def test_five_assets_original_clock_and_barrier(self):
+    def test_four_assets_original_clock_and_barrier(self):
         for k in GROUP:self.write(k)
         _,plan,_,data=self.generate(GROUP)
         self.assertEqual(self.jobs[0],(auto.SIDE,auto.imported,(560.,590.)))
-        self.assertEqual(len(self.jobs),5)
+        self.assertEqual(len(self.jobs),4)
         self.assertEqual([c["start_mm"] for c in plan],sorted(self.starts.values()))
         m=data["atxx_metrics"]
-        self.assertEqual((m["f6"],m["ik"],m["joint_reuse"],m["repositioned"]),(0,0,5,0))
+        self.assertEqual((m["f6"],m["ik"],m["joint_reuse"],m["repositioned"]),(0,0,4,0))
 
     def test_no_files(self):
         self.generate(GROUP)
         self.assertEqual(self.jobs[0][0],auto.SIDE)
-        self.assertEqual(len(self.jobs),5)
+        self.assertEqual(len(self.jobs),4)
         self.assertTrue(all(y<560 or x>590 for _,_,(x,y) in self.jobs[1:]))
 
     def test_overlap_skips_blocked_ik(self):
@@ -134,14 +134,28 @@ class Assets(TestCase):
         self.assertEqual(path["_side_joints"].shape,(101,6))
         self.assertTrue(self.generate(["hole"])[1][0]["repaired"])
 
-    def test_ownership_and_ambiguous_legacy(self):
-        self.ctx["methods"]={"4":"visible_side","5":"flange"}
+    def test_rear_flange_joins_curved_surface(self):
+        self.ctx["methods"]={"1":"flange","4":"visible_side","5":"flange"}
+        mask=np.isin(self.ctx["labels"],[1,4,5])
         with patch("core.flange_back.rear_ids",return_value={5}):
-            self.assertEqual(atxx.station.classified(self.ctx,self.mask,separate_rear=True)[5],"rear_flange")
-            self.assertEqual(atxx.station.classified(self.ctx,self.mask,separate_rear=False)[5],auto.SIDE)
+            kinds=atxx.station.classified(self.ctx,mask)
+            self.assertEqual(kinds,{1:"flange",4:auto.SIDE,5:auto.SIDE})
+            work=atxx.station.tasks(self.ctx,"robot1",mask,lambda:None,allow_open_orbit=True)
+        self.assertEqual(work,{"flange":({1},{}),auto.SIDE:({4,5},{})})
         self.write(auto.SIDE,combined=True)
-        with self.assertRaisesRegex(ValueError,"Ambiguous combined"):
-            saved.stage(self.ctx,self.mask,self.work,self.root,self.log.append)
+        sources=saved.stage(self.ctx,mask,work,self.root,self.log.append)
+        self.assertEqual(set(sources),{auto.SIDE})
+        self.assertTrue(sources[auto.SIDE]["passed"])
+
+    def test_rear_only_uses_group_four(self):
+        mask=self.ctx["labels"]==5
+        self.assertNotIn("rear_flange",GROUP)
+        for kind in ("flange","rear_flange"):
+            self.ctx["methods"]={"5":kind}
+            with patch("core.flange_back.rear_ids",return_value={5} if kind=="flange" else set()):
+                work=atxx.station.tasks(self.ctx,"robot1",mask,lambda:None,allow_open_orbit=True)
+            self.assertEqual(work,{auto.SIDE:({5},{})})
+            self.assertEqual(GROUP[auto.SIDE],4)
 
     def test_changed_conveyor_keeps_product_geometry(self):
         original=self.write("hole")
@@ -166,7 +180,7 @@ class Assets(TestCase):
         np.savez(file,**combined)
         self.ctx["atxx_files"]=dict.fromkeys(GROUP,str(file))
         _,plan,_,_=self.generate(GROUP)
-        self.assertEqual(len(plan),5)
+        self.assertEqual(len(plan),4)
         self.assertTrue(all(c["joint_reuse"] for c in plan))
 
     def test_locked_hole_with_side_movement_disabled(self):
@@ -217,7 +231,7 @@ class Assets(TestCase):
                     result=f6_cell.analyse_method(self.ctx,"robot1",self.mask,k,*self.work[k],event,self.log.append)
                     self.assertEqual(result,k)
                     self.assertIsNone(current_method())
-            self.assertEqual(validator.call_count,5)
+            self.assertEqual(validator.call_count,4)
 
     def test_side_subset_replans_only_changed_group(self):
         for k in ("flange","hole"):

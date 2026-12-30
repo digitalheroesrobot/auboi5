@@ -7936,7 +7936,7 @@ class MainWindow(QMainWindow):
             self._standard_cancel_event = threading.Event()
             from ui.atxx_files import InspectionFiles
             from core.f6_station import classified
-            by_id = classified(ctx, mask, separate_rear=True)
+            by_id = classified(ctx, mask)
             picker = InspectionFiles(set(by_id.values()), self)
             if picker.exec()!=QDialog.Accepted:
                 self._standard_cancel_event = None

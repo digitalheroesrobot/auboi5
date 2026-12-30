@@ -5,9 +5,7 @@ from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QFileDialog
                                QLabel, QPushButton)
 from core.f6_groups import GROUP
 
-from core.f6_surfaces import SURFACES as METHODS
-
-SURFACES = dict(METHODS, rear_flange="Rear Flange")
+from core.f6_surfaces import SURFACES
 
 
 class InspectionFiles(QDialog):
@@ -42,11 +40,11 @@ class InspectionFiles(QDialog):
         buttons.rejected.connect(self.reject)
         self.relocate = QCheckBox("Automatic placement of remaining groups", self)
         self.relocate.setChecked(True)
-        grid.addWidget(self.relocate,6,0,1,4)
+        grid.addWidget(self.relocate,5,0,1,4)
         self.move_side = QCheckBox("Allow Curved Surface repositioning if scheduling fails", self)
         self.move_side.setEnabled("visible_side" in kinds)
-        grid.addWidget(self.move_side,7,0,1,4)
-        grid.addWidget(buttons,8,0,1,4)
+        grid.addWidget(self.move_side,6,0,1,4)
+        grid.addWidget(buttons,7,0,1,4)
 
     def choose(self,kind,label,clear,*_):
         path, _ = QFileDialog.getOpenFileName(self,SURFACES[kind]+" inspection",

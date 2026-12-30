@@ -22,13 +22,17 @@ def _progress_event(progress, group, stage, message, **fields):
     progress(PROGRESS_PREFIX + json.dumps(payload, allow_nan=False))
 
 
-def classified(ctx, mask, *, separate_rear):
+def classified(ctx, mask):
     from core.flange_back import rear_ids
     labels = ctx["labels"]
     kinds = {int(i):ctx["methods"].get(str(i)) for i in np.unique(labels[mask])}
+    # Previously exported Rear Flange labels also belong to Curved Surface.
+    for i, kind in kinds.items():
+        if kind == "rear_flange":
+            kinds[i] = "visible_side"
     fronts = [i for i,k in kinds.items() if k=="flange"]
     for i in rear_ids(ctx["vertices"],ctx["faces"],labels,fronts):
-        kinds[i] = "rear_flange" if separate_rear else "visible_side"
+        kinds[i] = "visible_side"
     return kinds
 
 
@@ -42,7 +46,7 @@ def tasks(ctx, robot, mask, stop, *, allow_open_orbit=False):
     ids = set(map(int, np.unique(labels[mask])))
     if not ids:
         raise ValueError(f"{robot}: no assigned paintable surfaces")
-    kinds = classified(ctx,mask,separate_rear=allow_open_orbit)
+    kinds = classified(ctx, mask)
     invalid = [i for i in ids if kinds[i] not in GROUP]
     if invalid:
         raise ValueError(f"Missing F6 surface types: {invalid}")

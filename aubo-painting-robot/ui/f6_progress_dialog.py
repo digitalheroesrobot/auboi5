@@ -17,7 +17,6 @@ _GROUP_TITLES = {
     "hole": "Group 2 — Hole",
     "large_opening": "Group 3 — Large Opening",
     "visible_side": "Group 4 — Curved Surface",
-    "rear_flange": "Group 5 — Rear Flange",
 }
 _STATUS_LABELS = {
     "queued": "Queued",
