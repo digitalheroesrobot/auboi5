@@ -1844,17 +1844,30 @@ class ProductViewer(QWidget):
             # No ROS workspace, sibling script, or intermediate CSV is needed.
             output_rows = list(transform_csv_rows(output_rows, robot_product_transform))
 
-            # Sidecars have no meaning once the source CSV is overwritten.
-            # In particular, the simple joints JSON has no CSV hash of its own.
-            from core.painting_plan_export import invalidate_companions
-            invalidate_companions(filename)
-            with open(filename, "w", newline="", encoding="utf-8") as stream:
-                writer = csv.DictWriter(
-                    stream,
-                    fieldnames=["t", "x", "y", "z", "qx", "qy", "qz", "qw", "group_id"],
-                )
-                writer.writeheader()
-                writer.writerows(output_rows)
+            # Keep an existing CSV and its integrity/joint sidecars untouched.
+            # A new numbered stem is selected for the entire CSV + sidecar set.
+            from core.trajectory_export_naming import unique_export_path
+            base_path = Path(filename)
+
+            def companions(candidate):
+                return (Path(str(candidate)+".plan.json"),
+                        Path(str(candidate)+".joints.json"))
+
+            while True:
+                candidate = unique_export_path(base_path, related_paths=companions)
+                try:
+                    with open(candidate, "x", newline="", encoding="utf-8") as stream:
+                        writer = csv.DictWriter(
+                            stream,
+                            fieldnames=["t", "x", "y", "z", "qx", "qy", "qz", "qw", "group_id"],
+                        )
+                        writer.writeheader()
+                        writer.writerows(output_rows)
+                    filename = str(candidate)
+                    break
+                except FileExistsError:
+                    # A concurrent export claimed this name after the check.
+                    base_path = candidate
         except (OSError, csv.Error, ValueError, ImportError, RuntimeError) as exc:
             QMessageBox.critical(
                 self, "Export trajectory", f"Could not write CSV file:\n{exc}"
