@@ -120,6 +120,25 @@ class SharedTrajectoryDashboardTests(unittest.TestCase):
         })
         self.assertEqual(count, 2)
 
+    def test_spray_on_waypoint_count_accepts_binary_numeric_flags(self):
+        count = _spray_on_waypoint_count({
+            "time_s": np.array([0.0, 0.1, 0.2, 0.3]),
+            "spray_on": np.array([1, 0, 1, 1], dtype=np.uint8),
+        })
+        self.assertEqual(count, 3)
+
+    def test_spray_on_waypoint_count_falls_back_when_at4_display_has_no_spray_state(self):
+        display_path = {
+            "time_s": np.array([0.0, 0.1]),
+            "display_mm": np.zeros((2, 3)),
+        }
+        source_path = {
+            "time_s": np.array([0.0, 0.1, 0.2, 0.3]),
+            "spray_on": np.ones(4, dtype=bool),
+            "display_mm": np.zeros((4, 3)),
+        }
+        self.assertEqual(_spray_on_waypoint_count(display_path, source_path), 4)
+
     def test_spray_on_waypoint_count_rejects_missing_or_misaligned_state(self):
         self.assertIsNone(_spray_on_waypoint_count({
             "time_s": np.array([0.0, 0.1]),
