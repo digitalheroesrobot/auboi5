@@ -860,6 +860,6 @@ class ATXPoseReport(QDialog):
                     break
                 except FileExistsError:
                     base_path = candidate
-            QMessageBox.information(self,"ATX export",f"CSV saved to:\\n{candidate}")
+            QMessageBox.information(self,"ATX export",f"CSV saved to:\n{candidate}")
         except Exception as exc: QMessageBox.warning(self,"ATX export",str(exc))
 
