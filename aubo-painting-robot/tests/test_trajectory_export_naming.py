@@ -1,4 +1,6 @@
 import unittest
+import tempfile
+from pathlib import Path
 
 import numpy as np
 
@@ -8,11 +10,33 @@ from core.trajectory_export_naming import (
     inspection_validation_passed,
     trajectory_export_filename,
     trajectory_export_stem,
+    unique_export_path,
 )
 from core.world_pose import build_cad_to_world_transform
 
 
 class TrajectoryExportNamingTests(unittest.TestCase):
+    def test_unique_export_path_increments_until_a_free_name_is_found(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory) / "robot3_side.npz"
+            self.assertEqual(unique_export_path(base), base)
+            base.touch()
+            first = Path(directory) / "robot3_side_1.npz"
+            self.assertEqual(unique_export_path(base), first)
+            first.touch()
+            self.assertEqual(unique_export_path(base).name, "robot3_side_2.npz")
+
+    def test_unique_export_path_reserves_companion_files_as_one_set(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory) / "robot3_side.csv"
+            Path(str(base)+".joints.json").write_text("existing joint file")
+            candidate = unique_export_path(
+                base,
+                related_paths=lambda path: (Path(str(path)+".joints.json"),),
+            )
+            self.assertEqual(candidate.name, "robot3_side_1.csv")
+            self.assertFalse(candidate.exists())
+
     def test_side_filename_contains_robot_method_start_x_and_current_world_rpy(self):
         ctx = {
             "robot": "robot3",
