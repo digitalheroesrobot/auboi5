@@ -8,11 +8,26 @@ import numpy as np
 from ui.flange_result_dashboard import (trajectory_segment_profile, trajectory_segment_speeds,
                                          quaternion_z_axes, flange_stage_statuses,
                                          trajectory_speed_statistics,
+                                         _generation_time_text,
                                          FlangeResultDashboard)
 from core.flange_auto import save_inspection
 
 
 class FlangeResultDashboardDataTests(unittest.TestCase):
+    def test_generation_time_formats_hours_minutes_seconds(self):
+        self.assertEqual(_generation_time_text(958.61), "00:15:58.61")
+        self.assertEqual(_generation_time_text(3600.0), "01:00:00.00")
+        self.assertEqual(_generation_time_text(3661.239), "01:01:01.24")
+        self.assertEqual(_generation_time_text(90061.2), "25:01:01.20")
+
+    def test_generation_time_rounding_carries_into_next_minute(self):
+        self.assertEqual(_generation_time_text(59.999), "00:01:00.00")
+
+    def test_invalid_generation_time_uses_placeholder(self):
+        self.assertEqual(_generation_time_text(None), "—")
+        self.assertEqual(_generation_time_text(float("nan")), "—")
+        self.assertEqual(_generation_time_text(-1.0), "—")
+
     def test_atxx_transfers_excluded_from_paint_speeds(self):
         path = dict(display_mm=np.array([[x,0,0] for x in (0,1,110,130,134)]),
                     time_s=np.arange(5), origin_x_mm=np.arange(5)*30,
