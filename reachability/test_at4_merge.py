@@ -116,9 +116,11 @@ class MergeTests(unittest.TestCase):
         self.assertEqual(c.read_bytes(),result["csv"])
         self.assertEqual(j.read_bytes(),result["joints"])
         self.assertFalse(Path(str(path)+".plan.json").exists())
-        with self.assertRaises(ValueError):
-            save_merged_at4(path,result)
+        numbered_csv,numbered_joint=save_merged_at4(path,result)
+        self.assertEqual(numbered_csv.name,"complete_1.csv")
+        self.assertEqual(numbered_joint.name,"complete_1.csv.joints.json")
         self.assertEqual(c.read_bytes(),result["csv"])
+        self.assertEqual(numbered_csv.read_bytes(),result["csv"])
 
 
 if __name__=="__main__":
