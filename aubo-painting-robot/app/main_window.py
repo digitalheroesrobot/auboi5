@@ -8222,7 +8222,7 @@ class MainWindow(QMainWindow):
         profile=dict(self._get_current_spray_parameters()["sprayer_profile"])
         profile["spray_cone_angle_deg"]=float(_calculate_spray_footprint(
             profile,float(profile["standoff_mm"]))["included_angle_deg"])
-        product_world_settings = self.world_robot_settings.get("product_world", {})
+        product_world_settings = self.world_robot_settings.get("product_world") or {}
         self._standard_target_context=dict(mesh=self.current_mesh,robot=self.selected_robot,
             vertices=vertices,faces=faces,product=product,
             product_rpy_deg=tuple(product_world_settings.get("rpy_deg", ())))
