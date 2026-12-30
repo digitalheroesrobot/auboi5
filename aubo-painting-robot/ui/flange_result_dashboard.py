@@ -590,7 +590,7 @@ class TrajectoryResultDashboard(QWidget):
         return ""
 
     def _stage_status_bar(self):
-        """Compact four-step validation bar with distinct pass/fail/pending states."""
+        """Show AT2–AT4 validation plus measured total trajectory generation time."""
         bar = QFrame()
         bar.setObjectName("StageStatusBar")
         row = QHBoxLayout(bar)
