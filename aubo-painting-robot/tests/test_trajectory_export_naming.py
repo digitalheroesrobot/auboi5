@@ -16,6 +16,7 @@ class TrajectoryExportNamingTests(unittest.TestCase):
             "product": build_cad_to_world_transform(
                 [10.0, 0.0, 90.0], [0.5, -0.2, 1.0]
             ),
+            "product_rpy_deg": (10.0, 0.0, 90.0),
         }
         data = {
             "status": "F_SIDE_SCOPE_ONLY",
