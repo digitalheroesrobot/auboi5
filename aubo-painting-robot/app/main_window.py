@@ -4618,9 +4618,9 @@ class MainWindow(QMainWindow):
         self.route_export_csv_button.setVisible(route_generation_page and bool(current_records))
         self.route_export_csv_button.setEnabled(bool(current_records))
         self._refresh_analysis_buttons()
-        # Product setup loads the default model automatically when the
-        # application starts, so the redundant LOAD STL PRODUCT action is
-        # not shown. Keep this shared action button for later workflow stages.
+        # The left sidebar owns LOAD STEP PRODUCT. Keep the right-side
+        # action hidden on an empty Product Setup page, but restore its
+        # CONTINUE action when returning with an already loaded product.
         self.start_analysis_button.setVisible(
             (
                 self.active_stage == STAGE_PRODUCT_SETUP
