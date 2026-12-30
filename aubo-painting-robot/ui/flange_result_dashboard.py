@@ -376,7 +376,7 @@ class SegmentSpeedGraph(QWidget):
         super().mousePressEvent(event)
 
 
-class FlangeResultDashboard(QWidget):
+class TrajectoryResultDashboard(QWidget):
     """Shared final dashboard for F6 flange, hole, big-hole and side trajectories."""
     def __init__(self, ctx, data, parent=None):
         super().__init__(parent)
@@ -852,4 +852,4 @@ class FlangeResultDashboard(QWidget):
 
 
 # Backwards-compatible name retained for ATXX and existing imports.
-TrajectoryResultDashboard = FlangeResultDashboard
+FlangeResultDashboard = TrajectoryResultDashboard
