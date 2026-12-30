@@ -156,6 +156,12 @@ class SurfaceOwners(QWidget):
                 QCheckBox {{ color: {color}; font-weight: 600; spacing: 5px; }}
                 QCheckBox:disabled {{ color: #758C9D; }}
                 QCheckBox::indicator {{ width: 15px; height: 15px; }}
+                QCheckBox::indicator:unchecked {{
+                    border: 1px solid #A4BDCC; border-radius: 3px; background: #0B1721;
+                    width: 13px; height: 13px;
+                }}
+                QCheckBox::indicator:unchecked:hover {{ border-color: {color}; }}
+                QCheckBox::indicator:unchecked:disabled {{ border-color: #587080; }}
             """)
             box.clicked.connect(lambda checked, r=robot: self.changed.emit(pid, r, checked))
             layout.addWidget(box, 1)

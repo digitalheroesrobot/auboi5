@@ -997,6 +997,24 @@ class TestPaintingGeometry(unittest.TestCase):
             panel.close()
 
 
+    def test_robot_filter_retains_shared_surfaces_and_masks_hidden_selection(self):
+        from core.painting_geometry import patch_view_colors, robot_area_colors
+        labels=np.array([0,0,1,2,3,-1])
+        owners={0:"robot1",1:("robot1","robot2"),2:"robot2"}
+        base=robot_area_colors(labels,owners)
+        def draw(focus,ids):
+            return patch_view_colors(base,labels,focus,{3},owners,ids)[0]
+        filtered=draw(None,{0,1})
+        np.testing.assert_array_equal(filtered[:3,:3],base[:3])
+        np.testing.assert_array_equal(filtered[:,3],[255,255,255,32,32,32])
+        np.testing.assert_array_equal(draw(2,{0,1}),filtered)
+        np.testing.assert_array_equal(draw(0,{0,1})[:,3],[255,255,92,32,32,32])
+        np.testing.assert_array_equal(draw((1,2),{0,1})[2],[255,38,148,255])
+        np.testing.assert_array_equal(draw((1,2),{0,1})[:,3],[92,92,255,32,32,32])
+        np.testing.assert_array_equal(draw(None,set())[:,3],32)
+        np.testing.assert_array_equal(draw(None,None)[:,3],255)
+        np.testing.assert_array_equal(draw(None,None)[4,:3],SURFACE_EXCLUDED_RGB)
+
     def test_mapper_updates_transparency_in_place(self):
         import ast
         from types import SimpleNamespace
@@ -1019,11 +1037,11 @@ class TestPaintingGeometry(unittest.TestCase):
         mesh.GetCellData.return_value.GetArray.return_value.Modified.assert_called_once()
         viewer._pose_actor.GetMapper.return_value.Update.assert_called_once()
         viewer.plotter.render.assert_called_once()
-        # Assignment mode never fades the neighboring cells or the CAD contours.
+        # Assignment focus keeps the target opaque and fades surrounding CAD.
         viewer._surface_robot_assignments={}
         refresh(viewer)
-        np.testing.assert_array_equal(rgba[:,3],255)
-        viewer._product_edge_actor.GetProperty.return_value.SetOpacity.assert_called_with(.92)
+        np.testing.assert_array_equal(rgba[:,3],[255,92])
+        viewer._product_edge_actor.GetProperty.return_value.SetOpacity.assert_called_with(.14)
         from core.painting_geometry import robot_area_colors
         expected=robot_area_colors(viewer.patch_labels,{})
         np.testing.assert_array_equal(rgba[1,:3],expected[1])

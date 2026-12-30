@@ -448,6 +448,7 @@ class ProductViewer(QWidget):
         self._surface_selection_base_rgb = None
         self._surface_excluded_ids = set()
         self._surface_robot_assignments = None
+        self._surface_filter_ids = None
         self._last_surface_click = None
         self._surface_click_observer = SurfaceClickObserver(
             self.plotter.interactor, self._on_surface_picker_click, with_modifiers=True)
@@ -4932,6 +4933,7 @@ class ProductViewer(QWidget):
         self._last_surface_click = None
         self._surface_excluded_ids = set()
         self._surface_robot_assignments = None
+        self._surface_filter_ids = None
 
         self.display_mode = "patches"
         self._set_trajectory_controls_visible(False)
@@ -4950,9 +4952,10 @@ class ProductViewer(QWidget):
         self._painting_patch_rgb=face_type_colors(self.patch_labels,catalogue)
         self._render_product(reset_camera=False)
 
-    def set_surface_robot_assignments(self, assignments):
+    def set_surface_robot_assignments(self, assignments, visible_ids=None):
         """Display shared robot assignments while retaining original cell IDs."""
         self._surface_robot_assignments = None if assignments is None else dict(assignments)
+        self._surface_filter_ids = None if visible_ids is None else frozenset(visible_ids)
         self._refresh_surface_picker_colors()
 
     def set_surface_exclusions(self,patch_ids):
@@ -4968,15 +4971,12 @@ class ProductViewer(QWidget):
         if (self.display_mode!="patches" or mesh is None
                 or self._surface_selection_base_rgb is None):
             return
-        from core.painting_geometry import surface_picker_rgba
-        base=self._surface_selection_base_rgb
-        owners=getattr(self,"_surface_robot_assignments",None)
-        if owners is not None:
-            from core.painting_geometry import robot_area_colors
-            base=robot_area_colors(self.patch_labels,owners)
-        colors=surface_picker_rgba(base,self.patch_labels,
-                                     getattr(self,"_selected_surface_group",None) or self.selected_patch_id,
-                                     self._surface_excluded_ids,opaque_selection=owners is not None)
+        from core.painting_geometry import patch_view_colors
+        colors,edge_opacity=patch_view_colors(
+            self._surface_selection_base_rgb,self.patch_labels,
+            getattr(self,"_selected_surface_group",None) or self.selected_patch_id,
+            self._surface_excluded_ids,getattr(self,"_surface_robot_assignments",None),
+            getattr(self,"_surface_filter_ids",None))
         # Modify the active mapper's cell colors, not the CAD actor, scene or
         # camera. The original triangle order remains the picking index.
         # Explicitly invalidate the direct RGBA scalar array and mapper so
@@ -4992,7 +4992,7 @@ class ProductViewer(QWidget):
             mapper.Update()
         edge=getattr(self,"_product_edge_actor",None)
         if edge is not None:
-            edge.GetProperty().SetOpacity(.16 if owners is None and self.selected_patch_id is not None else .92)
+            edge.GetProperty().SetOpacity(edge_opacity)
         self.plotter.render()
 
     def set_selected_patch(self, patch_id):
@@ -14885,7 +14885,7 @@ class ProductViewer(QWidget):
         ):
             polydata = self._to_polydata(self.current_mesh)
 
-            from core.painting_geometry import surface_picker_rgba
+            from core.painting_geometry import patch_view_colors
             type_rgb=getattr(self,"_painting_patch_rgb",None)
             if type_rgb is not None and len(type_rgb)==len(self.patch_labels):
                 base=np.asarray(type_rgb,dtype=np.uint8)
@@ -14897,12 +14897,10 @@ class ProductViewer(QWidget):
                 base=palette[inverse.reshape(-1)%len(palette)]
                 base[self.patch_labels < 0] = [101,108,115]
             self._surface_selection_base_rgb=base
-            if getattr(self,"_surface_robot_assignments",None) is not None:
-                from core.painting_geometry import robot_area_colors
-                base=robot_area_colors(self.patch_labels,self._surface_robot_assignments)
-            polydata.cell_data["Surface Selection RGBA"]=surface_picker_rgba(
-                base,self.patch_labels,getattr(self,"_selected_surface_group",None) or self.selected_patch_id,
-                self._surface_excluded_ids,opaque_selection=getattr(self,"_surface_robot_assignments",None) is not None)
+            colors,patch_edge_opacity=patch_view_colors(
+                base,self.patch_labels,self._selected_surface_group or self.selected_patch_id,
+                self._surface_excluded_ids,self._surface_robot_assignments,self._surface_filter_ids)
+            polydata.cell_data["Surface Selection RGBA"]=colors
             self._pose_actor=self.plotter.add_mesh(
                 polydata,scalars="Surface Selection RGBA",rgb=True,
                 preference="cell",show_scalar_bar=False,
@@ -15109,8 +15107,7 @@ class ProductViewer(QWidget):
                     self._product_edge_actor = self.plotter.add_mesh(
                         edge_mesh,
                         color="#263640",
-                        opacity=(.16 if self.display_mode=="patches" and self.selected_patch_id is not None
-                                 and getattr(self,"_surface_robot_assignments",None) is None else .92),
+                        opacity=patch_edge_opacity if self._surface_selection_mesh is not None else .92,
                         style="wireframe",
                         line_width=1.35,
                         lighting=False,

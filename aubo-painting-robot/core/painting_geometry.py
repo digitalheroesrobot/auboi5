@@ -525,6 +525,29 @@ def robot_area_colors(labels, assignments):
     return colors
 
 
+def patch_view_colors(base, labels, focused, excluded, owners, visible_ids):
+    """Return cell RGBA and contour opacity without changing CAD picking indices."""
+    if owners is None:
+        return surface_picker_rgba(base, labels, focused, excluded), .16 if focused is not None else .92
+
+    rgba = surface_picker_rgba(robot_area_colors(labels, owners), labels, excluded=excluded)
+    # An empty match set means the whole product is context. None clears the filter.
+    matching = None
+    if visible_ids is not None:
+        matching = np.isin(labels, tuple(visible_ids))
+        rgba[~matching, 3] = 32
+    if focused is not None:
+        selected = np.isin(labels, focused if np.isscalar(focused) else tuple(focused))
+        if matching is not None:
+            selected &= matching
+        if selected.any():
+            # Vivid pink is distinct from every single and shared ownership color.
+            rgba[~selected, 3] = np.minimum(rgba[~selected, 3], 92)
+            rgba[selected] = (255, 38, 148, 255)
+            return rgba, .14
+    return rgba, .14 if matching is not None else .92
+
+
 def robot_painting_mask(labels, allowed, assignments, robot):
     """Allow shared targets; never remove the complete CAD collision mesh."""
     labels, allowed = np.asarray(labels), np.asarray(allowed, dtype=bool)

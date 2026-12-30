@@ -64,6 +64,8 @@ class RobotAssignments(TestCase):
         for key,expected in (("robot1",{1}),("robot2",{1}),("robot3",{2}),("shared",{1}),
                              ("unassigned",{3}),("other",{4}),("all",{1,2,3,4})):
             scope.setCurrentIndex(scope.findData(key))
+            visible=w.viewer.set_surface_robot_assignments.call_args.args[1]
+            self.assertEqual(visible,None if key=="all" else expected)
             self.assertEqual({i for i,v in w.patch_row_widgets.items() if not v["row"].isHidden()},expected)
         w.area_overview.search.setText("fLaNgE")
         self.assertEqual(w._visible_area_selection(),{1})
@@ -82,6 +84,7 @@ class RobotAssignments(TestCase):
         self.assertEqual(w.painting_area_assignments[1],("robot2",))
         self.assertEqual(w.painting_area_assignments[2],("robot3",))
         self.assertTrue(w.patch_row_widgets[1]["row"].isHidden())
+        self.assertEqual(w.viewer.set_surface_robot_assignments.call_args.args[1],set())
         self.assertFalse(w.patch_row_widgets[4]["owner"].isEnabled())
         w._save_painting_areas.assert_called_once()
         self.assertEqual(w.area_overview.ring.sectors["shared"],0)

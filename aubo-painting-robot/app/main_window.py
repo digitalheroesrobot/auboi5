@@ -3561,14 +3561,22 @@ class MainWindow(QMainWindow):
 
     def _filter_area_rows(self):
         active=self.current_stage2_result is not None and self.active_stage==STAGE_SURFACE_IDENTIFICATION
-        shown=0
+        visible_ids=set()
         for pid,widgets in self.patch_row_widgets.items():
             owner=widgets["owner"]
             method=widgets["method"]
             label=method.currentText() if method is not None else widgets["type_marker"].text()
             visible=not active or self.area_overview.accepts(pid,label,owner.eligible,owner.robots)
             widgets["row"].setVisible(visible)
-            shown+=int(visible)
+            if visible:
+                visible_ids.add(pid)
+        shown=len(visible_ids)
+        if active:
+            filtered=(self.area_overview.scope.currentData()!="all" or
+                      bool(self.area_overview.search.text().strip()))
+            owners={pid:w["owner"].robots for pid,w in self.patch_row_widgets.items()
+                    if w["owner"].eligible and w["owner"].robots}
+            self.viewer.set_surface_robot_assignments(owners,visible_ids if filtered else None)
         total=len(self.patch_row_widgets)
         self.area_overview.matches.setText(f"Showing {shown} of {total} surfaces" if shown
                                            else "No matches · Change the filter or search")
@@ -3576,15 +3584,12 @@ class MainWindow(QMainWindow):
 
     def _refresh_area_display(self):
         from core.painting_geometry import assigned_robots
-        active=self.current_stage2_result is not None
         eligible=self._eligible_painting_areas()
         owners=self.painting_area_assignments
         editable=self._painting_area_editable()
         for pid,widgets in self.patch_row_widgets.items():
             robots=assigned_robots(owners.get(pid)) if pid in eligible else ()
             widgets["owner"].refresh(pid in eligible,robots,editable)
-        if active:
-            self.viewer.set_surface_robot_assignments({p:r for p,r in owners.items() if p in eligible})
         self.area_overview.refresh(self.patch_row_widgets,eligible,owners)
         self._filter_area_rows()
 
