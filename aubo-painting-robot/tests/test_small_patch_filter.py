@@ -17,6 +17,16 @@ from core.painting_geometry import (
 
 
 class SmallPatchFilterTests(unittest.TestCase):
+    def test_small_circle_fit_alone_does_not_protect_a_sliver(self):
+        from stages.stage1_geometry import protected_surface_ids
+        records = [{"patch_id":0,"type":"circle"}, {"patch_id":1,"type":"circle"},
+                   {"patch_id":2,"type":"hole"}, {"patch_id":3,"type":"circle","attached_to":1}]
+        patches = [dict(r, area=area) for r,area in zip(records,[7.53,95,45,42])]
+        labels, kept, _ = filter_small_surface_patches(
+            np.arange(4), patches, 100, preserve_patch_ids=protected_surface_ids(records))
+        np.testing.assert_array_equal(labels, [-1,1,2,3])
+        self.assertEqual(len(kept),3)
+
     def test_small_generic_patch_is_excluded_but_special_feature_is_preserved(self):
         labels = np.array([0, 0, 1, 2, 2], dtype=np.int32)
         patches = [

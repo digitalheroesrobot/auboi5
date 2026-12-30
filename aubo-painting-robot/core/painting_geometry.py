@@ -535,14 +535,17 @@ def patch_view_colors(base, labels, focused, excluded, owners, visible_ids):
     matching = None
     if visible_ids is not None:
         matching = np.isin(labels, tuple(visible_ids))
-        rgba[~matching, 3] = 32
+        # Neutral context prevents overlapping translucent walls from adding
+        # other robots' colors to the active robot's surfaces.
+        rgba[~matching] = (117, 134, 149, 20)
     if focused is not None:
         selected = np.isin(labels, focused if np.isscalar(focused) else tuple(focused))
         if matching is not None:
             selected &= matching
         if selected.any():
             # Vivid pink is distinct from every single and shared ownership color.
-            rgba[~selected, 3] = np.minimum(rgba[~selected, 3], 92)
+            if matching is None:
+                rgba[~selected, 3] = 92
             rgba[selected] = (255, 38, 148, 255)
             return rgba, .14
     return rgba, .14 if matching is not None else .92

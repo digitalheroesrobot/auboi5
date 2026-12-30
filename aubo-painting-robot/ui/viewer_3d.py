@@ -4556,6 +4556,8 @@ class ProductViewer(QWidget):
     def _update_pose_readout(self):
         if self._pose_actor is None:
             return
+        if getattr(self,"_filtered_surface_actor",None) is not None:
+            self._filtered_surface_actor.SetUserMatrix(self._pose_actor.GetMatrix())
         # Preserve the source CAD axis directions at the fixed viewport origin.
         # The robot/World frame is untouched.
         if self._cad_axes_actor is not None:
@@ -4966,6 +4968,47 @@ class ProductViewer(QWidget):
         self._surface_excluded_ids=excluded
         self._refresh_surface_picker_colors()
 
+    def _split_filtered_surface_colors(self, colors):
+        """Draw matches in the opaque depth pass. Keep all original cells for picking."""
+        from vtkmodules.vtkRenderingCore import vtkActor, vtkPolyDataMapper
+
+        ids = self._surface_filter_ids
+        actor = getattr(self, "_filtered_surface_actor", None)
+        if ids != getattr(self, "_filtered_surface_key", None):
+            if actor is not None:
+                self.plotter.renderer.RemoveActor(actor)
+            self._filtered_surface_actor = actor = None
+            self._filtered_surface_key = ids
+            if ids:
+                mask = colors[:, 3] == 255
+                if mask.any():
+                    subset = self._to_polydata(self.current_mesh, mask)
+                    subset.cell_data["Assignment RGB"] = colors[mask, :3]
+                    mapper = vtkPolyDataMapper()
+                    mapper.SetInputData(subset)
+                    mapper.SetScalarModeToUseCellFieldData()
+                    mapper.SelectColorArray("Assignment RGB")
+                    mapper.SetColorModeToDirectScalars()
+                    actor = vtkActor()
+                    actor.SetMapper(mapper)
+                    actor.SetUserMatrix(self._pose_actor.GetMatrix())
+                    actor.PickableOff()
+                    actor.ForceOpaqueOn()
+                    prop = actor.GetProperty()
+                    prop.SetAmbient(.48)
+                    prop.SetDiffuse(.52)
+                    prop.SetSpecular(0.)
+                    self.plotter.renderer.AddActor(actor)
+                    self._filtered_surface_actor = actor
+        if actor is not None:
+            mask = colors[:, 3] == 255
+            subset = actor.GetMapper().GetInput()
+            pv.wrap(subset).cell_data["Assignment RGB"][:] = colors[mask, :3]
+            subset.GetCellData().GetArray("Assignment RGB").Modified()
+            subset.Modified()
+            # Do not draw the opaque triangles a second time in the translucent pass.
+            colors[mask, 3] = 0
+
     def _refresh_surface_picker_colors(self):
         mesh=self._surface_selection_mesh
         if (self.display_mode!="patches" or mesh is None
@@ -4977,6 +5020,8 @@ class ProductViewer(QWidget):
             getattr(self,"_selected_surface_group",None) or self.selected_patch_id,
             self._surface_excluded_ids,getattr(self,"_surface_robot_assignments",None),
             getattr(self,"_surface_filter_ids",None))
+        if getattr(self,"_surface_filter_ids",None) is not None or getattr(self,"_filtered_surface_actor",None) is not None:
+            self._split_filtered_surface_colors(colors)
         # Modify the active mapper's cell colors, not the CAD actor, scene or
         # camera. The original triangle order remains the picking index.
         # Explicitly invalidate the direct RGBA scalar array and mapper so
@@ -14785,6 +14830,9 @@ class ProductViewer(QWidget):
     
     def _render_product(self, reset_camera=False):
         self._surface_selection_mesh=None
+        self._filtered_surface_actor=None
+        self._filtered_surface_key=None
+        patch_edge_opacity=.92
         self._surface_selection_base_rgb=None
         self._interactive_hide_cursor_angle()
         if (getattr(self, "_fast_coverage_actor", None) is not None
@@ -14910,6 +14958,9 @@ class ProductViewer(QWidget):
             # Use the actual mapper dataset so color changes remain visible
             # even on PyVista versions that wrap the source PolyData.
             self._surface_selection_mesh=pv.wrap(self._pose_actor.GetMapper().GetInput())
+            if self._surface_filter_ids is not None:
+                self._split_filtered_surface_colors(colors)
+                self._surface_selection_mesh.cell_data["Surface Selection RGBA"][:] = colors
             # Keep the exact existing product pose; selection never moves CAD.
             if previous_product_pose is not None:
                 from vtkmodules.vtkCommonTransforms import vtkTransform
@@ -15107,7 +15158,7 @@ class ProductViewer(QWidget):
                     self._product_edge_actor = self.plotter.add_mesh(
                         edge_mesh,
                         color="#263640",
-                        opacity=patch_edge_opacity if self._surface_selection_mesh is not None else .92,
+                        opacity=patch_edge_opacity,
                         style="wireframe",
                         line_width=1.35,
                         lighting=False,

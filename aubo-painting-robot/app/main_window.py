@@ -2915,12 +2915,14 @@ class MainWindow(QMainWindow):
         return path,fingerprint
 
 
-    def _legacy_surface_patch_fingerprint(self):
+    def _legacy_surface_patch_fingerprint(self, saved=None):
         """Fingerprint the pre-filter labels to migrate valid saved surface decisions."""
         if not self.current_stage1_result or self.current_mesh is None:
             return None
         report=self.current_stage1_result.get("report",{})
         filter_info=report.get("surface_segmentation",{}).get("small_patch_filter",{})
+        if saved and saved==filter_info.get("previous_mesh_sha256"):
+            return saved
         excluded=filter_info.get("excluded_patches",[])
         if not excluded:
             return None
@@ -2982,7 +2984,7 @@ class MainWindow(QMainWindow):
                         f"SAVED GEOMETRY METHODS COULD NOT BE READ; REBUILDING DEFAULTS: {exc}",12000
                     )
                     data={}
-                legacy_fingerprint=self._legacy_surface_patch_fingerprint()
+                legacy_fingerprint=self._legacy_surface_patch_fingerprint(data.get("mesh_sha256"))
                 if data.get("mesh_sha256")==fingerprint:
                     loaded=True
                 elif legacy_fingerprint is not None and data.get("mesh_sha256")==legacy_fingerprint:
@@ -3482,7 +3484,7 @@ class MainWindow(QMainWindow):
             if not path.exists():
                 return True
             data=json.loads(path.read_text(encoding="utf-8"))
-            legacy_fingerprint=self._legacy_surface_patch_fingerprint()
+            legacy_fingerprint=self._legacy_surface_patch_fingerprint(data.get("mesh_sha256"))
             migrated=(
                 legacy_fingerprint is not None
                 and data.get("mesh_sha256")==legacy_fingerprint

@@ -1006,12 +1006,12 @@ class TestPaintingGeometry(unittest.TestCase):
             return patch_view_colors(base,labels,focus,{3},owners,ids)[0]
         filtered=draw(None,{0,1})
         np.testing.assert_array_equal(filtered[:3,:3],base[:3])
-        np.testing.assert_array_equal(filtered[:,3],[255,255,255,32,32,32])
+        np.testing.assert_array_equal(filtered[:,3],[255,255,255,20,20,20])
         np.testing.assert_array_equal(draw(2,{0,1}),filtered)
-        np.testing.assert_array_equal(draw(0,{0,1})[:,3],[255,255,92,32,32,32])
+        np.testing.assert_array_equal(draw(0,{0,1})[:,3],[255,255,255,20,20,20])
         np.testing.assert_array_equal(draw((1,2),{0,1})[2],[255,38,148,255])
-        np.testing.assert_array_equal(draw((1,2),{0,1})[:,3],[92,92,255,32,32,32])
-        np.testing.assert_array_equal(draw(None,set())[:,3],32)
+        np.testing.assert_array_equal(draw((1,2),{0,1})[:,3],[255,255,255,20,20,20])
+        np.testing.assert_array_equal(draw(None,set())[:,3],20)
         np.testing.assert_array_equal(draw(None,None)[:,3],255)
         np.testing.assert_array_equal(draw(None,None)[4,:3],SURFACE_EXCLUDED_RGB)
 

@@ -138,6 +138,17 @@ def _get_measurement_units(source_unit: str) -> dict:
 # STAGE 1 EXECUTION
 # ============================================================
 
+def protected_surface_ids(features):
+    protected = set()
+    for record in features:
+        parent = record.get("attached_to")
+        if record.get("type") == "hole" or parent is not None:
+            protected.add(int(record["patch_id"]))
+        if parent is not None:
+            protected.add(int(parent))
+    return protected
+
+
 def execute_stage1(
     mesh: trimesh.Trimesh,
     stl_path: str | Path,
@@ -249,17 +260,14 @@ def execute_stage1(
         sprayer_diameter_mm=sprayer_diameter_mm,
     )
 
-    # Do not discard small, positively identified holes or flanges. The area
-    # filter targets generic segmentation scraps, not real special features.
-    protected_ids = {
-        int(record["patch_id"])
-        for record in initial_catalogue.get("patches", [])
-        if record.get("type") in ("hole", "circle")
-        or record.get("attached_to") is not None
-    }
+    # A planar circle fit alone can describe a tiny sliver. Protect verified
+    # bores and their linked flanges, not every circular segmentation fragment.
+    features = initial_catalogue["patches"]
+    protected_ids = protected_surface_ids(features)
     mm_per_unit = float(SUPPORTED_UNITS_TO_MM[detected_unit])
     minimum_area_coordinate_units2 = MIN_SURFACE_PATCH_AREA_MM2 / (mm_per_unit ** 2)
     segmentation = report["surface_segmentation"]
+    raw_labels = patch_labels
     patch_labels, retained_patches, area_filter = filter_small_surface_patches(
         patch_labels,
         segmentation["patches"],
@@ -268,6 +276,17 @@ def execute_stage1(
     )
 
     excluded_ids = set(area_filter["excluded_patch_ids"])
+    # Retain the previous label fingerprint so unchanged surfaces keep their
+    # saved types and robot assignments when the new filter removes fragments.
+    old_protected = {int(r["patch_id"]) for r in features
+                     if r.get("type") in ("hole", "circle") or r.get("attached_to") is not None}
+    if excluded_ids & old_protected:
+        from core.painting_geometry import painting_area_fingerprint
+        previous, _, _ = filter_small_surface_patches(
+            raw_labels, segmentation["patches"],
+            minimum_area_coordinate_units2, preserve_patch_ids=old_protected)
+        area_filter["previous_mesh_sha256"] = painting_area_fingerprint(
+            mesh.vertices, mesh.faces, previous, detected_unit)
     segmentation["patches"] = retained_patches
     segmentation["patch_count"] = len(retained_patches)
     segmentation["planar_patch_count"] = sum(
