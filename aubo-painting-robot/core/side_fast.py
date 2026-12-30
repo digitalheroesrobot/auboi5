@@ -124,10 +124,11 @@ def ranked_paths(rows,plan,path,speed,stop,progress,*,limit=3):
             break
 
 
-def early_sweeps(vertical,plans,speed,frame,base,model,bounds,stop,progress):
+def early_sweeps(vertical,plans,speed,frame,base,model,bounds,stop,progress,surface=None):
     """Try late product-locked sweeps before costly moving-scene wrist probes."""
     from core.side_reschedule import _orders,_search
     attempts=0
+    screened=False
     for cycle in plans:
         if (cycle.get("relative_speed")!=0 or cycle.get("percent",0)<90 or speed<=0
                 or not cycle.get("schedule") or any("section" not in item or "offset_x" not in item
@@ -137,6 +138,26 @@ def early_sweeps(vertical,plans,speed,frame,base,model,bounds,stop,progress):
         slack=hi-lo-cycle["seconds"]
         if slack<=0:
             continue
+        if (not screened and "base_rotation" in vertical and vertical.get("rows")
+                and not cycle.get("original_links") and "seed_schedule" not in cycle
+                and speed<vertical["max_speed"]):
+            from core.side_initial import proposals
+            screened=True
+            for plan,centre,roll,seed in proposals(vertical,cycle,speed,frame,base,model,bounds,stop,surface):
+                progress(f"[F6 initial] {plan['order_change']} · centre {centre:.3f} s · roll {roll}° · comparing turns")
+                plan=dict(plan,initial_order=plan["order_change"])
+                # A blended turn can overload a short adjacent stroke.
+                # Compare two dense clocks at the same placement and wrist.
+                best=None
+                for strength,padding in ((0.,1.025),(.2,1.12)):
+                    stop()
+                    trial=dict(plan,turn_strength=strength)
+                    pair=next(_search(vertical,speed,frame,base,model,bounds,stop,progress,
+                                      trial,[centre],[roll],5,padding,seed=seed,retain_joints=True),None)
+                    if pair is not None and (best is None or pair[0]["seconds"]<best[0]["seconds"]):
+                        best=pair
+                if best is not None:
+                    yield best
         for plan in _orders(cycle,vertical["max_speed"]-speed):
             if plan.get("order_change")!="rotate":
                 continue
@@ -161,30 +182,47 @@ def first_candidates(vertical,plans,speed,frame,base,model,bounds,motion,maximum
     from Trajectory_Search import ranked,spline_bounds
     from core.side_motion import RESERVE_RAD
     from itertools import islice
-    sweeps=early_sweeps(vertical,plans,speed,frame,base,model,bounds,stop,progress)
+    sweeps=early_sweeps(vertical,plans,speed,frame,base,model,bounds,stop,progress,surface)
     for plan,path in islice(sweeps,2):
         q=path.pop("_side_joints")
+        selected=q
         report=dict(joints_rad=q)
         refined=next(refinements(vertical,plan,path,report,frame,speed,base,model,bounds,
                                  maximum,stop,progress,surface,quick=True),None)
         if refined is not None:
             plan,path=refined
+            selected=None
             xyz=(path["world_mm"]/1000-base[:3,3])@base[:3,:3]
             target=base[:3,:3].T@Rotation.from_quat(path["world_quat_xyzw"]).as_matrix()
             for joints,_ in ranked(model,xyz,target,path["time_s"],bounds,stop):
                 _,check=spline_bounds(path["time_s"],joints,model,bounds,RESERVE_RAD)
                 if not (check["position_ok"] and check["dynamics_ok"]):
                     continue
-                faster=next(proposals(path,dict(joints_rad=joints),frame,base,model,bounds,
-                                      motion,maximum,stop),None)
-                if faster is not None:
-                    plan=update_cycle(plan,path["time_s"],faster["time_s"],joints,q)
-                    path=faster
+                selected=joints
                 break
+        baseline=None
+        if selected is not None and (refined is not None or "initial_order" in plan):
+            faster=next(proposals(path,dict(joints_rad=selected),frame,base,model,bounds,
+                                  motion,maximum,stop),None)
+            if faster is not None:
+                baseline=plan,path,selected
+                selected=faster.pop("_atx_joints")
+                plan=update_cycle(plan,path["time_s"],faster["time_s"],selected,q)
+                path=faster
+        # Test the actual winning roll before paying for all local perturbations.
+        if "initial_order" in plan and selected is not None:
+            travel=float(np.rad2deg(np.abs(np.diff(selected[:,3:],axis=0)).sum()))
+            progress(f"[F6 initial] {plan['initial_order']} · {plan['seconds']:.3f} s · checking AT2–AT4")
+            yield (dict(plan,order_change=plan["initial_order"],wrist_travel_deg=travel),
+                   dict(path,auto_side=True,roll_search=True,_side_joints=selected))
+            if baseline is not None:
+                original,slower,joints=baseline
+                yield (dict(original,order_change=original["initial_order"]),
+                       dict(slower,auto_side=True,roll_search=True,_side_joints=joints))
         rows=shortlist(model,bounds,plan,path,speed,base,stop)
         progress(f"[F6 auto] {len(rows)} joint candidates · {plan['seconds']:.3f} s · checking best first")
         for trial,candidate in ranked_paths(rows,plan,path,speed,stop,progress):
-            trial.update(contact_retry=False,order_change="rotate and optimize",
+            trial.update(contact_retry=False,order_change=plan.get("initial_order","rotate")+" and optimize",
                          wrist_travel_deg=float(np.rad2deg(np.abs(np.diff(candidate["_side_joints"][:,3:],axis=0)).sum())))
             yield trial,candidate
 
