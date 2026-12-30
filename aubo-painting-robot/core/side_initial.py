@@ -5,6 +5,9 @@ from scipy.spatial.transform import Rotation
 from core.f6_envelope import balanced_shift
 from core.side_reschedule import _orders, rebuild
 from core.side_trajectory import trajectory
+from core.side_wall import sampled_gap, wall_cost
+from core.side_order import optimized
+from itertools import chain
 from Trajectory_Search import aimed_frames, branches
 
 
@@ -68,19 +71,28 @@ def turn_path(vertical, plan, speed, frame, surface, stop):
         return plan, path
 
 
-def proposals(vertical, cycle, speed, frame, base, model, limits, stop, surface=None):
+def proposals(vertical, cycle, speed, frame, base, model, limits, stop, surface=None, *, walls=None, ranked=False):
     """Evaluate only sparse knots, then send a few distinct poses to dense IK."""
     lo, hi = cycle["reference_s"]
     choices = []
-    for order in traversals(cycle, vertical["max_speed"]-speed):
+    cap = vertical["max_speed"]-speed
+    orders = chain(traversals(cycle,cap), optimized(cycle,cap,limits,stop))
+    visited = set()
+    for order in orders:
         stop()
+        token = tuple((i.get("row"),i["offset_x"],i["up"],i["transfer_s"],
+                       i["section"]["low"],i["section"]["high"]) for i in order["schedule"])
+        if token in visited:
+            continue
+        visited.add(token)
         plan = rebuild(dict(order, turn_strength=.2), (lo+hi)/2, 1.)
         if plan is None:
             continue
-        pair = turn_path(vertical, plan, speed, frame, surface, stop)
-        if pair is None:
-            continue
-        plan, path = pair
+        # Link clearance is independent of placement and free axial roll.
+        # Defer the mesh queries until a traversal has a continuous IK proposal.
+        # The unblended clock is cheaper and used only to rank candidates.
+        # Dense search compares both turn laws after CAD checks.
+        path = trajectory(vertical, dict(plan,turn_strength=0.), speed, frame, stop)
         t = path["time_s"]
         edges = [item[k] for item in plan["schedule"] for k in ("start_s","end_s")]
         idx = np.unique(np.r_[np.arange(0,len(t),5), np.searchsorted(t, np.array(edges)-1e-8)])
@@ -96,17 +108,34 @@ def proposals(vertical, cycle, speed, frame, base, model, limits, stop, surface=
                 best = None
                 for q in branches(model, xyz[idx], target, stop):
                     cost = score(q, t[idx], limits, model)
+                    if best is not None and cost >= best[0]:
+                        continue
+                    gap = sampled_gap(walls,q,stop,np.searchsorted(t[idx],np.array(edges)-1e-8))
+                    if gap <= 0:
+                        continue
+                    cost += wall_cost(gap)
                     if best is None or cost < best[0]:
                         best = cost, q[0].copy()
                 if best is not None:
                     choices.append((best[0], plan, centre, roll, best[1]))
     # Favor a different traversal or placement on the second dense probe.
     seen = set()
-    for _, plan, centre, roll, seed in sorted(choices, key=lambda row: row[0]):
+    checked = {}
+    for cost, plan, centre, roll, seed in sorted(choices, key=lambda row: row[0]):
         key = (plan["order_change"], centre)
         if key in seen:
             continue
+        if surface is not None:
+            tag = plan["order_change"]
+            if tag not in checked:
+                pair = turn_path(vertical,plan,speed,frame,surface,stop)
+                checked[tag] = pair[0] if pair is not None else None
+            plan = checked[tag]
+            if plan is None:
+                continue
         seen.add(key)
-        yield plan, centre, roll, seed
+        row = plan, centre, roll, seed
+        yield (cost,row) if ranked else row
         if len(seen) == 3:
             break
+

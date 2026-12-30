@@ -107,7 +107,7 @@ def _orders(cycle, cap):
 
 
 def _search(vertical, speed, frame, base, model, limits, stop, progress,
-            cycle, centres, angles, attempts, padding, seed=None, meter=None, *, retain_joints=False):
+            cycle, centres, angles, attempts, padding, seed=None, meter=None, *, retain_joints=False, walls=None):
     for centre in dict.fromkeys(centres):
         progress(f"[F] Searching conveyor passage centred at {centre:.3f} s")
         initial=rebuild(cycle,centre,1.)
@@ -146,6 +146,18 @@ def _search(vertical, speed, frame, base, model, limits, stop, progress,
                     # Ranking changes with the conveyor clock. Follow the nearest
                     # physical start configuration, never splice joint paths.
                     routes.sort(key=lambda pair: np.linalg.norm(pair[0][0]-seed))
+                if walls is not None and any(max(load)<=1 for _,load in routes):
+                    from core.side_wall import sampled_gap, wall_cost
+                    viable=[]
+                    delayed=[]
+                    for q,stretch in routes:
+                        if max(stretch)>1:
+                            delayed.append((q,stretch))
+                            continue
+                        gap=sampled_gap(walls,q,stop,edges)
+                        if gap>0:
+                            viable.append((wall_cost(gap),q,stretch))
+                    routes=[(q,stretch) for _,q,stretch in sorted(viable,key=lambda r:r[0])]+delayed
                 for q,stretch in routes:
                     if best is None:
                         best = stretch
@@ -165,7 +177,7 @@ def _search(vertical, speed, frame, base, model, limits, stop, progress,
                         # clock. Give dynamically rejected families their own time.
                         if seed is None:
                             yield from _branch_clocks(vertical,speed,frame,base,model,
-                                limits,stop,progress,plan,angle,routes)
+                                limits,stop,progress,plan,angle,routes,walls=walls)
                         best = None
                         break
                 if best is None:
@@ -173,7 +185,7 @@ def _search(vertical, speed, frame, base, model, limits, stop, progress,
                 plan = rebuild(plan,centre,np.maximum(1.,padding*best))
 
 
-def _branch_clocks(vertical,speed,frame,base,model,limits,stop,progress,plan,angle,routes):
+def _branch_clocks(vertical,speed,frame,base,model,limits,stop,progress,plan,angle,routes,walls=None):
     """Retry alternative IK branches without changing any product-relative stroke."""
     if plan["relative_speed"] != 0:
         return
@@ -197,7 +209,7 @@ def _branch_clocks(vertical,speed,frame,base,model,limits,stop,progress,plan,ang
         progress("[F] Retiming alternative IK branch after unsuccessful validation")
         retry["branch_retimed"] = True
         yield from _search(vertical,speed,frame,base,model,limits,stop,progress,
-                           retry,[centre],[angle],5,1.025,seed=q[0])
+                           retry,[centre],[angle],5,1.025,seed=q[0],walls=walls)
 
 
 def trial_count(vertical,plans,speed):
@@ -222,7 +234,9 @@ def schedules(vertical, plans, speed, frame, base, workspace, stop, progress,met
             pending.append(list(_passes(vertical,plan,speed)))
     pending=[group for group in pending if group]
     if not pending:return
-    spec,_=load_model(workspace)
+    spec,mesh_path=load_model(workspace)
+    from core.side_wall import wall_screen
+    walls=wall_screen(spec,mesh_path,base,progress)
     model=AxialIK(spec["urdf"],spec["base"],spec["tip"],spec["joints"])
     bounds=limits(spec)
     # Interleave search passes so one short pattern cannot monopolize the search.
@@ -241,5 +255,6 @@ def schedules(vertical, plans, speed, frame, base, workspace, stop, progress,met
                 angles=sorted(angles,key=lambda angle:-abs(angle-180))
             progress("[F] Retrying "+plan.get("order_change","original")+" strokes")
             yield from _search(vertical,speed,frame,base,model,bounds,stop,progress,
-                               plan,centres,angles,attempts,padding,meter=meter)
+                               plan,centres,angles,attempts,padding,meter=meter,walls=walls)
         pending=[group for group in pending if group]
+

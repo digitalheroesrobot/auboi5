@@ -1,6 +1,7 @@
 """Bounded rigid adjustments for Side F6. Proposals always need AT2 through AT4."""
 import numpy as np
 from scipy.spatial.transform import Rotation
+from core.side_wall import sampled_gap, wall_cost, wall_screen
 
 
 def offsets(plan,path,speed):
@@ -29,7 +30,7 @@ def adjusted(plan,path,speed,dx,angle,label):
                  rescheduled=True,roll_search=True,roll_family=int(label)))
 
 
-def shortlist(model,bounds,plan,path,speed,base,stop):
+def shortlist(model,bounds,plan,path,speed,base,stop,walls=None):
     from Trajectory_Search import branches,spline_bounds
     from core.side_motion import RESERVE_RAD
     from core.side_roll_search import families
@@ -55,7 +56,10 @@ def shortlist(model,bounds,plan,path,speed,base,stop):
                 spline,check=spline_bounds(t,q,model,bounds,RESERVE_RAD)
                 if not (check["position_ok"] and check["dynamics_ok"]):
                     continue
-                peak=burden(check)
+                gap=sampled_gap(walls,q,stop)
+                if gap<=0:
+                    continue
+                peak=burden(check)+wall_cost(gap)
                 travel=np.abs(np.diff(q[:,3:],axis=0)).sum()
                 score=peak+.002*travel+.0002*abs(dx)+.0001*abs(angle)
                 label=int(families(model,q[:1],stop)[0])
@@ -93,9 +97,10 @@ def recover_local(plan,path,speed,report,frame,base,workspace,v,f,name,event,sto
     from core.side_roll_search import make_screen
     from Axial_IK import AxialIK
     from D1_Vertical import limits
-    spec,_=load_model(workspace)
+    spec,mesh_path=load_model(workspace)
+    walls=wall_screen(spec,mesh_path,base,progress)
     model=AxialIK(spec["urdf"],spec["base"],spec["tip"],spec["joints"])
-    rows=shortlist(model,limits(spec),plan,path,speed,base,stop)
+    rows=shortlist(model,limits(spec),plan,path,speed,base,stop,walls)
     progress(f"[F6 local] {len(rows)} spline candidates retained for screening")
     if not rows:
         return
@@ -124,40 +129,85 @@ def ranked_paths(rows,plan,path,speed,stop,progress,*,limit=3):
             break
 
 
-def early_sweeps(vertical,plans,speed,frame,base,model,bounds,stop,progress,surface=None):
-    """Try late product-locked sweeps before costly moving-scene wrist probes."""
+def compare_plans(vertical,plans,speed,frame,base,model,bounds,stop,progress,surface,walls):
+    from core.side_initial import proposals, turn_path
+    from core.side_reschedule import _search
+    choices=[]
+    seen=set()
+    for cycle in plans:
+        stop()
+        if cycle.get("original_links") or "seed_schedule" in cycle:
+            continue
+        key=tuple((r["row"],r["offset_x"],r["up"],r["section"]["low"],r["section"]["high"],
+                   r["section"]["seconds"],r["transfer_s"]) for r in cycle["schedule"])
+        if key in seen:
+            continue
+        seen.add(key)
+        number=len(seen)
+        progress(f"[F6 initial] Plan {number} · {len(key)} strokes · screening orders and IK")
+        rows=list(proposals(vertical,cycle,speed,frame,base,model,bounds,stop,None,
+                            walls=walls,ranked=True))
+        for rank,(cost,row) in enumerate(rows):
+            choices.append((rank,cost,number,row))
+        progress(f"[F6 initial] Plan {number} · {len(rows)} sparse proposals")
+        if number>=8:
+            break
+    # Give each viable stroke set a chance before revisiting a different placement.
+    accepted=0
+    batch=[]
+    checked={}
+    for _,_,number,(plan,centre,roll,seed) in sorted(choices,key=lambda x:x[:2])[:10]:
+        progress(f"[F6 initial] Plan {number} · {plan['order_change']} · centre {centre:.3f} s · roll {roll}°")
+        # Product-locked CAD rays are identical across X shifts and axial rolls.
+        # Only check finalists and never reuse their collision or AT4 verdicts.
+        key=number,plan["order_change"]
+        if surface is not None:
+            if key not in checked:
+                pair=turn_path(vertical,plan,speed,frame,surface,stop)
+                checked[key]=pair[0] if pair else None
+            plan=checked[key]
+            if plan is None:
+                continue
+        plan=dict(plan,initial_order=plan["order_change"],initial_plan=number)
+        best=None
+        for strength,padding in ((0.,1.025),(.2,1.12)):
+            stop()
+            trial=dict(plan,turn_strength=strength)
+            pair=next(_search(vertical,speed,frame,base,model,bounds,stop,progress,
+                              trial,[centre],[roll],5,padding,seed=seed,retain_joints=True,
+                              walls=walls),None)
+            if pair is not None:
+                gap=sampled_gap(walls,pair[1]["_side_joints"],stop)
+                cost=pair[0]["seconds"]+wall_cost(gap)
+                if gap>0 and (best is None or cost<best[0]):
+                    best=cost,pair
+        if best is not None:
+            batch.append(best)
+            accepted+=1
+            # Compare actual clocks before spending a MoveIt call on the
+            # sparse winner. Remaining plans stay lazy after the first pair.
+            if len(batch)==2:
+                for _,candidate in sorted(batch,key=lambda row:row[0]):
+                    yield candidate
+                batch.clear()
+            if accepted>=5:
+                break
+    for _,candidate in batch:
+        yield candidate
+
+
+def early_sweeps(vertical,plans,speed,frame,base,model,bounds,stop,progress,surface=None,walls=None):
+    """Compare independent plans before the original late-sweep fallback."""
     from core.side_reschedule import _orders,_search
     attempts=0
-    screened=False
-    for cycle in plans:
-        if (cycle.get("relative_speed")!=0 or cycle.get("percent",0)<90 or speed<=0
-                or not cycle.get("schedule") or any("section" not in item or "offset_x" not in item
-                                                    for item in cycle["schedule"])):
-            continue
+    eligible=[c for c in plans if c.get("relative_speed")==0 and c.get("percent",0)>=90
+              and speed>0 and c.get("schedule") and all("section" in r and "offset_x" in r
+              for r in c["schedule"]) and np.ptp(c["reference_s"])>c["seconds"]]
+    if "base_rotation" in vertical and vertical.get("rows") and speed<vertical["max_speed"]:
+        yield from compare_plans(vertical,eligible,speed,frame,base,model,bounds,stop,progress,surface,walls)
+    for cycle in eligible:
         lo,hi=cycle["reference_s"]
         slack=hi-lo-cycle["seconds"]
-        if slack<=0:
-            continue
-        if (not screened and "base_rotation" in vertical and vertical.get("rows")
-                and not cycle.get("original_links") and "seed_schedule" not in cycle
-                and speed<vertical["max_speed"]):
-            from core.side_initial import proposals
-            screened=True
-            for plan,centre,roll,seed in proposals(vertical,cycle,speed,frame,base,model,bounds,stop,surface):
-                progress(f"[F6 initial] {plan['order_change']} · centre {centre:.3f} s · roll {roll}° · comparing turns")
-                plan=dict(plan,initial_order=plan["order_change"])
-                # A blended turn can overload a short adjacent stroke.
-                # Compare two dense clocks at the same placement and wrist.
-                best=None
-                for strength,padding in ((0.,1.025),(.2,1.12)):
-                    stop()
-                    trial=dict(plan,turn_strength=strength)
-                    pair=next(_search(vertical,speed,frame,base,model,bounds,stop,progress,
-                                      trial,[centre],[roll],5,padding,seed=seed,retain_joints=True),None)
-                    if pair is not None and (best is None or pair[0]["seconds"]<best[0]["seconds"]):
-                        best=pair
-                if best is not None:
-                    yield best
         for plan in _orders(cycle,vertical["max_speed"]-speed):
             if plan.get("order_change")!="rotate":
                 continue
@@ -168,42 +218,55 @@ def early_sweeps(vertical,plans,speed,frame,base,model,bounds,stop,progress,surf
                 centre=lo+cycle["seconds"]/2+fraction*slack
                 attempts+=1
                 pair=next(_search(vertical,speed,frame,base,model,bounds,stop,progress,
-                                  plan,[centre],[200],5,1.12,retain_joints=True),None)
+                                  plan,[centre],[200],5,1.12,retain_joints=True,walls=walls),None)
                 if pair is not None:
                     yield pair
                 if attempts>=12:
                     return
 
 
-def first_candidates(vertical,plans,speed,frame,base,model,bounds,motion,maximum,surface,stop,progress):
+def first_candidates(vertical,plans,speed,frame,base,model,bounds,motion,maximum,surface,stop,progress,walls=None):
     """Construct a refined TCP trajectory, then select actual dense IK tracks."""
     from core.side_speed import refinements
     from core.f6_retime import proposals,update_cycle
     from Trajectory_Search import ranked,spline_bounds
     from core.side_motion import RESERVE_RAD
-    from itertools import islice
-    sweeps=early_sweeps(vertical,plans,speed,frame,base,model,bounds,stop,progress,surface)
-    for plan,path in islice(sweeps,2):
+    sweeps=early_sweeps(vertical,plans,speed,frame,base,model,bounds,stop,progress,surface,walls)
+    deferred=[]
+    ordinary=0
+    for plan,path in sweeps:
+        if "initial_order" not in plan:
+            ordinary+=1
+            if ordinary>2:
+                break
         q=path.pop("_side_joints")
         selected=q
+        original_plan,original_path=plan,path
         report=dict(joints_rad=q)
         refined=next(refinements(vertical,plan,path,report,frame,speed,base,model,bounds,
                                  maximum,stop,progress,surface,quick=True),None)
         if refined is not None:
             plan,path=refined
             selected=None
+            best_cost=np.inf
             xyz=(path["world_mm"]/1000-base[:3,3])@base[:3,:3]
             target=base[:3,:3].T@Rotation.from_quat(path["world_quat_xyzw"]).as_matrix()
             for joints,_ in ranked(model,xyz,target,path["time_s"],bounds,stop):
                 _,check=spline_bounds(path["time_s"],joints,model,bounds,RESERVE_RAD)
                 if not (check["position_ok"] and check["dynamics_ok"]):
                     continue
-                selected=joints
-                break
+                gap=sampled_gap(walls,joints,stop)
+                if gap>0 and (selected is None or wall_cost(gap)<best_cost):
+                    selected=joints
+                    best_cost=wall_cost(gap)
+                    if best_cost==0:
+                        break
+        if selected is None or sampled_gap(walls,selected,stop)<=0:
+            plan,path,selected=original_plan,original_path,q
         baseline=None
         if selected is not None and (refined is not None or "initial_order" in plan):
-            faster=next(proposals(path,dict(joints_rad=selected),frame,base,model,bounds,
-                                  motion,maximum,stop),None)
+            faster=next((item for item in proposals(path,dict(joints_rad=selected),frame,base,model,bounds,
+                         motion,maximum,stop) if sampled_gap(walls,item["_atx_joints"],stop)>0),None)
             if faster is not None:
                 baseline=plan,path,selected
                 selected=faster.pop("_atx_joints")
@@ -212,6 +275,9 @@ def first_candidates(vertical,plans,speed,frame,base,model,bounds,motion,maximum
         # Test the actual winning roll before paying for all local perturbations.
         if "initial_order" in plan and selected is not None:
             travel=float(np.rad2deg(np.abs(np.diff(selected[:,3:],axis=0)).sum()))
+            gap=sampled_gap(walls,selected,stop)
+            if walls is not None:
+                progress(f"[F6 initial] Sampled wall/ceiling gap {1000*gap:.1f} mm")
             progress(f"[F6 initial] {plan['initial_order']} · {plan['seconds']:.3f} s · checking AT2–AT4")
             yield (dict(plan,order_change=plan["initial_order"],wrist_travel_deg=travel),
                    dict(path,auto_side=True,roll_search=True,_side_joints=selected))
@@ -219,7 +285,9 @@ def first_candidates(vertical,plans,speed,frame,base,model,bounds,motion,maximum
                 original,slower,joints=baseline
                 yield (dict(original,order_change=original["initial_order"]),
                        dict(slower,auto_side=True,roll_search=True,_side_joints=joints))
-        rows=shortlist(model,bounds,plan,path,speed,base,stop)
+        deferred.append((plan,path))
+    for plan,path in deferred[:3]:
+        rows=shortlist(model,bounds,plan,path,speed,base,stop,walls)
         progress(f"[F6 auto] {len(rows)} joint candidates · {plan['seconds']:.3f} s · checking best first")
         for trial,candidate in ranked_paths(rows,plan,path,speed,stop,progress):
             trial.update(contact_retry=False,order_change=plan.get("initial_order","rotate")+" and optimize",
@@ -234,10 +302,12 @@ def automatic(vertical,plans,speed,frame,base,workspace,config,surface,stop,prog
     try:
         stop()
         progress("[F6 auto] Optimizing stroke order, timing and wrist posture")
-        spec,_=load_model(workspace)
+        spec,mesh_path=load_model(workspace)
+        walls=wall_screen(spec,mesh_path,base,progress)
         model=AxialIK(spec["urdf"],spec["base"],spec["tip"],spec["joints"])
         yield from first_candidates(vertical,plans,speed,frame,base,model,limits(spec),
-                                    config[0],config[2],surface,stop,progress)
+                                    config[0],config[2],surface,stop,progress,walls)
     except (ValueError,RuntimeError,OSError,ImportError) as exc:
         stop()
         progress(f"[F6 auto] Continuing ordinary schedule search · {exc}")
+
