@@ -110,7 +110,7 @@ class CircularExport(unittest.TestCase):
         data = dict(coverage_surface_mm=np.eye(3), coverage_face_ids=[0]*3,
                     coverage_weights_mm2=np.ones(3), coverage_owner_index=[0]*3,
                     selected_surface_ids=[1], trajectory=path,
-                    six=dict(passed=True,stages={"6-9":True}),
+                    six=dict(passed=True,stages={f"6-{i}":True for i in range(1,10)}),
                     at4=dict(csv=payload[2], _export_payload=payload, paint_summary="OK"))
         with TemporaryDirectory() as tmp:
             target = Path(tmp)/"flange.npz"
@@ -122,12 +122,12 @@ class CircularExport(unittest.TestCase):
             self.assertIs(data["at4"]["_export_payload"],payload)
             loaded = read_path(target,"flange",ctx,None,{1})
             np.testing.assert_allclose(loaded["world_mm"],path["world_mm"])
-            with self.assertRaises(FileExistsError):
-                save_inspection(target,ctx,data)
+            second = save_inspection(target,ctx,data)
+            self.assertEqual(second.name,"flange_1.npz")
             with patch("numpy.savez_compressed",side_effect=OSError("disk full")):
                 with self.assertRaises(OSError):
                     save_inspection(Path(tmp)/"failed.npz",ctx,data)
-            self.assertEqual(list(Path(tmp).iterdir()),[target])
+            self.assertEqual(set(Path(tmp).iterdir()),{target,second})
 
     def test_failed_search_retains_inspection(self):
         from core.flange_auto import analyse,save_inspection
@@ -144,7 +144,8 @@ class CircularExport(unittest.TestCase):
         self.assertGreater(data["rings"],0)
         with tempfile.TemporaryDirectory() as tmp:
             file=Path(tmp)/"flange.npz"
-            save_inspection(file,dict(vertices=v,faces=f,product=product),data)
+            file=save_inspection(file,dict(vertices=v,faces=f,product=product),data)
+            self.assertEqual(file.name,"flange_failed.npz")
             with np.load(file,allow_pickle=False) as saved:
                 self.assertEqual(json.loads(str(saved["flange_json"]))["standoff_mm"],50.)
                 self.assertEqual(len(saved["owner"]),len(saved["points_mm"]))

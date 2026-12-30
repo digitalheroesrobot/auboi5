@@ -99,7 +99,8 @@ def station(ctx, robot, job, folder, event, progress):
     if len(names) != 6 or set(pair["by_group"]) != {str(GROUP[k]) for k in methods}:
         raise ValueError("Unexpected F6 joint order or method groups")
     rows = pair["rows"]
-    np.savez_compressed(folder / (robot + ".npz"), robot=robot, executable=False,
+    from core.trajectory_dataset import station_fields
+    data = dict(robot=robot, executable=False,
         vertices_mm=ctx["vertices"], faces=ctx["faces"], product=ctx["product"],
         robot_base=ctx["bases"][robot], joint_names=names,
         joints_rad=np.concatenate([g["joints"] for g in groups]).astype(float),
@@ -108,6 +109,8 @@ def station(ctx, robot, job, folder, event, progress):
         tcp_xyz_quat_xyzw=np.array([[r[k] for k in ("x","y","z","qx","qy","qz","qw")]
                                     for r in rows], float),
         group_summary_json=json.dumps(records, default=lambda a: a.tolist()))
+    data.update(station_fields(ctx,robot,mask,methods,data,metadata=groups[0]))
+    np.savez_compressed(folder / (robot + ".npz"), **data)
     return records
 
 

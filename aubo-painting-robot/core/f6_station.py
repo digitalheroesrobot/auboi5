@@ -316,6 +316,8 @@ def archive(ctx, robot, mask, work, bank, errors, plan, pair, transfers, root, f
         data["at5_csv"] = np.frombuffer(transfers["csv"],np.uint8)
         # AT5 numbers phases chronologically, AT4 preserves method IDs.
         data["at5_method_ids"] = np.asarray(list(pair["by_group"]),int)
+    from core.trajectory_dataset import station_fields
+    data.update(station_fields(ctx,robot,mask,work,data,plan=plan,transfers=transfers,metadata=groups[0]))
     np.savez_compressed(folder/(robot+".npz"), **data)
 
 

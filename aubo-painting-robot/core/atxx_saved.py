@@ -81,7 +81,8 @@ def clock_conflicts(files):
     windows = []
     for kind, filename in files.items():
         with np.load(filename, allow_pickle=False) as z:
-            raw = json.loads(str(z["trajectory_json"]))
+            from core.trajectory_dataset import read_inspection
+            raw = read_inspection(z,kind)
             x = np.asarray(z["atxx_proposed_x_mm"] if "atxx_proposed_x_mm" in z
                            else raw["origin_x_mm"], dtype=float)
         if x.ndim != 1 or len(x) < 2 or not np.isfinite(x).all() or np.any(np.diff(x) <= 0):
@@ -173,7 +174,8 @@ def read_path(filename, kind, ctx, mask, selected):
                 ids = info.get("entry_views", [info.get("entrance_label")])
             if set(map(int, ids)) != set(selected):
                 raise ValueError("Saved surface IDs differ from the selected group")
-        raw = unpack("trajectory_json")
+        from core.trajectory_dataset import read_inspection
+        raw = read_inspection(z,kind)
         path = {k:np.asarray(raw[k],float) for k in
                 ("time_s","origin_x_mm","world_mm","display_mm","world_quat_xyzw")}
         spray = np.asarray(raw["spray_on"])

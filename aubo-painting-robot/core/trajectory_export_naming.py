@@ -141,3 +141,41 @@ def inspection_npz_filename(ctx, data, fallback_name):
         name = str(fallback_name)
     return inspection_npz_path(name, data).name
 
+
+
+def write_inspection(path, ctx, data, kind, **legacy):
+    """Publish a fully compressed inspection without replacing an existing file."""
+    import os
+    from tempfile import NamedTemporaryFile
+    from core.trajectory_dataset import inspection_fields
+
+    base = inspection_npz_path(path, data)
+    training = inspection_fields(ctx, data, kind)
+    temporary = NamedTemporaryFile(dir=base.parent, delete=False)
+    try:
+        with temporary as out:
+            np.savez_compressed(out, vertices_mm=ctx["vertices"], faces=ctx["faces"],
+                                product=ctx["product"], **legacy, **training)
+        while True:
+            target = unique_export_path(base)
+            try:
+                os.link(temporary.name, target)
+                return target
+            except FileExistsError:
+                base = target
+    finally:
+        Path(temporary.name).unlink(missing_ok=True)
+
+
+def save_side_inspection(path, ctx, data):
+    import json
+    from core.side_coverage import inspection_masks
+
+    auto = data["auto"]
+    records = {k+"_json":json.dumps(data.get(k), default=lambda a:a.tolist())
+               for k in ("six","trajectory","cycle","passage","vertical")}
+    return write_inspection(path,ctx,data,"visible_side",
+        owner=np.where(auto["covered"],data["multi"]["owner"],-1),
+        excluded=auto["excluded"], **inspection_masks(data), **records,
+        settings_json=json.dumps(auto["settings"]),side_sign=data["side_sign"],
+        **{k:data[k] for k in ("points_mm","face_ids","visible","classes","weights_mm2","eligible")})

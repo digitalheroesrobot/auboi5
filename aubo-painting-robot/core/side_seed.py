@@ -37,7 +37,8 @@ def read_seed(filename):
             raise ValueError("Choose a successful side inspection with AT4 replay")
         cycle=json.loads(str(archive["cycle_json"]))
         cycle.pop("_preview",None)
-        raw=json.loads(str(archive["trajectory_json"]))
+        from core.trajectory_dataset import read_inspection
+        raw=read_inspection(archive,"visible_side")
         keys=("time_s","origin_x_mm","world_mm","display_mm","world_quat_xyzw","transfer","spray_on")
         if report.get("joints_rad") is not None and all(k in raw for k in keys):
             cycle["_preview"]={k:np.asarray(raw[k]) for k in keys}

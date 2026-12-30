@@ -71,7 +71,8 @@ class HoleTest(unittest.TestCase):
             np.testing.assert_allclose(r[ids[ring],:,2]@g["axis"],np.cos(np.deg2rad(10.)))
             with tempfile.TemporaryDirectory() as folder:
                 path=Path(folder)/"hole.npz"
-                save_inspection(path,dict(vertices=self.v,faces=self.f,product=self.pose),data)
+                path=save_inspection(path,dict(vertices=self.v,faces=self.f,product=self.pose),data)
+                self.assertEqual(path.name,"hole_failed.npz")
                 with np.load(path,allow_pickle=False) as saved:
                     self.assertFalse(json.loads(str(saved["hole_json"]))["executable"])
 
@@ -139,6 +140,17 @@ class HoleTest(unittest.TestCase):
             with patch("core.side_replay.run_at4",return_value=output):
                 done=finish(path,report,*args,self.v,self.f,surface,Event(),lambda:None,lambda _:None)
             self.assertIn("Duration",done["paint_summary"])
+            from core.trajectory_dataset import load_example
+            report["stages"]["6-9"]=True
+            archive=save_inspection(Path(directory)/"hole.npz",
+                dict(vertices=self.v,faces=self.f,product=self.pose,robot_base=self.base,
+                     robot="robot1",vertical_config=self.config,labels=self.labels,allowed=self.labels==1),
+                dict(holes=[g],trajectory=path,six=report,at4=done))
+            example=load_example(archive,require_joints=True)
+            final=json.loads(output["_export_payload"][1])[0]
+            self.assertEqual(example["ml_sample_source"].item(),"AT4")
+            np.testing.assert_allclose(example["ml_joints_rad"],final["joints"])
+            np.testing.assert_allclose(example["ml_time_s"],final["time_s"])
             self.assertFalse(json.loads(output["_export_payload"][1])[0]["executable"])
 
     def test_contact_retries_verified_smaller_radius(self):

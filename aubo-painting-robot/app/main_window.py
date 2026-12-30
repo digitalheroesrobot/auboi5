@@ -8133,6 +8133,9 @@ class MainWindow(QMainWindow):
         product_world_settings = self.world_robot_settings.get("product_world") or {}
         self._standard_target_context=dict(mesh=self.current_mesh,robot=self.selected_robot,
             vertices=vertices,faces=faces,product=product,
+            labels=labels,allowed=allowed,selected=tuple(sorted(selected)),robot_base=robot_base,
+            entry_views=hole_views or ({int(i):cavity_view for i in selected} if cavity_view else {}),
+            vertical_config=vertical_config,profile=profile,spacing=spacing,
             product_rpy_deg=tuple(product_world_settings.get("rpy_deg", ())))
         if cavity_view is not None:
             self._standard_target_context["cavity_args"]=(labels,allowed,selected,methods,robot_base,cavity_view)
