@@ -415,7 +415,7 @@ class SideScope(QDialog):
         path,_=QFileDialog.getSaveFileName(self,"Local CAD and sample inspection",default_name,"NPZ (*.npz)")
         if not path:return
         if not path.lower().endswith(".npz"):path+=".npz"
-        base_path = Path(inspection_npz_path(path, self.data))
+        base_path = inspection_npz_path(path, self.data)
         try:
             auto=self.data["auto"]
             while True:
