@@ -120,6 +120,92 @@ class ThreeStations(TestCase):
         self.assertEqual(segments[0]["shared"],3.)
         self.assertEqual(segments[0]["area"],5.)
 
+    def prepare_preview(self, blocked=False):
+        if blocked:
+            self.v[-3:]=self.v[9:12]+[0,0,5]
+            self.write()
+        for i,path in enumerate(self.paths):
+            with np.load(path) as z:
+                data=dict(z)
+            base=np.eye(4)
+            base[:3,3]=[.94+.2*i,.64,.8]
+            frame=np.eye(4)
+            frame[:3,3]=[.94,.15,1.]
+            data.update(product=frame,ml_robot_base=base,ml_origin_x_mm=data['ml_origin_x_mm']+890)
+            data['ml_conditions'][:5]=[30.,100.,350.,0.,5.1]
+            data['ml_condition_known'][:5]=True
+            np.savez(path,**data)
+
+    def test_regions_and_missing_context(self):
+        from core.atxxx_compensation import regions
+        tri=self.v[self.f]
+        tiles=np.array([tri[0],tri[0][::-1],tri[1],tri[1],tri[2]])
+        groups=regions(tiles,np.array([1,1,1,2,1]),np.array([0,0,0,0,2]),np.ones(5))
+        self.assertEqual(sorted(map(len,groups)),[1,1,2])
+        result=self.run_analysis(compensate=True,step=.9)
+        preview=result["compensation"]
+        self.assertEqual(set(preview["unavailable"]),set(ROBOTS))
+        self.assertEqual(len(preview["regions"]),1)
+        self.assertAlmostEqual(preview["regions"][0]["residual_mm2"],3.)
+        np.testing.assert_array_equal(result["bits"],preview["before_bits"])
+
+    def test_compensation(self):
+        self.prepare_preview()
+        original=[path.read_bytes() for path in self.paths]
+        result=self.run_analysis(compensate=True,process={})
+        preview=result["compensation"]
+        self.assertEqual(preview["regions"][0]["attempts"][0]["accessible"],list(ROBOTS))
+        self.assertEqual(len(preview["passes"]),1)
+        proposal=preview["passes"][0]
+        self.assertFalse(proposal["motion_validated"])
+        self.assertEqual(proposal["robot"],"robot2")
+        self.assertEqual(proposal["joints_rad"].shape,(len(proposal["time"]),6))
+        self.assertTrue(np.all(np.diff(proposal["time"])>0))
+        np.testing.assert_array_equal(preview["before_bits"],[1,7,6,0])
+        np.testing.assert_array_equal(result["bits"],[1,7,6,2])
+        self.assertEqual(preview["before_film"][-1],0.)
+        self.assertGreater(result["film"][-1],0.)
+        self.assertAlmostEqual(result["by_mask"].sum(),12.)
+        self.assertEqual(original,[path.read_bytes() for path in self.paths])
+
+    def test_unreachable_nearest_robot(self):
+        self.prepare_preview()
+        path=self.paths[1]
+        with np.load(path) as z:
+            data=dict(z)
+        data["ml_robot_base"][1,3]=4.
+        np.savez(path,**data)
+        result=self.run_analysis(compensate=True)
+        attempt=result["compensation"]["regions"][0]["attempts"][0]
+        self.assertEqual(attempt["accessible"],["robot1","robot3"])
+        self.assertEqual(attempt["selected"],"robot3")
+        self.assertEqual(result["bits"][-1],4)
+
+    def test_blocked_compensation(self):
+        self.prepare_preview(blocked=True)
+        result=self.run_analysis(compensate=True)
+        self.assertFalse(result["compensation"]["passes"])
+        self.assertEqual(result["bits"][-1],0)
+
+    def test_parallel_film_equivalence(self):
+        from core import atxxx
+        load=atxxx._load
+        def extended(*args,**kwargs):
+            robot,(track,dt,depth,profile),warning=load(*args,**kwargs)
+            for key in ("points","axes","on","time","depth","method"):
+                track[key]=np.concatenate([track[key]]*44)
+            track["time"]+=np.repeat(np.arange(44)*3.,4)
+            return robot,(track,np.tile(dt,44),np.tile(depth,44),profile),warning
+        with patch.object(atxxx,"_load",extended):
+            with patch("core.f6_parallel.lanes",return_value=1):
+                serial=self.run_analysis(process={})
+            with patch("core.f6_parallel.lanes",return_value=2):
+                parallel=self.run_analysis(process={})
+        for key in ("film","bits","by_mask"):
+            np.testing.assert_array_equal(serial[key],parallel[key])
+        for a,b in zip(serial["tracks"],parallel["tracks"]):
+            self.assertEqual(a["segments"],b["segments"])
+
     def test_cancel(self):
         self.cancel.set()
         with self.assertRaises(CoverageCancelled):
@@ -148,5 +234,17 @@ class ThreeStations(TestCase):
                 button.setChecked(False)
             self.assertFalse(dialog.route_actors)
             dialog.close()
+            self.prepare_preview()
+            for process in (None,{}):
+                output=self.run_analysis(compensate=True,process=process)
+                viewer.return_value.interactor=QWidget()
+                dialog=Results(inputs,output,self.v,self.f,self.target)
+                dialog.filter.setCurrentText("Touch-ups only")
+                self.assertTrue(dialog.matches)
+                dialog.mode.setCurrentText("Before compensation")
+                self.assertFalse(dialog.matches)
+                dialog.mode.setCurrentText("Newly covered only")
+                self.assertTrue(dialog.matches)
+                dialog.close()
         inputs.close()
         app.processEvents()

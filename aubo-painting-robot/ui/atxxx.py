@@ -16,7 +16,7 @@ NAMES = ("Missed","Robot 1 only","Robot 2 only","R1 + R2","Robot 3 only",
          "R1 + R3","R2 + R3","All three")
 
 
-STATUS = {"Keep":"#24cd88", "Overlap":"#ffd044", "Candidate":"#ff425c", "No hit":"#acb6ca"}
+STATUS = {"Keep":"#24cd88", "Overlap":"#ffd044", "Candidate":"#ff425c", "No hit":"#acb6ca", "Touch-up":"#ed91ff"}
 ROUTE_COLORS = ["#41a3ff","#2fc993","#ff8e30"]
 
 
@@ -30,8 +30,9 @@ QCheckBox::indicator:checked { background: #35d6df; border: 2px solid #caefff; }
 class Analysis(QThread):
     progress = Signal(str)
 
-    def __init__(self, parent, args, process):
+    def __init__(self, parent, args, process, compensate=False):
         super().__init__(parent)
+        self.compensate = compensate
         self.args = args
         self.process = process
         self.stop = Event()
@@ -39,7 +40,8 @@ class Analysis(QThread):
 
     def run(self):
         try:
-            self.result = analyse(*self.args, self.stop, self.progress.emit, process=self.process)
+            self.result = analyse(*self.args, self.stop, self.progress.emit, process=self.process,
+                                  compensate=self.compensate)
         except Exception as exc:
             self.error = str(exc) or type(exc).__name__
 
@@ -71,10 +73,14 @@ class Comparison(QDialog):
             grid.addWidget(field,i,1)
             grid.addWidget(button,i,2)
         grid.setColumnStretch(1,1)
-        self.film = QCheckBox("Estimate dry film and detect omission candidates (slower)")
+        self.film = QCheckBox("Estimate dry film and detect omission candidates")
         self.film.setStyleSheet(CHECK_STYLE)
         self.film.setChecked(True)
         grid.addWidget(self.film,3,0,1,3)
+        self.compensate = QCheckBox("Automatically compensate missed areas (simulation only)")
+        self.compensate.setStyleSheet(CHECK_STYLE)
+        self.compensate.setToolTip("Check all three stations and preview added strokes. No changes to saved paths.")
+        grid.addWidget(self.compensate,4,0,1,3)
         layout.addWidget(self.inputs)
         self.status = QLabel("Product-local simulation · Read only")
         self.status.setWordWrap(True)
@@ -111,7 +117,8 @@ class Comparison(QDialog):
         self.start.setEnabled(False)
         self.cancel.setText("Cancel")
         self.job=Analysis(self,([self.paths[k] for k in ROBOTS],*self.geometry_data),
-                          self.process if self.film.isChecked() else None)
+                          self.process if self.film.isChecked() else None,
+                          self.compensate.isChecked())
         self.job.progress.connect(self.status.setText)
         self.job.finished.connect(self.finished_job)
         self.job.start()
@@ -191,7 +198,24 @@ class Results(QDialog):
             note=label(warning)
             note.setStyleSheet("color:#ffce44; background:#352b18; padding:8px;")
         label(f"<b>Target area · {total:,.1f} mm²</b>")
-        stat("Covered",total-counts[0])
+        preview=data.get("compensation")
+        if preview:
+            stat("Covered before",area[preview["before_bits"]!=0].sum())
+            label(f"<b>{len(preview['regions'])} missed regions · {len(preview['passes'])} proposed passes</b>")
+            for robot,reason in preview["unavailable"].items():
+                label(f"{robot} unavailable · {reason}")
+            label("Preview only. Added passes require MoveIt collision and transfer validation. "
+                  "Saved files are unchanged. Omission candidates use original film support only.")
+            details=QComboBox()
+            details.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            details.setMinimumContentsLength(20)
+            for j,region in enumerate(preview["regions"],1):
+                available=sorted({r[-1] for a in region["attempts"] for r in a["accessible"]})
+                chosen=[a["selected"][-1] for a in region["attempts"] if a["selected"]]
+                details.addItem(f"#{j} · Surface {region['patch']} · Reach {','.join(available) or '–'}"
+                                f" · Used {','.join(chosen) or '–'} · Left {region['residual_mm2']:.1f} mm²")
+            box.addWidget(details)
+        stat("Projected covered" if preview else "Covered",total-counts[0])
         stat("Overlap ≥ 2",counts[[3,5,6,7]].sum())
         self.mode=QComboBox()
         self.mode.addItems(["All contributions","Missed only","Overlap only",
@@ -217,7 +241,7 @@ class Results(QDialog):
         box.addLayout(options)
         self.filter=QComboBox()
         self.filter.addItems(["By robot","By segment status","All overlaps incl. candidates",
-                              "Candidates only","Keep only","No target hit"])
+                              "Candidates only","Keep only","No target hit","Touch-ups only"])
         self.filter.setCurrentIndex(1)
         box.addWidget(self.filter)
         self.totals=label("")
@@ -248,6 +272,8 @@ class Results(QDialog):
             label("Uncalibrated estimate using the current coating settings and visible cone hits.")
         label("Overlap counts distinct robots. Repeated passes by one robot count once. "
               "Dark grey surfaces are outside the target.")
+        if preview:
+            self.mode.addItems(["Before compensation","Newly covered only"])
         self.legend=label("")
         self.detail=label("")
         reset=QPushButton("Reset view")
@@ -277,6 +303,8 @@ class Results(QDialog):
             button.toggled.connect(self.list_segments)
         self.filter.currentIndexChanged.connect(self.list_segments)
         self.list_segments()
+        if preview:
+            self.mode.currentIndexChanged.connect(self.list_segments)
         self.mode.currentIndexChanged.connect(self.redraw)
         self.redraw(0)
         self.plot.view_isometric()
@@ -289,18 +317,24 @@ class Results(QDialog):
         self.matches=[]
         counts=dict.fromkeys(STATUS,0)
         mode=self.filter.currentIndex()
-        allowed=(STATUS, STATUS, ("Overlap","Candidate"), ("Candidate",), ("Keep",), ("No hit",))[mode]
-        for i,track in enumerate(self.data["tracks"]):
+        allowed=(STATUS, STATUS, ("Overlap","Candidate"), ("Candidate",), ("Keep",), ("No hit",), ("Touch-up",))[mode]
+        for i,track in enumerate(self.data["overlays"]):
             if not self.robots[i].isChecked():
                 continue
             for seg in track["segments"]:
                 status=seg["status"]
+                if status=="Touch-up" and self.mode.currentText()=="Before compensation":
+                    continue
                 counts[status]+=1
                 if status not in allowed:
                     continue
                 start,end=track["time"][[seg["start"],seg["end"]]]
                 self.matches.append((i,seg))
-                self.segment.addItem(f"R{i+1}  {start:.3f}–{end:.3f} s  ·  {status}")
+                if "region" in seg:
+                    x0,x1=seg["x_mm"]
+                    self.segment.addItem(f"#{seg['region']} · R{i+1} · X {x0:.2f}–{x1:.2f} mm · {status}")
+                else:
+                    self.segment.addItem(f"R{i+1}  {start:.3f}–{end:.3f} s  ·  {status}")
         self.totals.setText(" &nbsp; ".join(
             f'<font color="{STATUS[k]}">● {k} {n}</font>' for k,n in counts.items()))
         self.segment.blockSignals(False)
@@ -324,7 +358,7 @@ class Results(QDialog):
         if choice>0:
             _,seg=rows[0]
             self.info.setText(f"Footprint {seg['area']:,.1f} mm² · Shared {seg['shared']:,.1f} mm²")
-        for i,track in enumerate(self.data["tracks"]):
+        for i,track in enumerate(self.data["overlays"]):
             lines={}
             samples=[]
             points=track["points"]
@@ -370,16 +404,28 @@ class Results(QDialog):
         if samples is None:
             return
         i=int(samples.GetTuple1(cell))
-        text=f"Surface {self.data['labels'][i]} · {NAMES[self.data['bits'][i]]}"
-        if self.data["film"] is not None:
-            text+=f" · Estimated {self.data['film'][i]:.2f} µm"
+        bits,film=self.data["bits"],self.data["film"]
+        if self.mode.currentText()=="Before compensation":
+            preview=self.data["compensation"]
+            bits,film=preview["before_bits"],preview["before_film"]
+        text=f"Surface {self.data['labels'][i]} · {NAMES[bits[i]]}"
+        if film is not None:
+            text+=f" · Estimated {film[i]:.2f} µm"
         self.detail.setText(text)
 
     def redraw(self,index):
         self.detail.setText("Right-click a visible target to inspect its coverage.")
         bits=self.data["bits"]
         self.legend.setText("")
-        if index==10:
+        if self.mode.itemText(index) in ("Before compensation","Newly covered only"):
+            before=self.data["compensation"]["before_bits"]
+            if self.mode.itemText(index)=="Before compensation":
+                rgb=COLORS[before]
+                mask=np.ones(len(bits),bool)
+            else:
+                rgb=COLORS[bits]
+                mask=(before==0)&(bits!=0)
+        elif index==10:
             ratio=self.data["film"]/self.data["target_um"]
             colors=np.array([[190,201,212],[73,168,255],[50,210,150],[255,96,80]],np.uint8)
             rgb=colors[np.where(ratio==0,0,np.where(ratio<.9,1,np.where(ratio<=1.1,2,3)))]
