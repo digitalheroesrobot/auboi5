@@ -1,4 +1,4 @@
-"""High-clarity post-generation dashboard for the F6 flange simulation result."""
+"""Shared final trajectory dashboard for F6 flange, hole, big-hole and side results."""
 import numpy as np
 import pyvista as pv
 from pyvistaqt import QtInteractor
@@ -222,7 +222,7 @@ def flange_stage_statuses(data):
         at4_state = "NOT_REACHED"
         at4_detail = "AT4 was not reached because an earlier stage did not pass."
 
-    spray = np.asarray(path.get("spray_on", path.get("paint", [])), dtype=bool)
+    spray = np.asarray(path.get("spray_on", path.get("paint", [])))
     clock = np.asarray(path.get("time_s", []))
     spray_stage = stages.get("6-8")
     if spray.size and (spray.dtype != np.bool_ or spray.ndim != 1 or spray.shape != clock.shape):
