@@ -801,10 +801,10 @@ def analyze_interactive_trajectory(
 
 
 def write_conveyor_preview_csv(path, preview, robot_name, *, fixed_path=None):
-    """Export the unchanged moving preview, optionally with a fixed-group CSV.
+    """Publish collision-free moving/fixed CSVs and their analysis sidecars.
 
-    The fixed export removes only each waypoint's within-group conveyor
-    translation. It is not a separate reachability/collision certificate.
+    When the selected name is already used, append one shared numeric suffix
+    to the moving CSV, fixed CSV and both analysis JSON sidecars.
     """
     if (not preview or preview.get("status") != "TIMED_KINEMATIC_PREVIEW"
             or preview.get("failures") or not preview.get("analysis_only")):
@@ -817,8 +817,6 @@ def write_conveyor_preview_csv(path, preview, robot_name, *, fixed_path=None):
     rows = []
     previous_time = -1.
     seen = set()
-    # Groups have already been scheduled at physical conveyor positions.
-    # Sort by time (equivalent to X for positive speed), never retime samples.
     if any(not group.get("world_x_m") or not group.get("times_s") for group in preview["groups"]):
         raise ValueError("Empty conveyor group window")
     groups = sorted(preview["groups"], key=lambda group: float(group["times_s"][0]))
@@ -847,7 +845,6 @@ def write_conveyor_preview_csv(path, preview, robot_name, *, fixed_path=None):
                         or values[1] < 50.-1e-7 or not 0 <= values[2] <= .1000001
                         or values[3] < 0 or surface.shape != (3,) or not np.all(np.isfinite(surface))):
                     raise ValueError("Invalid replacement audit")
-                # Verify the exported pose still aims at the declared point.
                 axis=Rotation.from_quat([target[k] for k in ("qx","qy","qz","qw")]).as_matrix()[:,2]
                 point=np.asarray([target[k] for k in ("x","y","z")])+values[1]/1000.*axis
                 if np.linalg.norm(point-surface)>.000100001:
@@ -855,43 +852,86 @@ def write_conveyor_preview_csv(path, preview, robot_name, *, fixed_path=None):
             rows.append(row)
     if not rows or seen != set(range(1, int(preview["input_count"])+1)):
         raise ValueError("Missing conveyor waypoint")
-    # Prepare both outputs completely before writing any final file.
-    moving_path = Path(path)
+
+    moving_base = Path(path)
+    fixed_base = Path(fixed_path) if fixed_path is not None else None
+
+    def fixed_for(candidate):
+        if fixed_base is None:
+            return None
+        if (fixed_base.stem == moving_base.stem+"_fixed"
+                and fixed_base.suffix == moving_base.suffix):
+            return candidate.with_name(candidate.stem+"_fixed"+candidate.suffix)
+        suffix = candidate.stem[len(moving_base.stem):] if candidate.stem.startswith(moving_base.stem) else ""
+        return fixed_base.with_name(fixed_base.stem+suffix+fixed_base.suffix)
+
+    def companions(candidate):
+        fixed = fixed_for(candidate)
+        paths = [Path(str(candidate)+".analysis.json")]
+        if fixed is not None:
+            paths.extend((fixed, Path(str(fixed)+".analysis.json")))
+        return paths
+
     moving_audit = json.dumps({**preview, "groups": groups, "robot": robot_name,
         "warning": "OFFLINE PREVIEW ONLY; moving collision and transfers not validated. Do not execute or re-import as a product-local path."},
         indent=2, allow_nan=False)
-    outputs = [(Path(str(moving_path)+".analysis.json"), moving_audit, False)]
-    csv_outputs = [(moving_path, rows, True)]
-    if fixed_path is not None:
-        fixed_path = Path(fixed_path)
-        destinations = [moving_path, Path(str(moving_path)+".analysis.json"),
-                        fixed_path, Path(str(fixed_path)+".analysis.json")]
-        if len(set(p.resolve() for p in destinations)) != len(destinations):
-            raise ValueError("Moving and fixed export destinations must be different.")
+    outputs = [("moving_audit", moving_audit, False)]
+    csv_outputs = [("moving_csv", rows, True)]
+    if fixed_base is not None:
         fixed_rows, fixed_audit = _fixed_group_export(preview, groups, robot_name)
-        outputs.append((Path(str(fixed_path)+".analysis.json"),
-                        json.dumps(fixed_audit, indent=2, allow_nan=False), False))
-        csv_outputs.append((fixed_path, fixed_rows, True))
+        outputs.append(("fixed_audit", json.dumps(fixed_audit, indent=2, allow_nan=False), False))
+        csv_outputs.append(("fixed_csv", fixed_rows, True))
 
-    # Stage all files first; publish audits before CSVs. A temporary-file
-    # write failure must not leave a partially prepared output.
-    staged = []
+    # Prepare all content before selecting and publishing the final file set.
+    staged = {}
+    temporaries = []
     try:
-        for destination, content, is_csv in outputs + csv_outputs:
-            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8",
-                    newline="" if is_csv else None, dir=destination.parent,
-                    prefix="."+destination.name+".", suffix=".tmp", delete=False) as stream:
-                staged.append((Path(stream.name), destination))
-                if is_csv:
-                    writer = csv.DictWriter(stream, fieldnames=fields)
-                    writer.writeheader()
-                    writer.writerows(content)
-                else:
-                    stream.write(content)
-        for temporary, destination in staged:
-            os.replace(temporary, destination)
+        with tempfile.TemporaryDirectory(prefix=".conveyor-export-", dir=moving_base.parent) as tmp:
+            stage = Path(tmp)
+            for key, value, is_csv in outputs + csv_outputs:
+                with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8",
+                        newline="" if is_csv else None, dir=stage,
+                        prefix=key+".", suffix=".tmp", delete=False) as stream:
+                    temporary = Path(stream.name)
+                    temporaries.append(temporary)
+                    staged[key] = temporary
+                    if is_csv:
+                        writer = csv.DictWriter(stream, fieldnames=fields)
+                        writer.writeheader()
+                        writer.writerows(value)
+                    else:
+                        stream.write(value)
+
+            while True:
+                from core.trajectory_export_naming import unique_export_path
+                moving_path = unique_export_path(moving_base, related_paths=companions)
+                fixed_output = fixed_for(moving_path)
+                destinations = [
+                    (staged["moving_audit"], Path(str(moving_path)+".analysis.json")),
+                ]
+                if fixed_output is not None:
+                    destinations.append((staged["fixed_audit"], Path(str(fixed_output)+".analysis.json")))
+                destinations.append((staged["moving_csv"], moving_path))
+                if fixed_output is not None:
+                    destinations.append((staged["fixed_csv"], fixed_output))
+
+                published = []
+                try:
+                    for source, destination in destinations:
+                        os.link(source, destination)
+                        published.append(destination)
+                except FileExistsError:
+                    for destination in published:
+                        destination.unlink(missing_ok=True)
+                    # A concurrent export claimed one member of this set.
+                    continue
+                except BaseException:
+                    for destination in published:
+                        destination.unlink(missing_ok=True)
+                    raise
+                return moving_path, fixed_output
     finally:
-        for temporary, _ in staged:
+        for temporary in temporaries:
             temporary.unlink(missing_ok=True)
 
 
