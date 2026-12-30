@@ -456,6 +456,7 @@ def generate(ctx, robot, mask, parent, cancel, progress):
             for wave,(method,batch) in enumerate(trials()):
                 stop()
                 added = set()
+                interrupted = None
                 for kind, bounds in batch.items():
                     if kind in locked and bank[kind]:
                         continue
@@ -496,7 +497,12 @@ def generate(ctx, robot, mask, parent, cancel, progress):
                                 continue
                         except (ValueError, RuntimeError) as exc:
                             stop()
-                            if "validation unavailable" in str(exc).lower():
+                            if "AT3 worker interrupted twice" in str(exc):
+                                # Finish this wave and try any new combinations with previously
+                                # validated paths. Never schedule the interrupted candidate.
+                                interrupted=(kind,str(exc))
+                                progress(f"ATXX · {kind} incomplete · retaining {len(bank[kind])} verified candidates")
+                            elif "validation unavailable" in str(exc).lower():
                                 report_failure(kind,str(exc))
                             errors.append(f"{kind} {batch[kind]}: {exc}")
                             station._progress_event(progress, kind, "candidate_rejected",
@@ -520,6 +526,8 @@ def generate(ctx, robot, mask, parent, cancel, progress):
                             c["asset"],asset=c["asset"],
                             group_status="candidate_ready", candidate_count=len(bank[kind]))
                 if not added:
+                    if interrupted:
+                        report_failure(*interrupted)
                     continue
                 options = schedules(bank, speed, vmax, tried, added=added, stop=stop)
                 counts = ", ".join(f"{k} {len(v)}" for k,v in bank.items())
@@ -559,6 +567,8 @@ def generate(ctx, robot, mask, parent, cancel, progress):
                         progress(f"ATXX · VALIDATED · {summary}")
                         folder.rename(output)
                         return output, plan, ctx, data
+                if interrupted:
+                    report_failure(*interrupted)
             counts = {k: len(v) for k, v in bank.items()}
             errors.append("Workspace %.3f–%.3f mm · locked %s · missing %s" % (
                 lo,hi,{k:(bank[k][0]["start_mm"],bank[k][0]["end_mm"]) for k in locked if bank[k]},

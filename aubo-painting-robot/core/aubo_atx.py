@@ -1,6 +1,7 @@
 """Run the six-axis scan in system ROS Python, not the GUI venv."""
 import json
 import os
+import signal
 from pathlib import Path
 import subprocess
 import tempfile
@@ -59,6 +60,7 @@ def run_scan(request,vertices,faces,directory,cancel_event,progress_callback):
         env.update(ROS_DOMAIN_ID="85",ROS_LOCALHOST_ONLY="1",PYTHONNOUSERSITE="1",
                    AUBO_COMPUTE_BACKEND=configured_mode(),
                    OPENBLAS_NUM_THREADS="1",OMP_NUM_THREADS="1",MKL_NUM_THREADS="1")
+        env.pop("AUBO_AT3_RETRY",None)
         from core.aubo_motion import select_analysis_python,command as worker_command
         python,env=select_analysis_python(directory,env)
         command=worker_command(directory,python,directory/"Aubo_ATX.py",req,mesh,output,stop)
@@ -66,26 +68,66 @@ def run_scan(request,vertices,faces,directory,cancel_event,progress_callback):
             progress_callback("[F AT3] Checking the live MoveIt model and moving CAD in the isolated simulation")
         else:
             progress_callback("[AUBO ATX] Checking isolated MoveIt and six-axis TCP; optional CUDA proposals with CPU IK/collision verification.")
-        with open(root/"log","w",encoding="utf-8") as log,open(root/"log","r",encoding="utf-8",errors="replace") as reader:
-            proc=subprocess.Popen(command,stdout=log,stderr=subprocess.STDOUT,env=env)
-            tail=[]
-            try:
-                while proc.poll() is None:
-                    if cancel_event.is_set():stop.touch()
-                    for line in reader.readlines():
-                        tail=(tail+[line])[-30:];progress_callback(line.rstrip())
-                    time.sleep(.1)
-            finally:
-                if proc.poll() is None:
-                    stop.touch();proc.wait() # allow collision scene cleanup
-            for line in reader.readlines():
-                tail=(tail+[line])[-30:];progress_callback(line.rstrip())
-        if cancel_event.is_set():raise RuntimeError(f"{stage} cancelled")
-        if proc.returncode or not output.is_file():
-            raise RuntimeError(f"{stage} failed; no feasibility result:\n"+"".join(tail))
+        _run_checked(command,env,root,request,cancel_event,progress_callback,stage)
         result=json.loads(output.read_text())
     if (result.get("workplace_sha256")!=signature(request["robot_name"],request["robot"],bases) or result.get("joint_names")!=joints or result.get("robot_model_sha256")!=digest
             or result.get("robot_family")!=FAMILY or result.get("robot_name")!=request["robot_name"]
             or result.get("executable") is not False):
         raise RuntimeError(f"{stage} returned an incompatible robot/model result")
     return result
+
+
+def _launch(command,env,root,cancel_event,progress_callback,stage):
+    stop=root/"stop"
+    with open(root/"log","w",encoding="utf-8") as log,open(root/"log","r",encoding="utf-8",errors="replace") as reader:
+        proc=subprocess.Popen(command,stdout=log,stderr=subprocess.STDOUT,env=env)
+        tail=[]
+        try:
+            while proc.poll() is None:
+                if cancel_event.is_set():stop.touch()
+                for line in reader.readlines():
+                    tail=(tail+[line])[-30:];progress_callback(line.rstrip())
+                time.sleep(.1)
+        finally:
+            if proc.poll() is None:
+                stop.touch();proc.wait() # allow collision scene cleanup
+        for line in reader.readlines():
+            tail=(tail+[line])[-30:];progress_callback(line.rstrip())
+    if cancel_event.is_set():raise RuntimeError(f"{stage} cancelled")
+    return proc.returncode,"".join(tail)
+
+
+def _run_checked(command,env,root,request,cancel_event,progress_callback,stage):
+    """Retry only an interrupted parallel AT3 process, under the same scene lock."""
+    output=root/"result.json"
+    checkpoint=root/"parallel-scene.json"
+    failures=[]
+    for attempt in range(2):
+        if cancel_event.is_set():
+            raise RuntimeError(f"{stage} cancelled")
+        output.unlink(missing_ok=True)
+        code,tail=_launch(command,env,root,cancel_event,progress_callback,stage)
+        if cancel_event.is_set():
+            raise RuntimeError(f"{stage} cancelled")
+        if code==0 and output.is_file():
+            return
+        status=f"exit {code}, result file {'present' if output.exists() else 'missing'}"
+        if code<0:
+            try:
+                status+=f" ({signal.Signals(-code).name})"
+            except ValueError:
+                pass
+        failures.append(f"{stage} failed; no feasibility result ({status}):\n{tail}")
+        if (stage!="F AT3" or "roll_probes" in request["side_six"]
+                or (not attempt and env.get("AUBO_AT3_SERIAL")=="1") or not checkpoint.is_file()
+                or output.exists() or "Traceback (most recent call last)" in tail
+                or (root/"worker-error").exists()):
+            break
+        if attempt:
+            raise RuntimeError("AT3 worker interrupted twice · "+"\n".join(failures))
+        # The child records only scene identity, never a partial feasibility result.
+        # A new ROS process must independently verify and restore it before retry.
+        progress_callback(f"[F AT3] Interrupted parallel worker · {status} · "
+                          "discarding partial checks and restarting serial MoveIt from sample 1")
+        env=dict(env,AUBO_AT3_SERIAL="1",AUBO_AT3_RETRY="1")
+    raise RuntimeError("\n".join(failures))

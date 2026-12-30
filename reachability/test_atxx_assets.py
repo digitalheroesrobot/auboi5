@@ -64,6 +64,9 @@ class Assets(TestCase):
                     out.set_result(item(k,start,start+30))
                 else:
                     case.assertIs(fn,auto.relocated)
+                    if k=="hole" and getattr(case,"interrupt_hole",False):
+                        out.set_exception(RuntimeError("ATXX validation unavailable · AT3 worker interrupted twice"))
+                        return out
                     out.set_result(item(k,*bounds))
                 return out
         def validate_source(key,k,bounds,root,*,saved_mean):
@@ -225,3 +228,14 @@ class Assets(TestCase):
         self.assertTrue(all(fn is auto.imported for _,fn,_ in self.jobs[1:]))
         self.assertTrue(any("Side target triangles changed" in line for line in self.log))
         self.assertFalse(any("Ambiguous combined" in line for line in self.log))
+
+    def test_interrupted_hole_keeps_old_candidate_for_new_flange(self):
+        self.interrupt_hole=True
+        def batches(root,bank,*args,**kwargs):
+            yield {"hole":(150.,180.),"flange":(300.,330.)}
+        self.starts["flange"]=self.starts["hole"]
+        with patch.object(auto,"mixed_batches",batches):
+            _,plan,_,_=self.generate(["hole","flange",auto.SIDE])
+        self.assertEqual([(c["method"],c["start_mm"]) for c in plan],
+                         [("hole",250.),("flange",300.),(auto.SIDE,560.)])
+        self.assertTrue(any("retaining 1 verified" in s for s in self.log))

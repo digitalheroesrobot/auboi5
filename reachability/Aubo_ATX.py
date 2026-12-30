@@ -104,7 +104,7 @@ class DiscoveryPending(RuntimeError):
 class Scene:
     """Own one unique CAD object in an otherwise empty isolated planning scene."""
     place_verifies_previous=True
-    def __init__(self,node,vertices,faces,expected,*,stop=lambda: None,allow_empty_product=False):
+    def __init__(self,node,vertices,faces,expected,*,stop=lambda: None,allow_empty_product=False,retry=None):
         from moveit_msgs.srv import GetPlanningScene,ApplyPlanningScene,GetStateValidity
         from rcl_interfaces.srv import GetParameters
         self.node=node
@@ -128,6 +128,9 @@ class Scene:
                 if time.monotonic()>=deadline:raise
                 rclpy.spin_once(node,timeout_sec=.2)
         self.original=self.read()
+        if retry is not None and self.original.world.collision_objects:
+            self._restore_interrupted(retry,stop)
+            self.original=self.read()
         if self.original.world.collision_objects or self.original.robot_state.attached_collision_objects:
             raise RuntimeError("ATX requires an empty dedicated AUBO planning scene. Restart the simulation.")
         if self.original.world.octomap.octomap.data:
@@ -141,6 +144,50 @@ class Scene:
         self.cell_guard=None
         self._fixture_key=None
         self.dirty=False
+
+    def _checkpoint(self,target):
+        # Private per-request directory. Record both sides of a possible in-flight
+        # MOVE so a killed worker cannot leave an unidentifiable live CAD pose.
+        path=self.parallel_checkpoint
+        temporary=path.with_suffix(".tmp")
+        temporary.write_text(json.dumps(dict(model=self.expected,owner=self.id,
+            background=self.background,arm=self.arm.tolist(),
+            walls={k:[m.tolist(),size.tolist()] for k,(m,size) in self.walls.items()},
+            targets=[target.tolist(),None if self.target is None else self.target.tolist()]),
+            allow_nan=False))
+        temporary.replace(path)
+
+    def _restore_interrupted(self,path,stop):
+        # Called only after the launcher has reaped the parallel process and
+        # this worker has acquired the exclusive domain lock and verified ROS.
+        record=json.loads(path.read_text())
+        live=self.original
+        owner=record["owner"]
+        if (record["model"]!=self.expected or not owner.startswith("auboi5_atx_")
+                or uuid.UUID(hex=owner[len("auboi5_atx_"):]).hex!=owner[len("auboi5_atx_"):]
+                or not record["walls"] or any(not k.startswith(owner+"_") for k in record["walls"])
+                or json.loads(json.dumps(self.fingerprint(live)))!=record["background"]
+                or not np.allclose(self.arm_state(live),record["arm"],rtol=0,atol=1e-9)):
+            raise RuntimeError("Interrupted AT3 scene identity changed. Restart the dedicated simulation.")
+        previous=copy.copy(self)
+        previous.id=owner
+        previous.background=self.fingerprint(live)
+        previous.arm=self.arm_state(live)
+        previous.walls={k:(rigid(m),np.asarray(size,float)) for k,(m,size) in record["walls"].items()}
+        previous.wall_ids={k:k for k in previous.walls}
+        previous.dirty=True
+        for target in record["targets"]:
+            stop()
+            previous.target=None if target is None else rigid(target)
+            try:
+                previous.verify_snapshot(live)
+            except RuntimeError:
+                continue
+            previous.verify()
+            stop()
+            previous.restore()
+            return
+        raise RuntimeError("Cannot verify interrupted AT3 geometry. Restart the dedicated simulation.")
 
     def call(self,client,request):
         import rclpy
@@ -383,6 +430,8 @@ class Scene:
         if self.vertices is None:raise RuntimeError("No CAD geometry supplied to this planning scene")
         target=rigid(target)
         live=self.verify()
+        if hasattr(self,"parallel_checkpoint"):
+            self._checkpoint(target)
         if getattr(self,"atx_fast_move",False) and self.target is not None:
             previous=next(o for o in live.world.collision_objects if o.id==self.id)
             message=CollisionObject()
@@ -491,10 +540,13 @@ def main():
         rclpy.init(args=[])
         node=rclpy.create_node("auboi5_atx_"+uuid.uuid4().hex[:8])
         scene=None
+        checkpoint=args.request.parent/"parallel-scene.json"
+        retry=f_at3 and os.environ.get("AUBO_AT3_RETRY")=="1"
         try:
             electrostatic=None
             with np.load(args.mesh,allow_pickle=False) as mesh:
-                scene=Scene(node,mesh["vertices"]/1000.,mesh["faces"],request["model_sha256"],stop=stop)
+                scene=Scene(node,mesh["vertices"]/1000.,mesh["faces"],request["model_sha256"],stop=stop,
+                            retry=checkpoint if retry else None)
                 if request.get("electrostatic_cone_deg") is not None:
                     from Electrostatic_Pose import FootprintMesh,cone_limit
                     cone=float(request["electrostatic_cone_deg"]);cone_limit(cone)
@@ -523,7 +575,9 @@ def main():
             elif f_at3:
                 from core.side_validation import scene_check
                 from Aubo_Batch import connect
-                scene.f_batch=connect(scene)
+                scene.f_batch=None if retry else connect(scene)
+                if scene.f_batch is not None and "roll_probes" not in request["side_six"]:
+                    scene.parallel_checkpoint=checkpoint
                 if "roll_probes" in request["side_six"]:
                     from core.side_roll_search import probe_scene
                     result=probe_scene(scene,robot,product,request["side_six"],stop)
@@ -536,6 +590,10 @@ def main():
                     scene,workers=request["workers"],backend=backend,stop=stop,
                     progress=lambda s:print(s,flush=True),budget_s=request["budget_s"],
                     hole_ik_only=request["hole_ik_only"],joint_names=m["joints"],electrostatic=electrostatic)
+        except BaseException:
+            if f_at3:
+                (args.request.parent/"worker-error").touch()
+            raise
         finally:
             try:
                 if scene is not None:scene.restore()
