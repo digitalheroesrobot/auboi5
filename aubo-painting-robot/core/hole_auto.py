@@ -172,6 +172,10 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,spacing,event
 
 
 def save_inspection(path,ctx,data):
+    from core.trajectory_export_naming import inspection_npz_path
+
+    path = inspection_npz_path(path, data)
+
     def encode(x):
         return json.dumps(x,default=lambda a:a.tolist())
     info={k:v for k,v in data.items() if k not in ("at4","six","trajectory","guides")}
