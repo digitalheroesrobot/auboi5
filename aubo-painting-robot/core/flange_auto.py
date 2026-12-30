@@ -289,9 +289,9 @@ def save_inspection(path,ctx,data):
     import json
     import os
     from tempfile import NamedTemporaryFile
-    from core.trajectory_export_naming import inspection_npz_path
+    from core.trajectory_export_naming import inspection_npz_path, unique_export_path
 
-    path = inspection_npz_path(path, data)
+    base_target = Path(inspection_npz_path(path, data))
 
     def json_value(value):
         # AT4 keeps its CSV and joint JSON exports as UTF-8 bytes.
@@ -307,12 +307,8 @@ def save_inspection(path,ctx,data):
     summary={k:v for k,v in data.items() if k not in ("at4","six","trajectory","coverage_surface_mm",
              "coverage_owner_index","coverage_face_ids","coverage_weights_mm2")}
     summary["paint_summary"]=data.get("at4",{}).get("paint_summary")
-    # Publish only after the ZIP has closed. A hard link preserves exclusive
-    # creation even if another save finishes while compression is running.
-    target = Path(path)
-    if target.exists():
-        raise FileExistsError(f"Choose a new filename. File already exists: {target}")
-    temporary = NamedTemporaryFile(dir=target.parent, delete=False)
+    # Compress to a temporary file first; hard-link publication is exclusive.
+    temporary = NamedTemporaryFile(dir=base_target.parent, delete=False)
     try:
         with temporary as out:
             np.savez_compressed(out,vertices_mm=ctx["vertices"],faces=ctx["faces"],product=ctx["product"],
@@ -320,6 +316,13 @@ def save_inspection(path,ctx,data):
                 weights_mm2=data["coverage_weights_mm2"],owner=data["coverage_owner_index"],
                 six_json=encode(data.get("six")),trajectory_json=encode(data.get("trajectory")),
                 at4_json=encode(data.get("at4")),flange_json=encode(summary))
-        os.link(temporary.name, target)
+        while True:
+            target = unique_export_path(base_target)
+            try:
+                os.link(temporary.name, target)
+                return target
+            except FileExistsError:
+                # A simultaneous save claimed the candidate after the check.
+                base_target = target
     finally:
         Path(temporary.name).unlink(missing_ok=True)
