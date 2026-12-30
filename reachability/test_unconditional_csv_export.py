@@ -337,9 +337,13 @@ class ExportTests(unittest.TestCase):
             self.assertEqual(payload["sections"][0]["group_id"],"1")
             self.assertEqual(payload["painting_speed_mm_s"],150.)
             # A stale plan must not be persisted over a newly changed CSV.
+            original_plan = companion.read_text()
             records[1]["nozzle_point_product"][0]=130.
             self.assertTrue(method(viewer,painting_plan=plan))
-            self.assertFalse(companion.exists())
+            numbered_path=Path(folder)/"remaining_1.csv"
+            self.assertTrue(numbered_path.is_file())
+            self.assertEqual(companion.read_text(),original_plan)
+            self.assertFalse(Path(str(numbered_path)+".plan.json").exists())
             self.assertIn("UNVALIDATED STATIC WAYPOINTS",self.messages.information.call_args.args[-1])
             self.assertIn("Exported poses differ",self.messages.information.call_args.args[-1])
 
