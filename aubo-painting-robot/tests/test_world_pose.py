@@ -3,6 +3,7 @@ import pytest
 
 from core.world_pose import (
     build_cad_to_world_transform,
+    world_pose_record_to_matrix,
     world_rpy_to_rotation_matrix,
 )
 
@@ -47,3 +48,26 @@ def test_cad_origin_remains_fixed_and_rotation_does_not_use_mesh_center():
 def test_world_transform_rejects_non_finite_inputs(rpy, position):
     with pytest.raises(ValueError):
         build_cad_to_world_transform(rpy, position)
+
+
+
+def test_world_robot_settings_pose_record_preserves_position_and_attitude():
+    pose = {
+        "position": [0.59, -0.12, 1.24],
+        "rpy_deg": [12.0, -7.5, 93.0],
+    }
+
+    transform = world_pose_record_to_matrix(pose)
+
+    assert np.allclose(transform[:3, 3], pose["position"], atol=1e-12)
+    assert np.allclose(
+        transform[:3, :3],
+        world_rpy_to_rotation_matrix(pose["rpy_deg"]),
+        atol=1e-12,
+    )
+    assert np.allclose(transform[3], [0.0, 0.0, 0.0, 1.0], atol=1e-12)
+
+
+def test_world_robot_settings_pose_record_rejects_missing_fields():
+    with pytest.raises(ValueError):
+        world_pose_record_to_matrix({"position": [0.0, 0.0, 0.0]})
