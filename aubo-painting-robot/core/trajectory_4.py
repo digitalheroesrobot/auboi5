@@ -305,21 +305,24 @@ def build_at4_export_payload(result):
 
 
 def save_at4_exports(path, result):
-    """Publish one matched CSV/joint-JSON pair and the original analysis CSV.
+    """Publish one matched CSV/joint-JSON/analysis set without overwriting.
 
-    Never replace an existing file or generate a controller .plan.json:
-    AT4 used the simulation envelope and did not validate transfers.
+    If any destination or reserved companion exists, increment the CSV stem
+    and use the same suffix for every file in the set.
     """
     path = Path(path)
     if path.suffix.lower() != ".csv":
         raise ValueError("Select a CSV filename")
-    joint_path = Path(str(path)+".joints.json")
-    analysis_path = path.with_name(path.stem+"_analysis.csv")
-    targets = (path, joint_path, analysis_path)
-    reserved = (*targets, Path(str(path)+".plan.json"),
-                Path(str(analysis_path)+".plan.json"), Path(str(analysis_path)+".joints.json"))
-    if any(p.exists() or p.is_symlink() for p in reserved):
-        raise ValueError("Choose a new export filename; existing CSV or JSON files will not be overwritten")
+    from core.trajectory_export_naming import unique_export_path
+
+    def companions(candidate):
+        joint = Path(str(candidate)+".joints.json")
+        analysis = candidate.with_name(candidate.stem+"_analysis.csv")
+        return (
+            joint, analysis, Path(str(candidate)+".plan.json"),
+            Path(str(analysis)+".plan.json"), Path(str(analysis)+".joints.json"),
+        )
+
     from core.aubo_motion import export_identity
     names,digest=export_identity(result.get("robot_name","robot1"))
     if digest and any(p.get("robot_model_sha256")!=digest or p.get("joint_names")!=names for p in result["phases"]):
@@ -332,21 +335,35 @@ def save_at4_exports(path, result):
     payload = result.get("_export_payload")
     if payload is None:
         payload = build_at4_export_payload(result)
-    # Write all files first, then publish with exclusive creation. Roll back
-    # this batch if another process creates a destination or a write fails.
-    published = []
+
+    # Stage all bytes once, then atomically publish a collision-free matched set.
     with tempfile.TemporaryDirectory(prefix=".at4-export-", dir=path.parent) as temp:
         stage = Path(temp)
-        csv_tmp, joint_tmp, diagnostic_tmp = (stage/p.name for p in targets)
+        csv_tmp, joint_tmp, diagnostic_tmp = (
+            stage/"waypoints.csv", stage/"joints.json", stage/"analysis.csv"
+        )
         for dest, data in zip((csv_tmp, joint_tmp, diagnostic_tmp), payload):
             dest.write_bytes(data)
-        try:
-            for src, dest in zip((joint_tmp, diagnostic_tmp, csv_tmp),
-                                 (joint_path, analysis_path, path)):
-                os.link(src, dest)
-                published.append(dest)
-        except BaseException:
-            for dest in published:
-                dest.unlink(missing_ok=True)
-            raise
-    return path, joint_path, analysis_path
+        while True:
+            target = unique_export_path(path, related_paths=companions)
+            joint_path = Path(str(target)+".joints.json")
+            analysis_path = target.with_name(target.stem+"_analysis.csv")
+            published = []
+            try:
+                for src, dest in (
+                    (joint_tmp, joint_path),
+                    (diagnostic_tmp, analysis_path),
+                    (csv_tmp, target),
+                ):
+                    os.link(src, dest)
+                    published.append(dest)
+            except FileExistsError:
+                for dest in published:
+                    dest.unlink(missing_ok=True)
+                # Another process won the same name after the availability check.
+                continue
+            except BaseException:
+                for dest in published:
+                    dest.unlink(missing_ok=True)
+                raise
+            return target, joint_path, analysis_path
