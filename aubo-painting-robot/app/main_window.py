@@ -2414,10 +2414,18 @@ class MainWindow(QMainWindow):
         action_layout.addWidget(self.at5_import_button)
         self.atx_load_button=QPushButton("LOAD ATX RESULT (JSON)")
         self.atx_load_button.setObjectName("SecondaryButton")
-        self.atx_load_button.setToolTip("Reuse an exported ATX catalogue for the active robot without rerunning IK.")
+        self.atx_load_button.setToolTip("Load an exported ATX pose catalogue and verify its saved geometry context.")
         self.atx_load_button.clicked.connect(self._load_atx_result)
         self.atx_load_button.hide()
         action_layout.addWidget(self.atx_load_button)
+        self.atx_npz_open_button=QPushButton("OPEN SAVED ATX RESULT (NPZ)")
+        self.atx_npz_open_button.setObjectName("SecondaryButton")
+        self.atx_npz_open_button.setToolTip(
+            "Reopen a previously successful ATX inspection NPZ as a historical, read-only result. "
+            "No IK, MoveIt collision scan or trajectory calculation is rerun.")
+        self.atx_npz_open_button.clicked.connect(self._open_saved_atx_npz)
+        self.atx_npz_open_button.hide()
+        action_layout.addWidget(self.atx_npz_open_button)
         self.stop_standard_waypoints_button = QPushButton("CANCEL WAYPOINT GENERATION")
         self.stop_standard_waypoints_button.clicked.connect(self._cancel_standard_waypoints)
         self.stop_standard_waypoints_button.hide()
@@ -4787,6 +4795,9 @@ class MainWindow(QMainWindow):
         self.atx_load_button.setVisible(route_page and self.selected_robot in ("robot1","robot2","robot3"))
         self.atx_load_button.setEnabled(route_page and self.selected_robot in ("robot1","robot2","robot3")
             and not self._operation_running and self._stage_available(STAGE_SPRAY_TRAJECTORY))
+        self.atx_npz_open_button.setVisible(route_page and self.selected_robot in ("robot1","robot2","robot3"))
+        self.atx_npz_open_button.setEnabled(route_page and self.selected_robot in ("robot1","robot2","robot3")
+            and not self._operation_running)
         self.standard_waypoints_button.setEnabled(route_page and not self._operation_running
             and self._stage_available(STAGE_SPRAY_TRAJECTORY))
         self.import_route_csv_button.setEnabled(
@@ -7738,6 +7749,32 @@ class MainWindow(QMainWindow):
             worker.start()
         except Exception as exc:
             self._atx_failed(str(exc))
+
+    def _open_saved_atx_npz(self):
+        """Open a successful ATX inspection NPZ as a historical read-only dashboard."""
+        if (self._operation_running or self.active_stage!=STAGE_SPRAY_TRAJECTORY
+                or self.selected_robot not in ("robot1","robot2","robot3")):
+            return
+        path,_=QFileDialog.getOpenFileName(
+            self,"Open saved ATX inspection result","",
+            "ATX inspection NPZ (*.npz)")
+        if not path:
+            return
+        try:
+            from core.trajectory_inspection_archive import load_inspection_archive
+            from ui.side_scope import FlangeScope,SideScope
+            context,result=load_inspection_archive(path)
+            if result.get("status")=="F_SIDE_SCOPE_ONLY":
+                dialog=SideScope(context,result,self)
+            elif result.get("status") in ("FLANGE_INSPECTION","HOLE_INSPECTION","CAVITY_INSPECTION"):
+                dialog=FlangeScope(context,result,self)
+            else:
+                raise ValueError("The saved NPZ does not contain a supported ATX result type.")
+            dialog.exec()
+            self.status_bar.showMessage(
+                "HISTORICAL ATX RESULT OPENED · "+str(path),15000)
+        except Exception as exc:
+            QMessageBox.warning(self,"Open saved ATX result",str(exc))
 
     def _toggle_side_compensated_preview(self,enabled):
         try:
