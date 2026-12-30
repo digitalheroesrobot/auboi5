@@ -7933,8 +7933,6 @@ class MainWindow(QMainWindow):
                 vertical_config=(workspace_motion_settings(self.world_robot_settings),
                     float(self.robot_settings["painting_speed_mm_s"]),
                     float(self.robot_settings["at2_max_paint_speed_mm_s"])))
-            parent = Path(self.result_manager.part_dir(self.current_stl_path))
-            parent.mkdir(parents=True,exist_ok=True)
             self._standard_cancel_event = threading.Event()
             from ui.atxx_files import InspectionFiles
             from core.f6_station import classified
@@ -7958,7 +7956,7 @@ class MainWindow(QMainWindow):
                 self._cancel_standard_waypoints, self, robot=robot)
             self._standard_progress_dialog.setWindowTitle(f"{robot.upper()} · ATXX · Simulation")
             self._standard_progress_dialog.show()
-            worker = OperationWorker(generate,ctx,robot,mask,parent,self._standard_cancel_event,
+            worker = OperationWorker(generate,ctx,robot,mask,None,self._standard_cancel_event,
                                      lambda line:worker.progress.emit(line))
             worker.progress.connect(self._standard_progress_dialog.update_progress)
             worker.succeeded.connect(self._atxx_completed)
@@ -7997,7 +7995,7 @@ class MainWindow(QMainWindow):
             layout.addWidget(QLabel("Fixed NPZ   " + "   |   ".join(fixed)))
         panel = FlangeResultDashboard(ctx, data, window)
         layout.addWidget(panel, 1)
-        output = QLabel(f"CSV + joint JSON + NPZ · {folder}")
+        output = QLabel(f"CSV + joint JSON + NPZ · {folder / data['export_stem']}.csv")
         output.setTextInteractionFlags(Qt.TextSelectableByMouse)
         layout.addWidget(output)
         window.resize(1450, 900)

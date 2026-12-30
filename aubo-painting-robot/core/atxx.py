@@ -2,6 +2,7 @@
 from concurrent.futures import ProcessPoolExecutor, wait, FIRST_COMPLETED
 import json
 import multiprocessing
+import os
 import time
 from pathlib import Path
 from queue import Empty
@@ -274,7 +275,37 @@ def dashboard(ctx, track, plan):
     return dict(trajectory=path, atxx=plan, selected_area_mm2=total, represented_area_mm2=covered)
 
 
+def final_directory(robot):
+    if robot not in ("robot1", "robot2", "robot3"):
+        raise ValueError("Unknown ATXX robot")
+    return Path(__file__).resolve().parents[1] / "trajectories" / robot / "final"
+
+
+def _publish_final(folder, destination, robot):
+    """Publish the validated set on the same filesystem, with CSV visible last."""
+    from core.trajectory_export_naming import unique_export_path
+
+    def companions(csv):
+        return csv.with_suffix(".npz"), csv.with_suffix(".csv.joints.json")
+
+    source = folder / (robot + ".csv")
+    while True:
+        csv = unique_export_path(destination / source.name, related_paths=companions)
+        created = []
+        try:
+            for src, dst in zip((*companions(source), source), (*companions(csv), csv)):
+                os.link(src, dst)
+                created.append(dst)
+            return csv.stem
+        except OSError as exc:
+            for dst in created:
+                dst.unlink(missing_ok=True)
+            if not isinstance(exc, FileExistsError):
+                raise
+
+
 def generate(ctx, robot, mask, parent, cancel, progress):
+    """Use robot-specific autosave when the caller supplies no custom parent."""
     from core.aubo_preview import load_model
     from core.aubo_motion import enabled
 
@@ -332,6 +363,10 @@ def generate(ctx, robot, mask, parent, cancel, progress):
                 return
             progress(line)
 
+    autosave = parent is None
+    if autosave:
+        parent = final_directory(robot)
+        parent.mkdir(parents=True, exist_ok=True)
     from contextlib import ExitStack
     with TemporaryDirectory(dir=parent, prefix=".atxx-") as tmp, ExitStack() as stack:
         root=Path(tmp)
@@ -565,6 +600,9 @@ def generate(ctx, robot, mask, parent, cancel, progress):
                         if isinstance(data,dict):
                             data["atxx_metrics"]=summary
                         progress(f"ATXX · VALIDATED · {summary}")
+                        if autosave:
+                            data["export_stem"] = _publish_final(folder, parent, robot)
+                            return parent, plan, ctx, data
                         folder.rename(output)
                         return output, plan, ctx, data
                 if interrupted:

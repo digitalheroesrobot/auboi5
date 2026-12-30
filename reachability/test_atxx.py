@@ -86,3 +86,37 @@ class ATXX(TestCase):
             self.assertEqual(list(Path(tmp).iterdir()),[folder])
             self.assertEqual(len(list(folder.iterdir())),3)
             self.assertLess(plan[0]["end_mm"],plan[1]["start_mm"])
+
+    def test_final_directory_for_each_station(self):
+        with patch.object(atxx, "__file__", "/home/ubuntu/aubo_ros_ws/aubo-painting-robot/core/atxx.py"):
+            for robot in ("robot1","robot2","robot3"):
+                self.assertEqual(atxx.final_directory(robot),
+                    Path("/home/ubuntu/aubo_ros_ws/aubo-painting-robot/trajectories") / robot / "final")
+            with self.assertRaises(ValueError):
+                atxx.final_directory("../robot1")
+
+    def test_final_set_keeps_matching_stems_and_prior_files(self):
+        with TemporaryDirectory() as tmp:
+            dest=Path(tmp)
+            staged=dest/"staged"
+            staged.mkdir()
+            suffixes=(".csv",".csv.joints.json",".npz")
+            for suffix in suffixes:
+                (staged/("robot1"+suffix)).write_text(suffix)
+            self.assertEqual(atxx._publish_final(staged,dest,"robot1"),"robot1")
+            (dest/"robot1_1.npz").write_text("prior")
+            self.assertEqual(atxx._publish_final(staged,dest,"robot1"),"robot1_2")
+            self.assertEqual((dest/"robot1_1.npz").read_text(),"prior")
+            for stem in ("robot1","robot1_2"):
+                for suffix in suffixes:
+                    self.assertEqual((dest/(stem+suffix)).read_text(),suffix)
+
+    def test_incomplete_set_is_not_published(self):
+        with TemporaryDirectory() as tmp:
+            dest=Path(tmp)
+            staged=dest/"staged"
+            staged.mkdir()
+            (staged/"robot2.npz").touch()
+            with self.assertRaises(FileNotFoundError):
+                atxx._publish_final(staged,dest,"robot2")
+            self.assertEqual(list(dest.iterdir()),[staged])
