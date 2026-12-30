@@ -639,6 +639,9 @@ class MainWindow(QMainWindow):
         self.setMinimumSize(1200, 750)
 
         self.active_stage = STAGE_PRODUCT_SETUP
+        # Navigation history stores workflow pages only. The same MainWindow,
+        # viewer and settings widgets stay alive while pages are switched.
+        self._workflow_stage_history = []
 
         self.stage_completed = {
             STAGE_PRODUCT_SETUP: False,
@@ -1725,6 +1728,20 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.coating_process_label)
 
         layout.addStretch()
+
+        self.back_page_button = QPushButton("BACK TO PREVIOUS PAGE")
+        self.back_page_button.setObjectName("SecondaryButton")
+        self.back_page_button.setIcon(
+            self.style().standardIcon(QStyle.StandardPixmap.SP_ArrowBack)
+        )
+        self.back_page_button.setMinimumHeight(46)
+        self.back_page_button.setFocusPolicy(Qt.NoFocus)
+        self.back_page_button.setToolTip(
+            "Return to the previous workflow page. Current settings and results are retained."
+        )
+        self.back_page_button.clicked.connect(self._go_back_workflow_page)
+        layout.addWidget(self.back_page_button)
+
         return panel
 
     # ========================================================
@@ -2514,7 +2531,7 @@ class MainWindow(QMainWindow):
         self.simulation_back_button = QPushButton("BACK TO ROUTE GENERATION")
         self.simulation_back_button.setObjectName("SecondaryButton")
         self.simulation_back_button.clicked.connect(
-            lambda: self._select_workflow_stage(STAGE_SPRAY_TRAJECTORY)
+            self._go_back_workflow_page
         )
         self.simulation_back_button.hide()
         action_layout.addWidget(self.simulation_back_button)
@@ -4010,6 +4027,12 @@ class MainWindow(QMainWindow):
 
         if self.current_mesh is not None:
             self.active_stage = STAGE_GEOMETRY_INSPECTION
+            # A new product or coordinate-unit change invalidates downstream
+            # results. Start a fresh navigation chain from Product Setup.
+            self._workflow_stage_history = [STAGE_PRODUCT_SETUP]
+        else:
+            self._workflow_stage_history = []
+        self._refresh_back_page_button()
 
     def _on_coordinate_unit_changed(self, index):
         if self.current_mesh is None or self._operation_running:
@@ -4399,17 +4422,79 @@ class MainWindow(QMainWindow):
         return False
 
 
-    def _select_workflow_stage(self, stage_index):
+    def _refresh_back_page_button(self):
+        """Enable the left-sidebar Back button for the nearest valid history entry."""
+        button = getattr(self, "back_page_button", None)
+        if button is None:
+            return
+
+        history = getattr(self, "_workflow_stage_history", [])
+        target = next(
+            (
+                stage_index
+                for stage_index in reversed(history)
+                if stage_index != self.active_stage
+                and self._stage_available(stage_index)
+            ),
+            None,
+        )
+        enabled = target is not None and not self._operation_running
+        button.setEnabled(enabled)
+        if target is None:
+            button.setToolTip(
+                "There is no previous available workflow page."
+            )
+        else:
+            page_name = WORKFLOW_STAGES[target]["name"].title()
+            button.setToolTip(
+                f"Return to {page_name}. All current settings and results are retained."
+            )
+
+    def _go_back_workflow_page(self):
+        """Return to the last valid workflow page without rebuilding page state."""
         if self._operation_running:
             return
 
+        history = getattr(self, "_workflow_stage_history", [])
+        while history:
+            target = history.pop()
+            if target == self.active_stage or not self._stage_available(target):
+                continue
+            if self._select_workflow_stage(target, record_history=False):
+                page_name = WORKFLOW_STAGES[target]["name"]
+                self.status_bar.showMessage(
+                    f"RETURNED TO {page_name}  |  CURRENT SETTINGS AND RESULTS RETAINED",
+                    8000,
+                )
+                return
+
+        # Compatibility fallback for sessions that entered simulation before
+        # a history entry was recorded.
+        if (
+            self.active_stage == STAGE_SPRAY_SIMULATION
+            and self._stage_available(STAGE_SPRAY_TRAJECTORY)
+        ):
+            if self._select_workflow_stage(
+                STAGE_SPRAY_TRAJECTORY, record_history=False
+            ):
+                return
+
+        self._refresh_back_page_button()
+
+    def _select_workflow_stage(self, stage_index, *, record_history=True):
+        if self._operation_running:
+            return False
+
         if not 0 <= stage_index < len(WORKFLOW_STAGES):
-            return
+            return False
 
         if not self._stage_available(stage_index):
-            return
+            return False
 
         previous_stage = self.active_stage
+        if record_history and stage_index != previous_stage:
+            self._workflow_stage_history.append(previous_stage)
+
         # Moving to planning must never modify or persist robot ownership.
         self.active_stage = stage_index
         if stage_index == STAGE_SPRAY_TRAJECTORY:
@@ -4461,6 +4546,9 @@ class MainWindow(QMainWindow):
             and self.interactive_spray_path is None
         ):
             self._start_interactive_spray_path()
+
+        self._refresh_back_page_button()
+        return True
 
     
     
@@ -4891,6 +4979,7 @@ class MainWindow(QMainWindow):
         self._refresh_pipeline()
         self._refresh_stage2_action_visibility()
         self._refresh_area_buttons()
+        self._refresh_back_page_button()
 
 
 
