@@ -46,6 +46,24 @@ class SavedSide(unittest.TestCase):
         return validate(self.path,np.eye(4),self.base,None,{},None,None,"robot1",None,
                         lambda:None,self.log.append,motion=self.motion,finalize=self.finish)
 
+    def test_generated_atx_reuses_only_the_joint_proposal(self):
+        self.path["_atx_joints"]=self.path.pop("_side_joints")
+        out=self.check()
+        self.assertTrue(out["optimized_atx_joints"])
+        self.assertNotIn("saved_side_joints",out)
+        self.assertNotIn("_atx_joints",self.path)
+        self.ik.assert_not_called()
+        self.scan.assert_called_once()
+        self.finish.assert_called_once()
+
+    def test_generated_atx_rejected_replay_tries_another_branch(self):
+        self.path["_atx_joints"]=self.path.pop("_side_joints")
+        self.finish.side_effect=ValueError("invalid replay")
+        out=self.check()
+        self.assertFalse(out["passed"])
+        self.ik.assert_called_once()
+        self.assertNotIn("_at4",out)
+
     def test_saved_exact_clock_no_ik(self):
         out=self.check()
         self.assertTrue(out.get("_at4"),self.log)

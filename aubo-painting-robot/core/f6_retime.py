@@ -66,7 +66,15 @@ def proposals(path,report,frame,base,model,limits,motion,maximum,stop):
     factors=scales(old,report["joints_rad"],limits,floor)
     target=base[:3,:3].T@Rotation.from_quat(path["world_quat_xyzw"]).as_matrix()
     accepted=[]
-    for anchor,gain in ((.5,1.),(0.,.85),(1.,.85),(.5,.45),(.5,.16)):
+    from core.f6_envelope import balanced_shift
+    anchors=[(.5,1.),(0.,.85),(1.,.85),(.5,.45),(.5,.16)]
+    slack=speed*(dt@(1-factors))
+    if slack>1.:
+        first=retime(path,dt*factors,speed,0.)
+        anchor=balanced_shift(first["world_mm"],base,model,0.,slack)/slack
+        if abs(anchor-.5)*slack>1.:
+            anchors.insert(1,(anchor,1.))
+    for anchor,gain in anchors:
         trial=1-gain*(1-factors)
         for _ in range(4):
             stop()
@@ -79,7 +87,7 @@ def proposals(path,report,frame,base,model,limits,motion,maximum,stop):
                 _,check=spline_bounds(t,q,model,limits,RESERVE_RAD)
                 if not check["position_ok"]:continue
                 if check["dynamics_ok"]:
-                    accepted.append(candidate)
+                    accepted.append(dict(candidate,_atx_joints=q))
                     break
                 load=demand(t,q,limits)
                 local=np.maximum(load[:-1],load[1:])

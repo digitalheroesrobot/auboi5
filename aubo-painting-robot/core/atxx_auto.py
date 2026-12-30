@@ -218,6 +218,7 @@ def mixed_batches(root, bank, lo, hi, speed, requested, vmax):
 def preflight(src,bounds,frame,base,motion,model,limits,stop,*,redistribute):
     """Recompute world poses and six-axis IK on each proposed clock."""
     from Trajectory_Search import ranked, spline_bounds, demand
+    from core.f6_envelope import burden, priority
     start,end = bounds
     speed = float(motion["workspace_conveyor_speed_mm_s"])
     dt = np.diff(src["time_s"])
@@ -232,18 +233,24 @@ def preflight(src,bounds,frame,base,motion,model,limits,stop,*,redistribute):
         t = path["time_s"]
         xyz = (path["world_mm"]/1000-base[:3,3])@base[:3,:3]
         rot = base[:3,:3].T@Rotation.from_quat(path["world_quat_xyzw"]).as_matrix()
-        penalty = None
+        penalty = winner = None
         for q,load in ranked(model,xyz,rot,t,limits,stop):
             stop()
             _,report = spline_bounds(t,q,model,limits,RESERVE_RAD)
             if not report["position_ok"]:
                 continue
             if report["dynamics_ok"]:
-                return path,iteration
-            peak = max(max(report["velocity_ratio"]),np.sqrt(max(report["acceleration_ratio"])))
+                score = priority(report,q)
+                if winner is None or score < winner[0]:
+                    winner = score,q
+                continue
+            peak = burden(report)
             best = min(best,peak)
             if penalty is None or peak<penalty[0]:
                 penalty = peak,q
+        if winner is not None:
+            path["_atx_joints"] = winner[1]
+            return path,iteration
         if penalty is None or not redistribute:
             break
         local = demand(t,penalty[1],limits)

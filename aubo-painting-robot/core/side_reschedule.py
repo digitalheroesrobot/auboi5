@@ -158,8 +158,7 @@ def _search(vertical, speed, frame, base, model, limits, stop, progress,
                         path["world_quat_xyzw"] = Rotation.from_matrix(base[:3,:3] @ target).as_quat()
                         path["rescheduled"] = True
                         plan["roll_offset_deg"] = angle
-                        if retain_joints:
-                            path["_side_joints"]=q
+                        path["_side_joints" if retain_joints else "_atx_joints"]=q
                         yield plan,path
                         # Reached only if the caller still needs a solution.
                         # Validation already tried all feasible branches at this

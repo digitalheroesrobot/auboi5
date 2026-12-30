@@ -217,8 +217,13 @@ def _validate(path,frame,base,surface,profile,vertices,faces,name,event,stop,pro
         from D1_Vertical import limits
         request=dict(path,joint_limits=limits(spec)) if path.get("rescheduled") else path
         if solution is not None and "_side_joints" in solution:
+            generated=solution.get("generated")
+            if generated:
+                source="Optimized ATX"
             try:
                 solution=saved_solution(solution["_side_joints"],path,base,model,stop)
+                if generated:
+                    solution["optimized_atx_joints"]=solution.pop("saved_side_joints")
             except (ValueError,TypeError,OverflowError) as exc:
                 stop()
                 progress(f"[F6] {source} joints rejected · {exc} · solving IK")
@@ -335,8 +340,12 @@ def _validate(path,frame,base,surface,profile,vertices,faces,name,event,stop,pro
 
 def validate(path,frame,base,surface,profile,vertices,faces,name,event,stop,progress,*,motion,finalize=None):
     """Try each eligible IK branch through the requested final validation."""
+    proposed=path.pop("_atx_joints",None)
     raw=path.pop("_side_joints",None)
-    solution={"_side_joints":raw} if raw is not None else None
+    generated=raw is None and proposed is not None
+    if generated:
+        raw=proposed
+    solution={"_side_joints":raw,"generated":generated} if raw is not None else None
     budget=8
     final_rejection=None
     history=[]
@@ -372,12 +381,14 @@ def validate(path,frame,base,surface,profile,vertices,faces,name,event,stop,prog
                 out["stages"]["6-9"]=True
                 progress("[F AT4] PASS · replay verified")
                 return out
-        if (out.get("saved_side_joints") and out["scene"]!="UNAVAILABLE"
+        if ((out.get("saved_side_joints") or out.get("optimized_atx_joints")) and out["scene"]!="UNAVAILABLE"
                 and not out["gun_collision"].any() and path["met"]):
             budget=9  # The saved trial must not consume a normal IK branch.
-            history[-1]["saved_side_joints"]=True
+            history[-1]["optimized_atx_joints" if generated else "saved_side_joints"]=True
             reason=out.get("replay_error") or out.get("collision_cause") or out["scene"]
             source="Optimized Side" if path.get("auto_side") else "Saved Side"
+            if generated:
+                source="Optimized ATX"
             progress(f"[F6] {source} validation failed · {reason} · solving alternative IK")
             solution={"_failed_side":out}
             continue

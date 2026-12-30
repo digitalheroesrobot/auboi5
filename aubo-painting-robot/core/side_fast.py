@@ -36,7 +36,17 @@ def shortlist(model,bounds,plan,path,speed,base,stop):
     t=np.asarray(path["time_s"])
     frames=base[:3,:3].T@Rotation.from_quat(path["world_quat_xyzw"]).as_matrix()
     rows=[]
-    for dx in offsets(plan,path,speed):
+    from core.f6_envelope import balanced_shift, burden
+    shifts=list(offsets(plan,path,speed))
+    if plan.get("relative_speed")==0 and speed>0 and "reference_s" in plan:
+        lo,hi=plan["reference_s"]
+        left,right=(lo-t[0])*speed,(hi-t[-1])*speed
+        if left<right:
+            centre=balanced_shift(path["world_mm"],base,model,left,right)
+            for dx in (centre,(left+centre)/2,(right+centre)/2):
+                if min(abs(dx-old) for old in shifts)>1.:
+                    shifts.append(dx)
+    for dx in shifts:
         xyz=((np.asarray(path["world_mm"])+[dx,0,0])/1000-base[:3,3])@base[:3,:3]
         for angle in ((-5,5,-15,15,-30,30,-60,60,-90,90,180) if not dx else (0,-10,10)):
             stop()
@@ -45,7 +55,7 @@ def shortlist(model,bounds,plan,path,speed,base,stop):
                 spline,check=spline_bounds(t,q,model,bounds,RESERVE_RAD)
                 if not (check["position_ok"] and check["dynamics_ok"]):
                     continue
-                peak=max(max(check["velocity_ratio"]),max(check["acceleration_ratio"]))
+                peak=burden(check)
                 travel=np.abs(np.diff(q[:,3:],axis=0)).sum()
                 score=peak+.002*travel+.0002*abs(dx)+.0001*abs(angle)
                 label=int(families(model,q[:1],stop)[0])
@@ -105,6 +115,7 @@ def ranked_paths(rows,plan,path,speed,stop,progress,*,limit=3):
             continue  # Full validation already tries other families on this clock.
         seen.add((dx,angle))
         trial,candidate=adjusted(plan,path,speed,dx,angle,label)
+        candidate.pop("_atx_joints",None)
         candidate["auto_side"]=True
         candidate["_side_joints"]=curve(np.asarray(path["time_s"]))
         progress(f"[F6 local] X shift {dx:+.1f} mm · roll {angle:+}° · family {label} · checking AT2–AT4")

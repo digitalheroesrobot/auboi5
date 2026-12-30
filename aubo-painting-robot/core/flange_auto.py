@@ -10,6 +10,7 @@ from core.standard_target_preview import build_standard_target_preview
 from core.fast_paint_coverage import VTKSurface
 from Trajectory_Search import aimed_frames, ranked, spline_bounds
 from core.side_motion import RESERVE_RAD
+from core.f6_envelope import balanced_shift, burden, priority
 from core.f_search_progress import SearchProgress
 
 OFFSETS=(0.,-100.,100.,-200.,200.,-300.,300.)
@@ -91,53 +92,82 @@ def schedules(curve,product,base,config,model,limits,stop,progress,meter=None,*,
     if duration*speed>hi-lo:
         raise ValueError("Circular painting time exceeds the conveyor window.")
     # Centre the actual TCP envelope on the shoulder, then try nearby stations.
-    _,display,_=sampler(curve,product,duration)
+    nominal_owners=[]
+    samples=sampler(curve,product,duration,**({"owners":nominal_owners} if hole else {}))
+    elapsed,display,_=samples
     centre=1000*(base[0,3]+product[0,3])-(display[:,0].max()+display[:,0].min())/2
     descending = motion.get("atxx_descending", False)
-    offsets = OFFSETS
     if descending:
         # Include the leftmost feasible start even for very short windows.
         span = max(0., hi-lo-duration*speed)
         offsets = tuple(dict.fromkeys(-min(span,d) for d in (0.,25.,50.,100.,150.,225.,span)))
-    for offset in offsets:
+    else:
+        # Include the conveyor motion during the pass and actual Y/Z reach.
+        world=display.copy()
+        world[:,0]+=speed*elapsed-product[0,3]*1000
+        start=balanced_shift(world,base,model,lo,hi-speed*duration)
+        optimum=start+speed*duration/2-centre
+        offsets=OFFSETS if abs(optimum)<.01 else (0.,optimum,*OFFSETS[1:])
+    # Probe the opposite roll sector only after the usual families fail.
+    passes=[(offset,ROLLS) for offset in offsets]
+    passes.extend((offset,(90,270,60,300,30,330)) for offset in offsets)
+    if meter:
+        meter.total=sum(len(angles) for _,angles in passes)
+    seen=set()
+    for offset,angles in passes:
         stop()
-        for roll in (meter.rolls(ROLLS) if meter else ROLLS):
+        neutral=None
+        for roll in (meter.rolls(angles) if meter else angles):
             if meter:meter.begin(f"{name} X offset {offset:.0f} mm · roll {roll}°")
             dt=duration
             for _ in range(5):
                 stop()
                 if dt*speed>hi-lo or dt>299.99:
                     break
-                owners=[]
-                elapsed,display,frames=sampler(curve,product,dt,**({"owners":owners} if hole else {}))
                 start=(max(lo,hi-speed*dt+offset) if descending else
                        np.clip(centre+offset-speed*dt/2,lo,hi-speed*dt))
+                key=(float(start),dt,roll)
+                if key in seen:
+                    break
+                seen.add(key)
+                if dt==duration:
+                    elapsed,display,frames=samples
+                    owners=nominal_owners
+                else:
+                    owners=[]
+                    elapsed,display,frames=sampler(curve,product,dt,**({"owners":owners} if hole else {}))
                 x=start+speed*elapsed
                 world=display.copy()
                 world[:,0]+=x-product[0,3]*1000
                 points=(world/1000-base[:3,3])@base[:3,:3]
-                local=base[:3,:3].T@frames
-                target=(local@Rotation.from_euler("z",roll,degrees=True).as_matrix()
-                        if hole or fixed_roll else aimed_frames(model,points,local,roll))
+                if dt==duration and neutral is not None:
+                    axes=neutral
+                else:
+                    local=base[:3,:3].T@frames
+                    axes=local if hole or fixed_roll else aimed_frames(model,points,local,0.)
+                    if dt==duration:
+                        neutral=axes
+                target=axes@Rotation.from_euler("z",roll,degrees=True).as_matrix()
                 stretch=np.inf
-                offered=False
+                winner=None
                 for joints,load in ranked(model,points,target,elapsed,limits,stop):
                     _,report=spline_bounds(elapsed,joints,model,limits,RESERVE_RAD)
                     if not report["position_ok"]:
                         continue
                     if report["dynamics_ok"]:
-                        if offered:
-                            continue
-                        offered=True
-                        progress(f"[{name}] X {start:.1f} mm · roll {roll}° · {dt:.3f} s")
-                        candidate=dict(time_s=(x-lo)/speed,origin_x_mm=x,display_mm=display,
-                            world_mm=world,world_quat_xyzw=Rotation.from_matrix(base[:3,:3]@target).as_quat(),
-                            spray_on=np.ones(len(x),bool),met=True,rescheduled=True,executable=False)
-                        if hole:candidate["orbit_owner"]=np.asarray(owners,int)
-                        yield candidate
-                        continue
-                    stretch=min(stretch,max(float(max(load)),float(max(report["velocity_ratio"])),
-                                            np.sqrt(max(report["acceleration_ratio"]))))
+                        score=priority(report,joints) if joints is not None else ()
+                        if winner is None or score<winner[0]:
+                            winner=score,joints
+                    else:
+                        stretch=min(stretch,max(float(max(load)),burden(report)))
+                if winner is not None:
+                    progress(f"[{name}] X {start:.1f} mm · roll {roll}° · {dt:.3f} s")
+                    candidate=dict(time_s=(x-lo)/speed,origin_x_mm=x,display_mm=display,
+                        world_mm=world,world_quat_xyzw=Rotation.from_matrix(base[:3,:3]@target).as_quat(),
+                        spray_on=np.ones(len(x),bool),met=True,rescheduled=True,executable=False,
+                        _atx_joints=winner[1])
+                    if hole:candidate["orbit_owner"]=np.asarray(owners,int)
+                    yield candidate
                 if strict_hole or (cavity and not open_orbit) or not np.isfinite(stretch):
                     break
                 dt*=1.025*stretch
