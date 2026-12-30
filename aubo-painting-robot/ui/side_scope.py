@@ -406,14 +406,16 @@ class SideScope(QDialog):
                 QMessageBox.warning(self,"AT4 export failed",str(exc))
 
     def save_inspection(self):
-        from core.trajectory_export_naming import trajectory_export_filename
-        try:
-            default_name = trajectory_export_filename(self.ctx, self.data, "npz")
-        except (KeyError, TypeError, ValueError):
-            default_name = "F_side_inspection.npz"
+        from core.trajectory_export_naming import (
+            inspection_npz_filename, inspection_npz_path,
+        )
+        default_name = inspection_npz_filename(
+            self.ctx, self.data, "F_side_inspection.npz"
+        )
         path,_=QFileDialog.getSaveFileName(self,"Local CAD and sample inspection",default_name,"NPZ (*.npz)")
         if not path:return
         if not path.lower().endswith(".npz"):path+=".npz"
+        path = str(inspection_npz_path(path, self.data))
         try:
             auto=self.data["auto"]
             with open(path,"xb") as out:
@@ -626,15 +628,15 @@ class FlangeScope(QDialog):
             self, self.ctx, self.data, f"{method} · Final Trajectory Result")
 
     def save_inspection(self):
-        from core.trajectory_export_naming import trajectory_export_filename
+        from core.trajectory_export_naming import (
+            inspection_npz_filename, inspection_npz_path,
+        )
         fallback_name = "F_big_hole_inspection.npz" if self.cavity else "F_hole_inspection.npz" if self.hole else "F_flange_inspection.npz"
-        try:
-            name = trajectory_export_filename(self.ctx, self.data, "npz")
-        except (KeyError, TypeError, ValueError):
-            name = fallback_name
+        name = inspection_npz_filename(self.ctx, self.data, fallback_name)
         path,_=QFileDialog.getSaveFileName(self,"Save inspection data",name,"NPZ (*.npz)")
         if not path:return
         if not path.lower().endswith(".npz"):path+=".npz"
+        path = str(inspection_npz_path(path, self.data))
         try:
             if self.hole:
                 from core.hole_auto import save_inspection
