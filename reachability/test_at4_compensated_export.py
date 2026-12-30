@@ -70,8 +70,11 @@ class CompensatedExportTests(unittest.TestCase):
                 actual.extend(g["joints"])
             np.testing.assert_allclose(actual,[q for _,q in self.checked],atol=1e-12)
             self.assertLess(groups[0]["time_s"][-1],groups[1]["time_s"][0])
-            with self.assertRaisesRegex(ValueError,"existing"):
-                save_at4_exports(path,self.result)
+            numbered,numbered_joint,numbered_analysis=save_at4_exports(path,self.result)
+            self.assertEqual(numbered.name,"moving_1.csv")
+            self.assertEqual(numbered_joint.name,"moving_1.csv.joints.json")
+            self.assertEqual(numbered_analysis.name,"moving_1_analysis.csv")
+            self.assertTrue(numbered.is_file() and numbered_joint.is_file() and numbered_analysis.is_file())
 
     def test_robot2_export_keeps_joint_identity_and_timing(self):
         from Robot2_Analysis import JOINTS
@@ -93,13 +96,15 @@ class CompensatedExportTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     compensated_export_rows(dict(self.result,csv=bad))
 
-    def test_existing_stationary_sidecar_is_never_overwritten(self):
+    def test_existing_stationary_sidecar_selects_a_numbered_matched_export(self):
         with tempfile.TemporaryDirectory() as d:
             path=Path(d)/"moving.csv"
             companion=Path(str(path)+".plan.json")
             companion.write_text("stationary")
-            with self.assertRaisesRegex(ValueError,"existing"):
-                save_at4_exports(path,self.result)
+            csv_path,joint_path,analysis_path=save_at4_exports(path,self.result)
+            self.assertEqual(csv_path.name,"moving_1.csv")
+            self.assertEqual(joint_path.name,"moving_1.csv.joints.json")
+            self.assertEqual(analysis_path.name,"moving_1_analysis.csv")
             self.assertEqual(companion.read_text(),"stationary")
             self.assertFalse(path.exists())
 
