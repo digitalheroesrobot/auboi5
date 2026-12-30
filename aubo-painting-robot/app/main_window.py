@@ -4622,7 +4622,11 @@ class MainWindow(QMainWindow):
         # application starts, so the redundant LOAD STL PRODUCT action is
         # not shown. Keep this shared action button for later workflow stages.
         self.start_analysis_button.setVisible(
-            self.active_stage not in (
+            (
+                self.active_stage == STAGE_PRODUCT_SETUP
+                and self.current_mesh is not None
+            )
+            or self.active_stage not in (
                 STAGE_PRODUCT_SETUP,
                 STAGE_SPRAY_TRAJECTORY,
                 STAGE_SPRAY_SIMULATION,
