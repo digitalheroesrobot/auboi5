@@ -407,7 +407,7 @@ class SideScope(QDialog):
 
     def save_inspection(self):
         from core.trajectory_export_naming import (
-            inspection_npz_filename, inspection_npz_path,
+            inspection_npz_filename, inspection_npz_path, unique_export_path,
         )
         default_name = inspection_npz_filename(
             self.ctx, self.data, "F_side_inspection.npz"
@@ -415,19 +415,27 @@ class SideScope(QDialog):
         path,_=QFileDialog.getSaveFileName(self,"Local CAD and sample inspection",default_name,"NPZ (*.npz)")
         if not path:return
         if not path.lower().endswith(".npz"):path+=".npz"
-        path = str(inspection_npz_path(path, self.data))
+        base_path = Path(inspection_npz_path(path, self.data))
         try:
             auto=self.data["auto"]
-            with open(path,"xb") as out:
-                np.savez_compressed(out,vertices_mm=self.ctx["vertices"],faces=self.ctx["faces"],
-                    product=self.ctx["product"],owner=np.where(auto["covered"],self.data["multi"]["owner"],-1),
-                    six_json=json.dumps(self.data.get("six"),default=lambda a:a.tolist()),
-                    trajectory_json=json.dumps(self.data.get("trajectory"),default=lambda a:a.tolist()),
-                    cycle_json=json.dumps(self.data.get("cycle"),default=lambda a:a.tolist()),
-                    passage_json=json.dumps(self.data.get("passage"),default=lambda a:a.tolist()),
-                    vertical_json=json.dumps(self.data.get("vertical"),default=lambda a:a.tolist()),
-                    excluded=auto["excluded"],settings_json=json.dumps(auto["settings"]),side_sign=self.data["side_sign"],
-                    **{k:self.data[k] for k in ("points_mm","face_ids","visible","classes","weights_mm2","eligible")})
+            while True:
+                path = unique_export_path(base_path)
+                try:
+                    with open(path,"xb") as out:
+                        np.savez_compressed(out,vertices_mm=self.ctx["vertices"],faces=self.ctx["faces"],
+                            product=self.ctx["product"],owner=np.where(auto["covered"],self.data["multi"]["owner"],-1),
+                            six_json=json.dumps(self.data.get("six"),default=lambda a:a.tolist()),
+                            trajectory_json=json.dumps(self.data.get("trajectory"),default=lambda a:a.tolist()),
+                            cycle_json=json.dumps(self.data.get("cycle"),default=lambda a:a.tolist()),
+                            passage_json=json.dumps(self.data.get("passage"),default=lambda a:a.tolist()),
+                            vertical_json=json.dumps(self.data.get("vertical"),default=lambda a:a.tolist()),
+                            excluded=auto["excluded"],settings_json=json.dumps(auto["settings"]),side_sign=self.data["side_sign"],
+                            **{k:self.data[k] for k in ("points_mm","face_ids","visible","classes","weights_mm2","eligible")})
+                    break
+                except FileExistsError:
+                    # A concurrent save claimed this candidate after the check.
+                    base_path = path
+            QMessageBox.information(self,"Inspection saved",f"Inspection data saved to:\\n{path}")
         except OSError as exc:
             QMessageBox.warning(self,"Inspection save failed",str(exc))
 
@@ -629,7 +637,7 @@ class FlangeScope(QDialog):
 
     def save_inspection(self):
         from core.trajectory_export_naming import (
-            inspection_npz_filename, inspection_npz_path,
+            inspection_npz_filename, inspection_npz_path, unique_export_path,
         )
         fallback_name = "F_big_hole_inspection.npz" if self.cavity else "F_hole_inspection.npz" if self.hole else "F_flange_inspection.npz"
         name = inspection_npz_filename(self.ctx, self.data, fallback_name)
@@ -642,7 +650,8 @@ class FlangeScope(QDialog):
                 from core.hole_auto import save_inspection
             else:
                 from core.flange_auto import save_inspection
-            save_inspection(path,self.ctx,self.data)
+            saved_path = save_inspection(path,self.ctx,self.data)
+            QMessageBox.information(self,"Inspection saved",f"Inspection data saved to:\\n{saved_path}")
         except (OSError,TypeError,ValueError) as exc:
             QMessageBox.warning(self,"Inspection save failed",str(exc))
 
