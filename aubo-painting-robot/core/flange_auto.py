@@ -289,6 +289,9 @@ def save_inspection(path,ctx,data):
     import json
     import os
     from tempfile import NamedTemporaryFile
+    from core.trajectory_export_naming import inspection_npz_path
+
+    path = inspection_npz_path(path, data)
 
     def json_value(value):
         # AT4 keeps its CSV and joint JSON exports as UTF-8 bytes.
