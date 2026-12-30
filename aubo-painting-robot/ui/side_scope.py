@@ -18,7 +18,8 @@ def _init_trajectory_result_dashboard(dialog, ctx, data, title):
     from PySide6.QtWidgets import QHBoxLayout
     from ui.flange_result_dashboard import TrajectoryResultDashboard
 
-    dialog.setWindowTitle(title)
+    historical = bool(data.get("historical_npz"))
+    dialog.setWindowTitle(("HISTORICAL NPZ · " if historical else "") + title)
     screen = dialog.screen()
     if screen is not None:
         available = screen.availableGeometry()
@@ -41,6 +42,16 @@ def _init_trajectory_result_dashboard(dialog, ctx, data, title):
     layout = QVBoxLayout(dialog)
     layout.setContentsMargins(8, 8, 8, 8)
     layout.setSpacing(8)
+    if historical:
+        note = QLabel(
+            "HISTORICAL NPZ · DISPLAY ONLY · No IK, collision scan, CAD regeneration "
+            "or motion validation was rerun. This saved result is not execution approval. "
+            + str(data.get("historical_archive_name", ""))
+        )
+        note.setWordWrap(True)
+        note.setStyleSheet("color:#ffcf38;font-weight:800;padding:6px;")
+        layout.addWidget(note)
+
     dialog.dashboard = TrajectoryResultDashboard(ctx, data, dialog)
     dialog.plot = dialog.dashboard.plot
     dialog.replay_stage_label = dialog.dashboard.replay_stage_label
@@ -48,19 +59,20 @@ def _init_trajectory_result_dashboard(dialog, ctx, data, title):
 
     actions = QHBoxLayout()
     actions.setSpacing(9)
-    save = QPushButton("SAVE NPZ")
-    save.setObjectName("DashboardActionButton")
-    save.setMinimumHeight(74)
-    save.clicked.connect(dialog.save_inspection)
-    actions.addWidget(save, 1)
+    if not historical:
+        save = QPushButton("SAVE NPZ")
+        save.setObjectName("DashboardActionButton")
+        save.setMinimumHeight(74)
+        save.clicked.connect(dialog.save_inspection)
+        actions.addWidget(save, 1)
 
-    export = QPushButton("EXPORT AT4")
-    export.setObjectName("DashboardActionButton")
-    export.setMinimumHeight(74)
-    export.setEnabled(dialog.dashboard.at4_passed)
-    export.clicked.connect(dialog.save_replay)
-    dialog.export_button = export
-    actions.addWidget(export, 1)
+        export = QPushButton("EXPORT AT4")
+        export.setObjectName("DashboardActionButton")
+        export.setMinimumHeight(74)
+        export.setEnabled(dialog.dashboard.at4_passed)
+        export.clicked.connect(dialog.save_replay)
+        dialog.export_button = export
+        actions.addWidget(export, 1)
 
     close = QPushButton("CLOSE")
     close.setObjectName("DashboardActionButton")
