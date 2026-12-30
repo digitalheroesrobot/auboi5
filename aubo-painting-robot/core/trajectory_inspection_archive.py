@@ -225,6 +225,8 @@ def load_inspection_archive(filename):
 
         flange_info = _json_value(archive, "flange_json", {}) or {}
         hole_info = _json_value(archive, "hole_json", {}) or {}
+        if not isinstance(flange_info, dict) or not isinstance(hole_info, dict):
+            raise ValueError("Invalid surface metadata in ATX inspection archive")
         info = hole_info if "hole_json" in archive.files else flange_info
         kind = _infer_kind(archive, info)
         if kind not in _JSON_KEYS:
@@ -293,6 +295,8 @@ def load_inspection_archive(filename):
             passage = _json_value(archive, "passage_json", {}) or {}
             vertical = _json_value(archive, "vertical_json", {}) or {}
             settings = _json_value(archive, "settings_json", {}) or {}
+            if not all(isinstance(value, dict) for value in (cycle, passage, vertical, settings)):
+                raise ValueError("Saved Side stage metadata is invalid")
             if "mask" in cycle:
                 cycle["mask"] = np.asarray(cycle["mask"], dtype=bool)
             elif "timed_hits" in archive.files:
