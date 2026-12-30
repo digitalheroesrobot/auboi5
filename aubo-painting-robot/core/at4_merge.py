@@ -149,24 +149,36 @@ def merge_at4_pairs(paths, conveyor_mm_s, robot_name="robot1", *, preserve_ids=F
 
 
 def save_merged_at4(path, result):
-    """Publish matched pair exclusively; never overwrite or create .plan.json."""
+    """Publish a matched CSV/joint-JSON pair using an automatic numeric suffix."""
     path=Path(path)
     if path.suffix.lower()!=".csv":
         raise ValueError("Select a CSV filename")
-    joint=Path(str(path)+".joints.json")
-    reserved=(path,joint,Path(str(path)+".plan.json"),
-              path.with_name(path.stem+"_analysis.csv"))
-    if any(p.exists() or p.is_symlink() for p in reserved):
-        raise ValueError("Choose a new filename; existing CSV or JSON will not be overwritten")
-    published=[]
+    from core.trajectory_export_naming import unique_export_path
+
+    def companions(candidate):
+        return (
+            Path(str(candidate)+".joints.json"),
+            Path(str(candidate)+".plan.json"),
+            candidate.with_name(candidate.stem+"_analysis.csv"),
+        )
+
     with tempfile.TemporaryDirectory(prefix=".at4-merge-",dir=path.parent) as tmp:
         staged=[Path(tmp)/"waypoints.csv",Path(tmp)/"joints.json"]
         staged[0].write_bytes(result["csv"]); staged[1].write_bytes(result["joints"])
-        try:
-            for src,dst in ((staged[1],joint),(staged[0],path)):
-                os.link(src,dst); published.append(dst)
-        except BaseException:
-            for dst in published:
-                dst.unlink(missing_ok=True)
-            raise
-    return path,joint
+        while True:
+            target=unique_export_path(path,related_paths=companions)
+            joint=Path(str(target)+".joints.json")
+            published=[]
+            try:
+                for src,dst in ((staged[1],joint),(staged[0],target)):
+                    os.link(src,dst)
+                    published.append(dst)
+            except FileExistsError:
+                for dst in published:
+                    dst.unlink(missing_ok=True)
+                continue
+            except BaseException:
+                for dst in published:
+                    dst.unlink(missing_ok=True)
+                raise
+            return target,joint
