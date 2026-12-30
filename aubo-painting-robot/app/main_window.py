@@ -4662,9 +4662,14 @@ class MainWindow(QMainWindow):
 
         if self.active_stage == STAGE_PRODUCT_SETUP:
 
-            self.start_analysis_button.setText(
-                "LOAD STL PRODUCT"
-            )
+            if self.current_mesh is not None:
+                self.start_analysis_button.setText(
+                    "CONTINUE TO GEOMETRY INSPECTION"
+                )
+            else:
+                self.start_analysis_button.setText(
+                    "LOAD STL PRODUCT"
+                )
 
             self.start_analysis_button.setEnabled(
                 not self._operation_running
@@ -5131,7 +5136,10 @@ class MainWindow(QMainWindow):
 
         if self.active_stage == STAGE_PRODUCT_SETUP:
 
-            self.load_stl_dialog()
+            if self.current_mesh is not None:
+                self._select_workflow_stage(STAGE_GEOMETRY_INSPECTION)
+            else:
+                self.load_stl_dialog()
             return
 
         # ----------------------------------------------------
