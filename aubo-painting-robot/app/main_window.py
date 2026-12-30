@@ -880,12 +880,11 @@ class MainWindow(QMainWindow):
             if not path.lower().endswith(".csv"):
                 path += ".csv"
             fixed_path = Path(path).with_name(Path(path).stem + "_fixed.csv")
-            if fixed_path.exists() or Path(str(fixed_path)+".analysis.json").exists():
-                if QMessageBox.question(self, "Replace fixed CSV?",
-                        f"Replace the existing fixed export?\n{fixed_path}",
-                        QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
-                    return
-            write_conveyor_preview_csv(path,state["preview"],state["robot"],fixed_path=fixed_path)
+            saved_paths = write_conveyor_preview_csv(
+                path,state["preview"],state["robot"],fixed_path=fixed_path
+            )
+            if isinstance(saved_paths, tuple) and len(saved_paths) == 2:
+                path, fixed_path = saved_paths
             self._append_reachability_log("[CONVEYOR] Exported " + path)
             self._append_reachability_log("[CONVEYOR] Fixed-group CSV: " + str(fixed_path))
             self._append_reachability_log("[CONVEYOR] Preview audits: matching .analysis.json files")
