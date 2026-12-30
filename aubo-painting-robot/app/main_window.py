@@ -8222,8 +8222,10 @@ class MainWindow(QMainWindow):
         profile=dict(self._get_current_spray_parameters()["sprayer_profile"])
         profile["spray_cone_angle_deg"]=float(_calculate_spray_footprint(
             profile,float(profile["standoff_mm"]))["included_angle_deg"])
+        product_world_settings = self.world_robot_settings.get("product_world", {})
         self._standard_target_context=dict(mesh=self.current_mesh,robot=self.selected_robot,
-            vertices=vertices,faces=faces,product=product)
+            vertices=vertices,faces=faces,product=product,
+            product_rpy_deg=tuple(product_world_settings.get("rpy_deg", ())))
         if cavity_view is not None:
             self._standard_target_context["cavity_args"]=(labels,allowed,selected,methods,robot_base,cavity_view)
         self._standard_cancel_event=threading.Event()
