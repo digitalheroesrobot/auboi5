@@ -101,8 +101,8 @@ class FlangeResultDashboardDataTests(unittest.TestCase):
                 "attempts": [{"candidate": 1, "reason": "checked"}],
                 "motion": {"workspace_conveyor_speed_mm_s": 30.0},
             }
-            save_inspection(str(path), ctx, data)
-            with np.load(path) as archive:
+            saved_path = save_inspection(str(path), ctx, data)
+            with np.load(saved_path) as archive:
                 self.assertIn("vertices_mm", archive.files)
                 self.assertIn("points_mm", archive.files)
                 self.assertIn("six_json", archive.files)
