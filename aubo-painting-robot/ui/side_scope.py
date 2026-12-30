@@ -378,7 +378,12 @@ class SideScope(QDialog):
 
     def save_replay(self):
         from core.trajectory_4 import save_at4_exports
-        file,_=QFileDialog.getSaveFileName(self,"AT4 export",getattr(self,"export_name","F_side_AT4.csv"),"CSV (*.csv)")
+        from core.trajectory_export_naming import trajectory_export_filename
+        try:
+            default_name = trajectory_export_filename(self.ctx, self.data, "csv")
+        except (KeyError, TypeError, ValueError):
+            default_name = getattr(self, "export_name", "F_side_AT4.csv")
+        file,_=QFileDialog.getSaveFileName(self,"AT4 export",default_name,"CSV (*.csv)")
         if file:
             try:
                 if not file.lower().endswith(".csv"):file+=".csv"
@@ -401,7 +406,12 @@ class SideScope(QDialog):
                 QMessageBox.warning(self,"AT4 export failed",str(exc))
 
     def save_inspection(self):
-        path,_=QFileDialog.getSaveFileName(self,"Local CAD and sample inspection","F_side_inspection.npz","NPZ (*.npz)")
+        from core.trajectory_export_naming import trajectory_export_filename
+        try:
+            default_name = trajectory_export_filename(self.ctx, self.data, "npz")
+        except (KeyError, TypeError, ValueError):
+            default_name = "F_side_inspection.npz"
+        path,_=QFileDialog.getSaveFileName(self,"Local CAD and sample inspection",default_name,"NPZ (*.npz)")
         if not path:return
         if not path.lower().endswith(".npz"):path+=".npz"
         try:
@@ -616,7 +626,12 @@ class FlangeScope(QDialog):
             self, self.ctx, self.data, f"{method} · Final Trajectory Result")
 
     def save_inspection(self):
-        name="F_big_hole_inspection.npz" if self.cavity else "F_hole_inspection.npz" if self.hole else "F_flange_inspection.npz"
+        from core.trajectory_export_naming import trajectory_export_filename
+        fallback_name = "F_big_hole_inspection.npz" if self.cavity else "F_hole_inspection.npz" if self.hole else "F_flange_inspection.npz"
+        try:
+            name = trajectory_export_filename(self.ctx, self.data, "npz")
+        except (KeyError, TypeError, ValueError):
+            name = fallback_name
         path,_=QFileDialog.getSaveFileName(self,"Save inspection data",name,"NPZ (*.npz)")
         if not path:return
         if not path.lower().endswith(".npz"):path+=".npz"
