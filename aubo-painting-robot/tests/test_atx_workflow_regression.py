@@ -30,6 +30,25 @@ class WorkflowTests(unittest.TestCase):
         ui.robot_settings={"different":True}
         self.assertFalse(enabled(ui))
 
+    def test_product_setup_back_page_keeps_existing_right_action_button_visible(self):
+        path=Path(__file__).resolve().parents[1]/"app/main_window.py"
+        source=path.read_text()
+        tree=ast.parse(source)
+        refresh=next(n for n in ast.walk(tree) if isinstance(n,ast.FunctionDef)
+                     and n.name=="_refresh_workflow_ui")
+        visibility_calls=[
+            n for n in ast.walk(refresh)
+            if isinstance(n,ast.Call) and isinstance(n.func,ast.Attribute)
+            and n.func.attr=="setVisible" and isinstance(n.func.value,ast.Attribute)
+            and n.func.value.attr=="start_analysis_button"
+        ]
+        self.assertTrue(visibility_calls)
+        expression=ast.unparse(visibility_calls[0].args[0])
+        self.assertIn("self.active_stage == STAGE_PRODUCT_SETUP",expression)
+        self.assertIn("self.current_mesh is not None",expression)
+        self.assertIn("CONTINUE TO GEOMETRY INSPECTION",source)
+        self.assertIn("layout.addWidget(self.action_footer)",source)
+
     def test_finalized_timing_matches_materialized_arc(self):
         records=[dict(group_id=1,stroke_id=0,nozzle_point_product=[x,0,0],
                       _atx_target_speed_mm_s=50.,_atx_end_x_m=.8,_atx_window_s=2.,
