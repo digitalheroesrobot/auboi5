@@ -62,10 +62,10 @@ def trajectory_speed_statistics(path):
     return float(np.min(speeds)), float(np.mean(speeds)), float(np.max(speeds))
 
 
-def _spray_on_waypoint_count(path):
-    """Count Spray-ON waypoint samples, accepting bool and binary numeric flags."""
+def _spray_on_waypoint_count(path, fallback_path=None):
+    """Count Spray-ON samples; fall back when replay display omits spray metadata."""
     if not isinstance(path, dict):
-        return None
+        path = {}
     for key in ("spray_on", "paint"):
         if key not in path:
             continue
@@ -93,6 +93,8 @@ def _spray_on_waypoint_count(path):
                     break
         else:
             return int(np.count_nonzero(state))
+    if fallback_path is not None and fallback_path is not path:
+        return _spray_on_waypoint_count(fallback_path)
     return None
 
 
@@ -425,7 +427,8 @@ class TrajectoryResultDashboard(QWidget):
          self.selected_area_mm2, self.represented_area_mm2,
          self.coverage_label, self.coverage_available) = _dashboard_coverage(data)
         self.path = data.get("trajectory") or {}
-        self.spray_on_waypoints = _spray_on_waypoint_count(self.path)
+        source_trajectory = data.get("trajectory") or {}
+        self.spray_on_waypoints = _spray_on_waypoint_count(self.path, source_trajectory)
         self.report = data.get("six") or {}
         self.stages = self.report.get("stages", {})
         self.speed_x_positions, self.speeds, self.segment_indices = _indexed_profile(self.path)
@@ -433,11 +436,8 @@ class TrajectoryResultDashboard(QWidget):
                                and self.stages.get("6-9"))
         if self.at4_passed:
             self.path=data["at4"].get("at4_display",self.path)
-            displayed_count = _spray_on_waypoint_count(self.path)
-            if displayed_count is not None:
-                self.spray_on_waypoints = displayed_count
-            elif self.spray_on_waypoints is None:
-                self.spray_on_waypoints = _spray_on_waypoint_count(data.get("trajectory") or {})
+            self.spray_on_waypoints = _spray_on_waypoint_count(
+                self.path, data.get("trajectory") or {})
             self.speed_x_positions,self.speeds,self.segment_indices=_indexed_profile(self.path)
         self.plot = None
         self.replay_stage_label = None
