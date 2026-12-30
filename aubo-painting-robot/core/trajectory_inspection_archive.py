@@ -249,6 +249,12 @@ def load_inspection_archive(filename):
             at4 = None
         sample_source = str(_scalar(archive, "ml_sample_source", "inspection") or "inspection")
         at4 = _restore_at4_display(archive, product, at4, sample_source)
+        if at4 is None and bool(_scalar(archive, "ml_validated", False)):
+            at4 = {}
+        if at4 is not None and not at4.get("paint_summary"):
+            at4["paint_summary"] = (
+                "Historical AT4 validation passed; detailed replay payload was not stored in this NPZ."
+            )
 
         profile = _json_value(archive, "ml_profile_json", {}) or {}
         robot_base = _array(archive, "ml_robot_base", dtype=float)
@@ -312,6 +318,7 @@ def load_inspection_archive(filename):
             saved_percent = _scalar(archive, "ml_side_coverage_percent")
             if saved_percent is not None:
                 data["historical_timed_coverage_percent"] = float(saved_percent)
+                cycle.setdefault("percent", float(saved_percent))
         else:
             if kind != "hole":
                 data["coverage_surface_mm"] = _array(archive, "points_mm", dtype=float)
