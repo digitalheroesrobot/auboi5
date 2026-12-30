@@ -33,6 +33,11 @@ def coverage(ctx, mask, kind, patches, xyz, quat, cancel, *, metrics=None):
     """Weighted, first-hit cone estimates against the entire collision mesh."""
     from core.fast_paint_coverage import VTKSurface, _triangle_samples, cone_hit_indices
     from core.compute_backend import get_backend
+    xyz, quat = np.asarray(xyz, float), np.asarray(quat, float)
+    if (xyz.ndim != 2 or xyz.shape[1] != 3 or not len(xyz)
+            or quat.shape != (len(xyz),4) or not np.isfinite(xyz).all()
+            or not np.isfinite(quat).all()):
+        raise ValueError("Expected one finite position and orientation per spray sample")
     v, f, profile = ctx["vertices"], ctx["faces"], ctx["profile"]
     if kind not in geometry:
         target = mask & np.isin(ctx["labels"], patches)
@@ -63,10 +68,16 @@ def coverage(ctx, mask, kind, patches, xyz, quat, cancel, *, metrics=None):
         found = cone_hit_indices(p,axis,points,ids,normals,tree,hits,tangent,
                                  reach+.25,radius,geometry["cad"],stop,backend=backend)
         hits[found] = True
-    scores = {}
-    for patch in patches:
-        rows = ctx["labels"][ids]==patch
-        scores[str(patch)] = float(weights[rows & hits].sum()/weights[rows].sum())
+    # Accumulate in compact bins even for sparse, nonconsecutive CAD IDs.
+    labels, bins = np.unique(ctx["labels"][ids], return_inverse=True)
+    if set(labels) != set(patches) or not np.isfinite(weights).all() or (weights < 0).any():
+        raise ValueError("Inconsistent coverage samples for assigned surfaces")
+    totals = np.bincount(bins, weights)
+    painted = np.bincount(bins[hits], weights[hits], minlength=len(labels))
+    if not len(totals) or not np.isfinite(totals).all() or (totals <= 0).any():
+        raise ValueError("Missing positive sampled area on an assigned surface")
+    ratios = dict(zip(labels, painted / totals))
+    scores = {str(patch):float(ratios[patch]) for patch in patches}
     if kind == "visible_side":
         # The selected Side is one weighted target, even if an entire patch
         # remains unresolved. Preserve zero patch scores for reassignment.

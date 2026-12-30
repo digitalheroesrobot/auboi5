@@ -1,4 +1,6 @@
 """Turn the best ATX sampled window into editable, unvalidated CAD guides."""
+from collections import Counter, defaultdict
+from itertools import groupby
 import math
 import numpy as np
 from scipy.spatial.transform import Rotation
@@ -15,8 +17,8 @@ def rank_group(groups,catalogue,gid,conveyor,minimum,maximum,stop=lambda:None,pr
 
     A candidate must have a common sampled interval and a continuous CAD
     stroke. Never bridge missing anchor spans or cut an internal bore.
-    Speed is the required average (clamped UP to approved minimum), not a
-    moving trajectory certificate. AT2 must independently validate cruise.
+    Speed uses the full window, subject to the configured maximum.
+    AT2 must independently validate cruise.
     """
     from core.atx_adaptive_speed import fragment_candidates
     if not all(math.isfinite(v) for v in (conveyor,minimum,maximum)) or not (conveyor>0 and 20<=minimum<=maximum<=350):
@@ -290,25 +292,14 @@ def select_sampled_groups(catalogue, *, availability=None, selected_windows=None
         return (p.get("hole_route") is True or p.get("standard_stroke_index") in internal_strokes or
                 catalogue["surface_methods"].get(str(p["surface_id"]),"").startswith("internal_"))
     special_by_group={g["group_id"]:g for g in (geometry or {}).get("special_guides",[])}
-    def continuous_options(common,rows):
-        # Special operations are atomic: never prune, reverse, reconnect or
-        # reinterpret the selected exact guide as a legacy bore fragment.
-        if any(poses[i].get("special_kind") for i in rows):
-            return [common] if common==rows else []
-        if not any(internal(i) for i in common):
-            return [common]
-        from itertools import groupby
-        runs=[]
-        for _,stroke in groupby(sorted(rows),key=lambda i:(poses[i]["surface_id"],poses[i].get("standard_stroke_index"))):
-            stroke=list(stroke)
-            if not internal(stroke[0]):continue
-            for passed,run in groupby(stroke,key=lambda i:i in common):
-                run=frozenset(run)
-                if passed and len(run)>=2:runs.append(run)
-        exterior=frozenset(i for i in common if not internal(i))
-        if len(exterior)>=2:runs.append(exterior)
-        return runs
-    stations={s["index"]:{r["pose_index"] for r in s["solutions"]} for s in catalogue["stations"]}
+    # Index once. Catalogue order defines the order of controls on a bore.
+    rows_by_group=defaultdict(set)
+    for i,pose in enumerate(poses):
+        rows_by_group[pose["group_id"]].add(i)
+    stations={}
+    for station in catalogue["stations"]:
+        stop()
+        stations[station["index"]]={r["pose_index"] for r in station["solutions"]}
     ready=[]; failed=[]; ranked=[]
     from core.atx_group_availability import selected_windows as read_selected_windows
     # A loaded catalogue carries the exact confirmed indices. An explicit
@@ -317,6 +308,7 @@ def select_sampled_groups(catalogue, *, availability=None, selected_windows=None
     from core.atx_side_surface import side_group_ids,select_side_groups
     side_ids=side_group_ids(catalogue) if "side_surface" in catalogue.get("surface_methods",{}).values() else set()
     for gid,info in (group_availability(catalogue) if availability is None else availability).items():
+        stop()
         if gid in side_ids:continue
         guide=special_by_group.get(gid,{})
         if guide.get("cyclic_preview"):
@@ -337,9 +329,33 @@ def select_sampled_groups(catalogue, *, availability=None, selected_windows=None
         if guide.get("kind")=="visible_side" and not guide.get("vertical_full_range",True):
             failed.append(dict(group=gid,reason="ATX side guide does not retain its original vertical range; reference preview retained."))
             continue
-        rows={i for i,p in enumerate(poses) if p["group_id"]==gid}
-        sets=[stations.get(i,set())&rows for i in range(len(grid))]
-        best=None; seen=set()
+        rows=rows_by_group[gid]
+        atomic=any(poses[i].get("special_kind") for i in rows)
+        bores=set() if atomic else {i for i in rows if internal(i)}
+        strokes=[]
+        if bores:
+            def stroke_key(i):
+                return poses[i]["surface_id"],poses[i].get("standard_stroke_index"),i in bores
+            for (_,_,is_bore),indices in groupby(sorted(rows),key=stroke_key):
+                if is_bore:strokes.append(tuple(indices))
+
+        def continuous_options(common):
+            # Keep special guides intact and split bores at every gap.
+            if atomic:
+                if common==rows:yield common
+                return
+            if not bores or common.isdisjoint(bores):
+                yield common
+                return
+            for stroke in strokes:
+                for passed,run in groupby(stroke,key=common.__contains__):
+                    if passed:
+                        option=frozenset(run)
+                        if len(option)>=2:yield option
+            exterior=common-bores
+            if len(exterior)>=2:yield exterior
+
+        best=None
         if gid in selected_windows:
             # User-selected endpoints are exact catalogue stations. Intersect
             # every intervening sample (including unknown/missing stations).
@@ -347,8 +363,12 @@ def select_sampled_groups(catalogue, *, availability=None, selected_windows=None
             if not (isinstance(lo,int) and isinstance(hi,int) and 0<=lo<hi<len(grid)):
                 failed.append(dict(group=gid,reason="Select two distinct sampled X stations in increasing order."))
                 continue
-            common=frozenset(set.intersection(*sets[lo:hi+1]))
-            for option in continuous_options(common,rows):
+            common=rows.copy()
+            for i in range(lo,hi+1):
+                stop()
+                common.intersection_update(stations.get(i,()))
+                if len(common)<2:break
+            for option in continuous_options(frozenset(common)):
                 if len(option)<2:continue
                 score=(len(option),grid[hi]-grid[lo],-grid[lo])
                 if best is None or score>best[0]:best=(score,option,lo,hi)
@@ -356,21 +376,29 @@ def select_sampled_groups(catalogue, *, availability=None, selected_windows=None
                 failed.append(dict(group=gid,reason="Selected X area has fewer than two continuous common passed controls; choose another area."))
                 continue
         else:
+            sets=[stations.get(i,set())&rows for i in range(len(grid))]
+            previous=None
+            last_end={}
             for i in range(len(grid)-1):
-                for common in continuous_options(frozenset(sets[i]&sets[i+1]),rows):
+                stop()
+                adjacent=frozenset(sets[i]&sets[i+1])
+                if adjacent==previous:continue
+                previous=adjacent
+                for common in continuous_options(adjacent):
                     if len(common)<2 or (best and len(common)<len(best[1])):continue
-                    if (i,common) in seen:continue
+                    if i<last_end.get(common,0):continue
                     lo,hi=i,i+1
                     while lo>0 and common<=sets[lo-1]:lo-=1
                     while hi+1<len(grid) and common<=sets[hi+1]:hi+=1
-                    seen.update((j,common) for j in range(lo,hi))
+                    last_end[common]=hi
                     score=(len(common),grid[hi]-grid[lo],-grid[lo])
                     if best is None or score>best[0]:best=(score,common,lo,hi)
             # Preserve existing positive-window selection. Only if no such
             # route exists rank the independently passed one-station controls.
             if best is None:
                 for i,passed in enumerate(sets):
-                    for common in continuous_options(frozenset(passed),rows):
+                    stop()
+                    for common in continuous_options(frozenset(passed)):
                         if len(common)<2:continue
                         score=(len(common),0.,-grid[i])
                         if best is None or score>best[0]:best=(score,common,i,i)
@@ -397,6 +425,8 @@ def select_sampled_groups(catalogue, *, availability=None, selected_windows=None
         all_poses=[poses[i] for i in sorted(rows)]
         patches=sorted(int(p) for p,g in catalogue["surface_groups"].items() if int(g)==gid)
         chosen={p["pose_id"] for p in selected}
+        retained=Counter(p["surface_id"] for p in selected)
+        totals=Counter(p["surface_id"] for p in all_poses)
         ready.append(dict(group=gid,start_x_m=grid[lo],end_x_m=grid[hi],
             explicit_window=gid in selected_windows,
             **(dict(single_station=True,forward_x_limit_m=float(grid[-1])) if single else {}),
@@ -404,8 +434,7 @@ def select_sampled_groups(catalogue, *, availability=None, selected_windows=None
             source_poses=all_poses,surface_methods={str(p):catalogue["surface_methods"][str(p)] for p in patches},
             uncovered_pose_ids=[p["pose_id"] for p in all_poses if p["pose_id"] not in chosen],
             uncovered_surface_ids=sorted(set(patches)-{p["surface_id"] for p in selected}),
-            surface_pose_coverage=[dict(surface_id=p,retained=sum(a["surface_id"]==p for a in selected),
-                                        total=sum(a["surface_id"]==p for a in all_poses)) for p in patches]))
+            surface_pose_coverage=[dict(surface_id=p,retained=retained[p],total=totals[p]) for p in patches]))
     if side_ids and optimize_side:
         side_ready,side_failed=select_side_groups(catalogue,side_ids,selected_windows,
             reserved=[(r["start_x_m"],r["end_x_m"]) for r in ready],stop=stop,connection_context=side_context)
@@ -751,10 +780,8 @@ def finish_sparse_groups(records,vertices,faces,labels,allowed,profile,spacing,t
     Preserve every saved control and its chosen X window. Separate checked
     bore arcs become independent spray groups, never spray-on gap bridges.
     Interpolate with existing CAD checks; no scheduler or reranking.
-    For positive windows, use the minimum as the manual Hole starting
-    cruise, or the normal configured cruise for other methods; increase
-    either when required by the selected window. AT2/AT4
-    certification remains mandatory.
+    Positive windows use the full slot and the applicable path length
+    (wall impact for internal bores). AT2/AT4 checks remain mandatory.
     An isolated terminal station uses minimum speed, with a provisional
     forward interval only if it fits the configured range and other groups.
     """

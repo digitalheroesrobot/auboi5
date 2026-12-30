@@ -129,7 +129,7 @@ def around_opening(root, bank, lo, hi, speed, requested, vmax):
                     yield batch
 
 
-def pack(widths, preferred, lo, hi, speed, vmax):
+def pack(widths, preferred, lo, hi, speed, vmax, *, fixed=()):
     """Rank complete, nonoverlapping clocks by displacement from the F6 paths.
 
     For a given order, subtract cumulative widths and gaps. The remaining
@@ -151,22 +151,35 @@ def pack(widths, preferred, lo, hi, speed, vmax):
         proposals = []
         for order in orders:
             offsets = []
-            blocks = []
             cursor = 0.
             for k in order:
                 offsets.append(cursor)
-                blocks.append((preferred[k]-cursor, 1))
                 cursor += widths[k]+spacing
-                while len(blocks)>1 and blocks[-2][0] > blocks[-1][0]:
-                    b,n = blocks.pop()
-                    a,m = blocks.pop()
-                    blocks.append(((a*m+b*n)/(m+n), m+n))
             upper = hi - (cursor-spacing)
-            fit = [min(upper,max(lo,x)) for x,n in blocks for _ in range(n)]
-            # Also try retaining each original start and shifting the entire
-            # sequence. A rejected IK branch need not invalidate the order.
-            shifts = [0.] + [preferred[k]-offsets[i]-fit[i] for i,k in enumerate(order)]
-            shifts += [gap*scale, -gap*scale]
+            # An inspected candidate without a seed cannot move. Split the
+            # isotonic fit at every such anchor instead of shifting it and
+            # discarding the whole proposal afterwards.
+            anchors = [(i,preferred[k]-offsets[i]) for i,k in enumerate(order) if k in fixed]
+            bounds = [(-1,lo), *anchors, (len(order),upper)]
+            if any(a>b for (_,a),(_,b) in zip(bounds,bounds[1:])):
+                continue
+            fit = []
+            for (start,lower),(end,limit) in zip(bounds,bounds[1:]):
+                blocks = []
+                for i in range(start+1,end):
+                    blocks.append((preferred[order[i]]-offsets[i], 1))
+                    while len(blocks)>1 and blocks[-2][0] > blocks[-1][0]:
+                        b,n = blocks.pop()
+                        a,m = blocks.pop()
+                        blocks.append(((a*m+b*n)/(m+n), m+n))
+                fit.extend(min(limit,max(lower,x)) for x,n in blocks for _ in range(n))
+                if end<len(order):
+                    fit.append(limit)
+            # Shift a free sequence as a unit to probe other IK branches.
+            shifts = [0.]
+            if not anchors:
+                shifts += [preferred[k]-offsets[i]-fit[i] for i,k in enumerate(order)]
+                shifts += [gap*scale, -gap*scale]
             for delta in shifts:
                 delta = max(lo-fit[0], min(upper-fit[-1], delta))
                 starts = {k: fit[i]+offsets[i]+delta for i,k in enumerate(order)}
@@ -202,7 +215,7 @@ def mixed_batches(root, bank, lo, hi, speed, requested, vmax):
             preferred[kind] = c["start_mm"]
         else:
             return
-    for proposal in pack(widths,preferred,lo,hi,speed,vmax):
+    for proposal in pack(widths,preferred,lo,hi,speed,vmax, fixed=widths.keys()-movable):
         batch = {}
         for k,(a,b) in proposal.items():
             if any(abs(c["start_mm"]-a)<1e-5 and abs(c["end_mm"]-b)<1e-5 for c in bank[k]):

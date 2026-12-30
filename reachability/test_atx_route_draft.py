@@ -75,7 +75,7 @@ class RankDraftTests(unittest.TestCase):
         report=search(rows,np.eye(4),"mm",".",robot_product_transform=base,
             product_world_x_m=.8,world_x_robot_direction=[1.,0.,0.],
             search_context=dict(vertices_m=np.zeros((3,3)),faces=np.array([[0,1,2]]),
-                world_product=base,world_robot=np.eye(4)),
+                world_product=base,world_robot=np.eye(4),motion=dict(workspace_conveyor_speed_mm_s=30.)),
             robot_name="robot1",fixed_x_filter=True,fixed_x_min_paint_speed_mm_s=50.,
             fixed_x_paint_speed_mm_s=300.,confirmed_only=True,analyse=analyse,scene_factory=Scene)
         self.assertEqual(len(calls),1)
@@ -106,7 +106,8 @@ class RankDraftTests(unittest.TestCase):
         self.assertEqual(confirmed_x(dense,.8),.405)
         self.assertTrue(all(r["spray_on"] for r in dense))
         self.assertEqual(set(r["group_id"] for r in dense),{1})
-        self.assertGreaterEqual(group_speed(dense,50.,300.),50.)
+        length=np.linalg.norm(np.diff([r["nozzle_point_product"] for r in dense],axis=0),axis=1).sum()
+        self.assertAlmostEqual(group_speed(dense,50.,300.),length/(.095/.03))
         self.assertTrue(all("_atx_sparse_control_id" not in r for r in dense))
         self.assertEqual(len(sparse),4)
         self.assertRaises(ValueError,finish_sparse_groups,sparse[1:],*mesh,profile,5.,45.,1.,np.eye(4),.03,50.,300.)
@@ -316,8 +317,8 @@ class PartialBoreDraftTests(unittest.TestCase):
             self.assertTrue(all(r["spray_on"] and r[BATCH]==sparse[0][BATCH] for r in rows))
             self.assertEqual(confirmed_x(rows,.8),.405)
             self.assertEqual({r["stroke_id"] for r in rows},{0 if gid==2 else 11})
-            length=sum(np.linalg.norm(b["nozzle"]-a["nozzle"]) for a,b in zip(guide,guide[1:]))
-            self.assertAlmostEqual(group_speed(rows,50.,300.),max(50.,length/(.095/.03)))
+            length=sum(np.linalg.norm(b["surface"]-a["surface"]) for a,b in zip(guide,guide[1:]))
+            self.assertAlmostEqual(group_speed(rows,50.,300.),length/(.095/.03))
         self.assertTrue(all(a["t_product_s"]<b["t_product_s"] for a,b in zip(dense,dense[1:])))
 
     def test_new_arc_blocked_entry_rejected(self):

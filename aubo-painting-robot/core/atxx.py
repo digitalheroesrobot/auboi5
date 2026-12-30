@@ -14,12 +14,15 @@ from core.f6_parallel import capacity
 from core.side_coverage import preference
 
 
-def schedules(bank, speed, vmax, tried, *, side_last=False):
+def schedules(bank, speed, vmax, tried, *, side_last=False, added=None, stop=lambda:None):
     """Enumerate chronological paths in the candidate DAG, one node per method."""
     if not bank or not all(bank.values()):
         return []
     nodes = sorted((c for choices in bank.values() for c in choices),
                    key=lambda c: (c["start_mm"], c["payload_id"]))
+    # After a fully exhausted wave every untried plan must contain a new
+    # payload. Keep the public exhaustive mode for independent callers.
+    fresh = [added is None or c["payload_id"] in added for c in nodes]
     successors = [[] for _ in nodes]
     if len(bank)>1:
         # Batch the same endpoint velocity lower bound over eligible edges.
@@ -30,6 +33,7 @@ def schedules(bank, speed, vmax, tried, *, side_last=False):
         q1 = np.array([c["q"][-1] for c in nodes])
         # Bound allocation for large banks while comparing all legal edges.
         for first in range(0, len(nodes), 128):
+            stop()
             rows = slice(first,first+128)
             dt = (starts[None,:]-ends[rows,None])/speed
             possible = (dt>0) & (methods[rows,None]!=methods[None,:])
@@ -44,7 +48,19 @@ def schedules(bank, speed, vmax, tried, *, side_last=False):
                 successors[a].append((b,t,r))
 
     results = []
-    def visit(path, used, gap, load):
+    # Edges point forward in conveyor X. Prune prefixes that cannot
+    # reach a fresh payload before allocating and scoring complete plans.
+    reaches_new = fresh.copy()
+    for i in reversed(range(len(nodes))):
+        reaches_new[i] |= any(reaches_new[j] for j,_,_ in successors[i])
+
+    def visit(path, used, gap, load, changed):
+        i = path[-1]
+        changed = changed or fresh[i]
+        if not changed and (len(used)==len(bank) or not reaches_new[i]):
+            return
+        if len(used)<len(bank):
+            stop()
         if len(used) == len(bank):
             plan = [nodes[i] for i in path]
             ids = tuple(c["payload_id"] for c in plan)
@@ -57,10 +73,10 @@ def schedules(bank, speed, vmax, tried, *, side_last=False):
         for j, dt, ratio in successors[path[-1]]:
             kind = nodes[j]["method"]
             if kind not in used:
-                visit(path + [j], used | {kind}, gap + dt, max(load, ratio))
+                visit(path + [j], used | {kind}, gap + dt, max(load, ratio), changed)
 
     for i, c in enumerate(nodes):
-        visit([i], {c["method"]}, 0., 0.)
+        visit([i], {c["method"]}, 0., 0., False)
     results.sort(key=lambda entry: (preference(entry[1]), entry[0]))
     return results
 
@@ -103,11 +119,13 @@ def windows(bank, lo, hi):
 def _gaps(lo, hi, occupied):
     """Return vacant intervals in descending X order."""
     right = hi
-    for c in sorted(occupied, key=lambda c:c["start_mm"], reverse=True):
+    for c in sorted(occupied, key=lambda c:c["end_mm"], reverse=True):
+        if c["end_mm"] <= lo:
+            break
         if c["start_mm"] >= right:
             continue
         if c["end_mm"] < right:
-            yield max(lo, c["end_mm"]), right
+            yield c["end_mm"], right
         right = max(lo, c["start_mm"])
         if right <= lo:
             return
@@ -347,7 +365,7 @@ def generate(ctx, robot, mask, parent, cancel, progress):
                     yield checks.candidate,b
             for wave,(method,batch) in enumerate(trials()):
                 stop()
-                changed = False
+                added = set()
                 for kind, bounds in batch.items():
                     if kind in fixed and bank[kind]:
                         continue
@@ -391,13 +409,14 @@ def generate(ctx, robot, mask, parent, cancel, progress):
                             progress(f"ATXX · fixed {kind} X {c['start_mm']:.3f}–{c['end_mm']:.3f} mm")
                         if all(old["payload_id"] != c["payload_id"] for old in bank[kind]):
                             bank[kind].append(c)
-                            changed = True
+                            added.add(c["payload_id"])
                         station._progress_event(progress, kind, "candidate_ready",
                             f"{c['start_mm']:.2f} → {c['end_mm']:.2f} mm",
                             group_status="candidate_ready", candidate_count=len(bank[kind]))
-                if not changed:
+                if not added:
                     continue
-                options = schedules(bank, speed, vmax, tried, side_last=automatic and "visible_side" in bank)
+                options = schedules(bank, speed, vmax, tried, added=added, stop=stop,
+                                    side_last=automatic and "visible_side" in bank)
                 if automatic and "visible_side" in bank:
                     options = [(rank,plan) for rank,plan in options
                                if plan[-1]["method"]=="visible_side"
