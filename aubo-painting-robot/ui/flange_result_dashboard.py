@@ -62,6 +62,16 @@ def trajectory_speed_statistics(path):
     return float(np.min(speeds)), float(np.mean(speeds)), float(np.max(speeds))
 
 
+def _spray_on_waypoint_count(path):
+    """Count only validated Spray-ON waypoint samples in the final trajectory."""
+    spray = np.asarray(path.get("spray_on", path.get("paint", [])))
+    clock = np.asarray(path.get("time_s", []))
+    if (spray.size == 0 or spray.dtype != np.bool_ or spray.ndim != 1
+            or clock.ndim != 1 or spray.shape != clock.shape):
+        return None
+    return int(np.count_nonzero(spray))
+
+
 def _dashboard_coverage(data):
     """Return display-only coverage samples and areas without changing source data."""
     empty_points = np.empty((0, 3), dtype=float)
@@ -631,12 +641,14 @@ class TrajectoryResultDashboard(QWidget):
         start_x = float(x_values[0]) / 1000.0 if len(x_values) else None
         end_x = float(x_values[-1]) / 1000.0 if len(x_values) else None
         duration = max(0.0, float(time_values[-1] - time_values[0])) if len(time_values) > 1 else None
+        spray_on_waypoints = _spray_on_waypoint_count(self.path)
         metrics = QHBoxLayout()
         metrics.setSpacing(8)
         metrics.addWidget(self._metric_card("⛓", "CONVEYOR SPEED", f"{conveyor:.2f} mm/s", "#25d6e7"), 1)
         metrics.addWidget(self._metric_card("➜", "START X", "—" if start_x is None else f"{start_x:.4f} m", "#eaf5fb"), 1)
         metrics.addWidget(self._metric_card("➜", "END X", "—" if end_x is None else f"{end_x:.4f} m", "#eaf5fb"), 1)
         metrics.addWidget(self._metric_card("◷", "TOTAL EXECUTION TIME", "—" if duration is None else f"{duration:.3f} s", "#ffcf38"), 1)
+        metrics.addWidget(self._metric_card("●", "SPRAY ON WAYPOINTS", "—" if spray_on_waypoints is None else f"{spray_on_waypoints:,}", "#35d99a"), 1)
         root.addLayout(metrics)
 
         overview = QWidget()
