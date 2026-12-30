@@ -885,6 +885,7 @@ class MainWindow(QMainWindow):
             )
             if isinstance(saved_paths, tuple) and len(saved_paths) == 2:
                 path, fixed_path = saved_paths
+                path = str(path)
             self._append_reachability_log("[CONVEYOR] Exported " + path)
             self._append_reachability_log("[CONVEYOR] Fixed-group CSV: " + str(fixed_path))
             self._append_reachability_log("[CONVEYOR] Preview audits: matching .analysis.json files")
