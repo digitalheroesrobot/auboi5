@@ -8181,11 +8181,14 @@ class MainWindow(QMainWindow):
             worker.failed.connect(self._standard_waypoints_failed)
             worker.finished.connect(self._on_worker_thread_finished)
             self._worker = worker
+            from time import perf_counter
+            self._f6_generation_started_at = perf_counter()
             worker.start()
         except Exception as exc:
             self._standard_waypoints_failed(str(exc))
 
     def _station_f6_completed(self, result):
+        generation_time_s = self._take_f6_generation_time()
         folder, plan = result[:2]
         dialog = getattr(self, "_standard_progress_dialog", None)
         group_times = dialog.group_summary() if dialog is not None and hasattr(dialog, "group_summary") else ""
@@ -8199,6 +8202,9 @@ class MainWindow(QMainWindow):
         summary = "\n".join(lines)
         if len(result)==4:
             ctx, data = result[2:]
+            if generation_time_s is not None and isinstance(data, dict):
+                data = dict(data)
+                data["generation_time_s"] = generation_time_s
             from ui.flange_result_dashboard import FlangeResultDashboard
             window = QDialog(self)
             window.setWindowTitle(f"ATXX · {plan[0]['robot']} · Simulation only")
@@ -8348,9 +8354,15 @@ class MainWindow(QMainWindow):
         worker.failed.connect(self._standard_waypoints_failed)
         worker.finished.connect(self._on_worker_thread_finished)
         self._worker=worker
+        from time import perf_counter
+        self._f6_generation_started_at = perf_counter()
         worker.start()
 
     def _standard_target_preview_completed(self,result):
+        generation_time_s = self._take_f6_generation_time()
+        if generation_time_s is not None and isinstance(result, dict):
+            result = dict(result)
+            result["generation_time_s"] = generation_time_s
         event=self._standard_cancel_event
         context=self._standard_target_context
         self._finish_standard_progress()
@@ -8486,7 +8498,17 @@ class MainWindow(QMainWindow):
             dialog.finish()
             self._standard_progress_dialog=None
 
+    def _take_f6_generation_time(self):
+        """Return elapsed F6/ATXX generation time once, then clear the timer."""
+        started = getattr(self, "_f6_generation_started_at", None)
+        self._f6_generation_started_at = None
+        if started is None:
+            return None
+        from time import perf_counter
+        return max(0.0, float(perf_counter() - started))
+
     def _standard_waypoints_failed(self,message):
+        self._f6_generation_started_at = None
         pending=self._standard_pending_worker
         self._standard_pending_worker=None
         if pending is not None:
