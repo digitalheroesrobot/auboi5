@@ -156,10 +156,13 @@ def save_merged_at4(path, result):
     from core.trajectory_export_naming import unique_export_path
 
     def companions(candidate):
+        analysis = candidate.with_name(candidate.stem+"_analysis.csv")
         return (
             Path(str(candidate)+".joints.json"),
             Path(str(candidate)+".plan.json"),
-            candidate.with_name(candidate.stem+"_analysis.csv"),
+            analysis,
+            Path(str(analysis)+".plan.json"),
+            Path(str(analysis)+".joints.json"),
         )
 
     with tempfile.TemporaryDirectory(prefix=".at4-merge-",dir=path.parent) as tmp:
