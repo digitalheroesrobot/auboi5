@@ -187,7 +187,8 @@ def ranked(bank, speed, vmax, tried, edges):
     for kind,items in bank.items():
         # Different valid Side paths can miss different faces. Keep every
         # fallback for the transfer and full-clock checks.
-        if kind == "visible_side":
+        # Legacy records without an area score still need per-face ranking.
+        if kind == "visible_side" and all("side_coverage_percent" in c for c in items):
             options[kind] = items
             continue
         # Preserve the best per-face result even when a faster option exists.

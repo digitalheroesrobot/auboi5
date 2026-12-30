@@ -40,24 +40,20 @@ class WaypointUIWorkflowTests(unittest.TestCase):
         finish(window)
         window._commit_atx_handoff.assert_not_called()
 
-    def test_manual_side_opt_in_and_decline(self):
-        box=SimpleNamespace(Yes=1,No=2,question=Mock(return_value=2))
-        confirm=handler("app/main_window.py","_confirm_manual_side_optimization",QMessageBox=box)
-        window=SimpleNamespace()
-        self.assertFalse(confirm(window))
-        self.assertEqual(box.question.call_args.args[-1],box.No)
-        box.question.return_value=box.Yes
-        self.assertTrue(confirm(window))
-        availability=handler("app/main_window.py","_side_optimization_available",STAGE_SPRAY_TRAJECTORY=3)
-        mesh=object()
-        for robot in ("robot1","robot2","robot3"):
-            window=SimpleNamespace(current_mesh=mesh,selected_robot=robot,active_stage=3,
-                robot_settings={},world_robot_settings={},_atx_handoff=dict(mesh=mesh,robot=robot,
-                    side_groups={1},manual_side_groups={1},catalogue={"manual_controls":True},
-                    robot_settings={},world_settings={},availability={1:{"best_pass_count":3}}))
-            self.assertTrue(availability(window))
-            window._atx_handoff["applied_groups"]={1}
-            self.assertFalse(availability(window))
+    def test_route_page_keeps_atxx_without_standalone_actions(self):
+        source=(ROOT/"app/main_window.py").read_text()
+        tree=ast.parse(source)
+        attributes={n.attr for n in ast.walk(tree) if isinstance(n,ast.Attribute)}
+        for name in ("station_f6_button","integrated_f6_button","optimize_side_surface_button",
+                     "_confirm_manual_side_optimization","_optimize_side_surface"):
+            self.assertNotIn(name,attributes)
+        self.assertNotIn('setShortcut("F6")',source)
+        self.assertNotIn("generate assigned area",source.lower())
+        self.assertNotIn("optimize side surface",source.lower())
+        for name in ("_generate_atxx","_atxx_completed","_start_side_scope",
+                     "standard_waypoints_button","atx_button","side_compensated_preview_button"):
+            self.assertIn(name,attributes)
+        self.assertIn("from core.atxx import generate",source)
 
     def test_atx_selection_uses_pose_runtime_not_motion_limits(self):
         pending=handler("app/main.py","_selection_pending")

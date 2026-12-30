@@ -2371,17 +2371,6 @@ class MainWindow(QMainWindow):
         self.import_route_csv_button.hide()
         action_layout.addWidget(self.import_route_csv_button)
 
-        self.station_f6_button = QPushButton("F6 · GENERATE ASSIGNED AREA")
-        self.station_f6_button.setShortcut("F6")
-        self.station_f6_button.setToolTip("Plan all manually assigned surfaces for the selected station. Simulation only.")
-        self.station_f6_button.clicked.connect(self._generate_station_f6)
-        self.station_f6_button.hide()
-        action_layout.addWidget(self.station_f6_button)
-        self.integrated_f6_button = QPushButton("INTEGRATED F6 · ONE ROBOT")
-        self.integrated_f6_button.setToolTip("Optimize any assigned combination of Flange, Hole, Large Opening and Side. Simulation only.")
-        self.integrated_f6_button.clicked.connect(lambda: self._generate_station_f6(integrated=True))
-        self.integrated_f6_button.hide()
-        action_layout.addWidget(self.integrated_f6_button)
         self.standard_waypoints_button = QPushButton("GENERATE STANDARD WAYPOINTS")
         self.standard_waypoints_button.setObjectName("SecondaryButton")
         self.standard_waypoints_button.setToolTip("Generate and screen standard painting waypoints for Robot 1, 2 or 3.")
@@ -2394,13 +2383,6 @@ class MainWindow(QMainWindow):
         self.atx_button.clicked.connect(self._choose_atx_method)
         self.atx_button.hide()
         action_layout.addWidget(self.atx_button)
-        self.optimize_side_surface_button=QPushButton("OPTIMIZE SIDE SURFACE")
-        self.optimize_side_surface_button.setObjectName("SecondaryButton")
-        self.optimize_side_surface_button.setToolTip("Connect checked ATX side-surface samples into vertical strokes without rerunning IK.")
-        self.optimize_side_surface_button.clicked.connect(self._optimize_side_surface)
-        self.optimize_side_surface_button.setEnabled(False)
-        self.optimize_side_surface_button.hide()
-        action_layout.addWidget(self.optimize_side_surface_button)
         self.side_compensated_preview_button=QPushButton("SHOW COMPENSATED SIDE BASELINE")
         self.side_compensated_preview_button.setObjectName("SecondaryButton")
         self.side_compensated_preview_button.setCheckable(True)
@@ -3445,7 +3427,6 @@ class MainWindow(QMainWindow):
         self.painting_area_assignments=updated
         self.stage_completed[STAGE_SURFACE_IDENTIFICATION]=False
         self._atx_handoff=None
-        self._side_optimization_handoff=None
         self._manual_atx_mesh=None
         self._save_painting_areas()
         self._refresh_patch_progress()
@@ -3993,7 +3974,6 @@ class MainWindow(QMainWindow):
     def _reset_downstream_results(self):
         self._manual_atx_mesh=None
         self._atx_handoff=None
-        self._side_optimization_handoff=None
         self._conveyor_export_requested = False
         self._conveyor_export_state = None
         self.current_stage1_result = None
@@ -4785,11 +4765,6 @@ class MainWindow(QMainWindow):
             route_page and (recording or atx_pending) and not self._operation_running
         )
         self.import_route_csv_button.setVisible(route_page)
-        self.station_f6_button.setVisible(route_page)
-        self.station_f6_button.setEnabled(route_page and not self._operation_running
-            and self._stage_available(STAGE_SPRAY_TRAJECTORY))
-        self.integrated_f6_button.setVisible(route_page)
-        self.integrated_f6_button.setEnabled(self.station_f6_button.isEnabled())
         self.standard_waypoints_button.setVisible(route_page)
         self.atx_button.setVisible(route_page and self.selected_robot in ("robot1","robot2","robot3"))
         manual_atx=(getattr(self,"_manual_atx_mesh",None) is self.current_mesh
@@ -4803,17 +4778,6 @@ class MainWindow(QMainWindow):
         self.side_compensated_preview_button.setEnabled(not self._operation_running and has_side)
         self.side_virtual_preview_button.setVisible(route_page and self.selected_robot in ("robot1","robot2","robot3") and has_side)
         self.side_virtual_preview_button.setEnabled(not self._operation_running and has_side)
-        self.optimize_side_surface_button.setVisible(route_page and self.selected_robot in ("robot1","robot2","robot3"))
-        self.optimize_side_surface_button.setEnabled(route_page and not self._operation_running
-            and self._side_optimization_available())
-        handoff=getattr(self,"_atx_handoff",None) or {}
-        if handoff.get("side_groups",set()) & handoff.get("applied_groups",set()):
-            self.optimize_side_surface_button.setToolTip(
-                "Optimize or replace existing side groups. A saved route is replaced only after explicit confirmation and fresh CAD validation.")
-        else:
-            self.optimize_side_surface_button.setToolTip(
-                "Optimize manual ATX controls as continuous vertical side strokes (optional)." if handoff.get("manual_side_groups")
-                else "Connect checked ATX side-surface samples into vertical strokes without rerunning IK.")
         self.merge_at4_button.setVisible(route_page and self.selected_robot in ("robot1","robot2","robot3"))
         self.merge_at4_button.setEnabled(route_page and self.selected_robot in ("robot1","robot2","robot3")
             and not self._operation_running)
@@ -7517,7 +7481,7 @@ class MainWindow(QMainWindow):
                     return
                 if atxx:
                     mask=target_allowed & np.isin(labels,list(dialog.selected()))
-                    return self._generate_station_f6(atxx_mask=mask, bore_views=dialog.selected_hole_entry_views(),
+                    return self._generate_atxx(atxx_mask=mask, bore_views=dialog.selected_hole_entry_views(),
                                                      opening_views=dialog.opening_views)
                 return self._start_side_scope(vertices,faces,labels,target_allowed,dialog.selected(),
                     dialog.selected_methods(),product,robot,**dialog.f6_options)
@@ -7528,8 +7492,10 @@ class MainWindow(QMainWindow):
             profile["spray_cone_angle_deg"]=float(footprint["included_angle_deg"])
             maximum=float(self.robot_settings["painting_speed_mm_s"])
             minimum=float(self.robot_settings["at2_min_paint_speed_mm_s"])
+            context=(vertices,faces,labels,allowed,profile,
+                float(self.robot_settings["waypoint_spacing_mm"]),fixed_x_tilt_limit(self.robot_settings))
             self._atx_snapshot=(self.current_mesh,vertices,faces,product,camera,
-                copy.deepcopy(self.world_robot_settings),copy.deepcopy(self.robot_settings),copy.deepcopy(profile))
+                copy.deepcopy(self.world_robot_settings),copy.deepcopy(self.robot_settings),copy.deepcopy(profile),context)
             self._atx_stop=threading.Event()
             self._atx_handoff=None
             self._start_operation_ui("ANALYSE TRAJECTORY X")
@@ -7539,14 +7505,12 @@ class MainWindow(QMainWindow):
             self._atx_progress.show()
             from core.trajectory_x_pose import generate_and_scan
             from core.ui_analysis_preparation import prepare_atx_report
-            context=(vertices,faces,labels,allowed,profile,
-                float(self.robot_settings["waypoint_spacing_mm"]),fixed_x_tilt_limit(self.robot_settings))
             worker=OperationWorker(prepare_atx_report,generate_and_scan,context,vertices,faces,labels,allowed,selected,profile,
                 float(self.robot_settings["waypoint_spacing_mm"]),product,robot,motion,
                 self._atx_stop,directory=self.project_root.parent/"reachability",
                 surface_groups=surface_groups,methods=methods,hole_entry_views=hole_entry_views,side_view=side_view,side_pattern=side_pattern,
                 tilt_deg=fixed_x_tilt_limit(self.robot_settings),
-                progress_callback=lambda line:self._worker.progress.emit(line),
+                report_cancel=self._atx_stop, progress_callback=lambda line:self._worker.progress.emit(line),
                 preview_callback=lambda poses:worker.preview.emit(poses),
                 manual_records=manual_records,manual_factor=factor,robot_name=self.selected_robot,
                 side_speed_bounds=(minimum,maximum,float(self.robot_settings["at2_max_paint_speed_mm_s"])))
@@ -7637,7 +7601,6 @@ class MainWindow(QMainWindow):
             self._atx_failed("MoveIt verification cancelled.")
 
     def _atx_failed(self,message):
-        self._side_optimization_handoff=None
         event=getattr(self,"_atx_stop",None)
         progress=getattr(self,"_atx_progress",None)
         self._close_atx_scan_preview()
@@ -7659,7 +7622,7 @@ class MainWindow(QMainWindow):
         self._finish_operation_ui(True)
         if event.is_set():
             return
-        mesh,vertices,faces,product,camera,world_settings,robot_settings,profile=self._atx_snapshot
+        mesh,vertices,faces,product,camera,world_settings,robot_settings,profile,context=self._atx_snapshot
         current_profile=dict(self._get_current_spray_parameters()["sprayer_profile"])
         footprint=_calculate_spray_footprint(current_profile,float(current_profile["standoff_mm"]))
         current_profile["spray_cone_angle_deg"]=float(footprint["included_angle_deg"])
@@ -7672,7 +7635,7 @@ class MainWindow(QMainWindow):
         try:
             result,selection,availability,signature=result
             from ui.trajectory_x_report import ATXPoseReport
-            from core.atx_side_surface import side_group_ids,manual_side_group_ids
+            from core.atx_side_surface import side_group_ids
             if result.get("robot_name","robot1")!=self.selected_robot:
                 raise ValueError("ATX result belongs to a different robot")
             output=result.pop("_auto_side_output",None)
@@ -7689,16 +7652,12 @@ class MainWindow(QMainWindow):
                             "\n".join(map(str,files)))
                     except (ValueError,OSError) as exc:
                         QMessageBox.warning(self,"F AUTO SIDE · export failed",str(exc))
-            manual_side_groups=manual_side_group_ids(result)
-            side_groups=side_group_ids(result)|manual_side_groups
             self._atx_handoff=dict(robot=self.selected_robot,routes=selection["groups"],failures=selection["failed_groups"],
-                catalogue=result if side_groups else None, availability=availability if side_groups else None,
-                side_groups=side_groups,manual_side_groups=manual_side_groups,side_optimized=False,applied_groups=set(),selected_windows={},
-                preview=(vertices,faces,camera) if side_groups else None,
+                side_groups=side_group_ids(result),applied_groups=set(),
                 mesh=mesh,product=product.copy(),world_settings=copy.deepcopy(world_settings),
                 robot_settings=copy.deepcopy(robot_settings),signature=signature)
             dialog=ATXPoseReport(vertices,faces,product,camera,result,self,prepared=selection,
-                                 availability=availability,optimize_side=False)
+                                 availability=availability,side_context=context)
             dialog.exec()
             # Closing an unchecked X edit cannot silently restore the
             # previous recommended range through the main Finish button.
@@ -7709,14 +7668,9 @@ class MainWindow(QMainWindow):
                 return
             # Both live analysis and loaded JSON use the same selected
             # interval and common-pose subset, not the original ranking.
-            self._atx_handoff["selected_windows"]=dict(dialog._selected_windows)
             self._atx_handoff["routes"]=list(dialog.routes)
             self._atx_handoff["failures"]=list(dialog.failed_groups)
-            if manual_side_groups and self._side_optimization_available() and self._confirm_manual_side_optimization():
-                # Let the ATX worker completion signal finish before starting
-                # a new worker from this modal report callback.
-                QTimer.singleShot(0,lambda:self._optimize_side_surface(manual_confirmed=True))
-            elif dialog.selected_routes:
+            if dialog.selected_routes:
                 self._commit_atx_handoff(dialog.selected_routes,confirmed=True)
             self._refresh_workflow_ui()
             return
@@ -7757,8 +7711,10 @@ class MainWindow(QMainWindow):
             profile=dict(self._get_current_spray_parameters()["sprayer_profile"])
             footprint=_calculate_spray_footprint(profile,float(profile["standoff_mm"]))
             profile["spray_cone_angle_deg"]=float(footprint["included_angle_deg"])
+            context=(vertices,faces,labels,allowed,profile,
+                float(self.robot_settings["waypoint_spacing_mm"]),fixed_x_tilt_limit(self.robot_settings))
             self._atx_snapshot=(self.current_mesh,vertices,faces,product,camera,
-                copy.deepcopy(self.world_robot_settings),copy.deepcopy(self.robot_settings),copy.deepcopy(profile))
+                copy.deepcopy(self.world_robot_settings),copy.deepcopy(self.robot_settings),copy.deepcopy(profile),context)
             self._atx_stop=threading.Event()
             self._atx_handoff=None
             self._start_operation_ui("LOAD ATX RESULT")
@@ -7767,15 +7723,13 @@ class MainWindow(QMainWindow):
             self._atx_progress.stage.setText("Checking saved catalogue and CAD compatibility (no IK)…")
             self._atx_progress.show()
             from core.ui_analysis_preparation import prepare_atx_report
-            context=(vertices,faces,labels,allowed,profile,
-                float(self.robot_settings["waypoint_spacing_mm"]),fixed_x_tilt_limit(self.robot_settings))
             worker=OperationWorker(prepare_atx_report,load_catalogue,context,path,vertices,faces,labels,allowed,profile,
                 float(self.robot_settings["waypoint_spacing_mm"]),product,robot,motion,self._atx_stop,
                 tilt_deg=fixed_x_tilt_limit(self.robot_settings),robot_name=self.selected_robot,
                 legacy_allowed=full_allowed,
                 side_speed_bounds=(float(self.robot_settings["at2_min_paint_speed_mm_s"]),
                     float(self.robot_settings["painting_speed_mm_s"]),float(self.robot_settings["at2_max_paint_speed_mm_s"])),
-                progress_callback=lambda line:self._worker.progress.emit(line))
+                report_cancel=self._atx_stop, progress_callback=lambda line:self._worker.progress.emit(line))
             worker.progress.connect(self._atx_progress.update_progress)
             worker.succeeded.connect(self._atx_completed)
             worker.failed.connect(self._atx_failed)
@@ -7793,132 +7747,6 @@ class MainWindow(QMainWindow):
                 motion["workspace_conveyor_speed_mm_s"]/1000.,virtual=self.side_virtual_preview_button.isChecked())
         except Exception as exc:
             QMessageBox.warning(self,"Side baseline preview",str(exc))
-
-    def _side_optimization_available(self):
-        handoff=getattr(self,"_atx_handoff",None)
-        if (not handoff or handoff["mesh"] is not self.current_mesh
-                or self.selected_robot not in ("robot1","robot2","robot3") or handoff.get("robot","robot1")!=self.selected_robot or self.active_stage!=STAGE_SPRAY_TRAJECTORY
-                or not handoff.get("side_groups") or handoff.get("catalogue") is None
-                or handoff["robot_settings"]!=self.robot_settings
-                ):
-            return False
-        # X can change after a group is applied, but all other settings must
-        # remain compatible with the retained catalogue.
-        return (all(handoff["world_settings"].get(k)==v
-                    for k,v in self.world_robot_settings.items() if k!="product_world")
-                and bool(handoff["side_groups"]))
-
-    def _confirm_manual_side_optimization(self):
-        return QMessageBox.question(self,"Optimize manual ATX drawing?",
-            "Apply the continuous side-surface optimiser to the manually drawn ATX waypoints? "
-            "It may reorder controls and compensate nozzle positions for the conveyor, retaining original targets. "
-            "AT2 and AT4 still validate the proposed route. Choose No to keep the original manual order.",
-            QMessageBox.Yes|QMessageBox.No,QMessageBox.No)==QMessageBox.Yes
-
-    def _optimize_side_surface(self,*,manual_confirmed=False):
-        if self._operation_running or not self._side_optimization_available():
-            return
-        handoff=self._atx_handoff
-        try:
-            self._validate_atx_handoff(handoff)
-            catalogue=handoff["catalogue"]
-            if handoff.get("manual_side_groups"):
-                if not manual_confirmed and not self._confirm_manual_side_optimization():return
-                from core.atx_side_surface import manual_side_catalogue
-                from ui.world_robot_settings import workspace_motion_settings
-                catalogue=manual_side_catalogue(catalogue,workspace_motion_settings(self.world_robot_settings),
-                    (float(self.robot_settings["at2_min_paint_speed_mm_s"]),
-                     float(self.robot_settings["painting_speed_mm_s"]),float(self.robot_settings["at2_max_paint_speed_mm_s"])))
-            # Automatic coverage-first planning: no manual baseline-width
-            # prompt and no saved 20 mm constraint on the selected route.
-            catalogue["_side_schedule"].pop("corridor_mm",None)
-            handoff["optimization_catalogue"]=catalogue
-            windows=dict(handoff["selected_windows"])
-            if handoff.get("manual_side_groups"):
-                # Respect an explicitly confirmed area. Otherwise seed the
-                # optimiser with the positive window already ranked by ATX,
-                # rather than the entire (mostly unreachable) workspace.
-                grid=catalogue["world_x_m"]
-                for route in handoff["routes"]:
-                    gid=route["group"]
-                    if gid in handoff["manual_side_groups"] and gid not in windows and route["start_x_m"]<route["end_x_m"]:
-                        lo=next((i for i,x in enumerate(grid) if abs(x-route["start_x_m"])<=1e-9),None)
-                        hi=next((i for i,x in enumerate(grid) if abs(x-route["end_x_m"])<=1e-9),None)
-                        if lo is not None and hi is not None and lo<hi:windows[gid]=(lo,hi)
-            handoff["optimization_windows"]=windows
-            from core.ui_analysis_preparation import prepare_side_optimization
-            from ui.standard_waypoints_dialog import StandardProgressDialog
-            self._atx_stop=threading.Event()
-            self._start_operation_ui("OPTIMIZE SIDE SURFACE")
-            self._atx_progress=StandardProgressDialog(self._cancel_atx,self)
-            self._atx_progress.setWindowTitle("Optimize side surface — "+self.selected_robot.upper())
-            self._atx_progress.stage.setText("Connecting vertical strokes from existing ATX samples (no IK)…")
-            self._atx_progress.show()
-            vertices,faces,_=handoff["preview"]
-            labels=np.asarray(self.current_stage1_result["patch_labels"],int).copy()
-            allowed=self._robot_paintable_mask(labels,(np.asarray(self.current_stage2_result["face_status_labels"])==FACE_PAINTABLE_CANDIDATE)&(labels>=0))
-            profile=dict(self._get_current_spray_parameters()["sprayer_profile"])
-            profile["spray_cone_angle_deg"]=float(_calculate_spray_footprint(profile,float(profile["standoff_mm"]))["included_angle_deg"])
-            side_context=(vertices.copy(),faces.copy(),labels,allowed,profile,
-                float(self.robot_settings["waypoint_spacing_mm"]),fixed_x_tilt_limit(self.robot_settings))
-            handoff["side_context"]=side_context
-            worker=OperationWorker(prepare_side_optimization,catalogue,handoff["availability"],
-                windows,self._atx_stop,side_context=side_context,
-                progress_callback=lambda line:self._worker.progress.emit(line))
-            worker.progress.connect(self._atx_progress.update_progress)
-            worker.succeeded.connect(self._side_optimization_completed)
-            worker.failed.connect(self._atx_failed)
-            worker.finished.connect(self._on_worker_thread_finished)
-            self._side_optimization_handoff=handoff
-            self._worker=worker
-            worker.start()
-        except Exception as exc:
-            self._atx_failed(str(exc))
-
-    def _side_optimization_completed(self,selection):
-        event=self._atx_stop
-        handoff=self._side_optimization_handoff
-        self._side_optimization_handoff=None
-        self._atx_progress.finish()
-        self._atx_progress=None
-        self._atx_stop=None
-        self._finish_operation_ui(True)
-        if (event.is_set() or handoff is not self._atx_handoff
-                or not self._side_optimization_available()):
-            return
-        try:
-            self._validate_atx_handoff(handoff)
-            from ui.trajectory_x_report import ATXPoseReport
-            vertices,faces,camera=handoff["preview"]
-            catalogue=handoff.get("optimization_catalogue",handoff["catalogue"])
-            side=handoff["side_groups"]
-            excluded=set(map(int,catalogue["surface_groups"].values()))-side
-            dialog=ATXPoseReport(vertices,faces,handoff["product"],camera,catalogue,self,
-                prepared=selection,availability=handoff["availability"],optimize_side=True,
-                selected_windows=handoff.get("optimization_windows",handoff["selected_windows"]),excluded_groups=excluded,side_context=handoff.get("side_context"))
-            dialog.setWindowTitle(self.selected_robot.upper()+" — Optimize side surface (provisional)")
-            dialog.exec()
-            if dialog._window_dirty:
-                self.status_bar.showMessage("Side-surface X area not confirmed. Previous selection retained.",15000)
-                return
-            # Preserve existing Circle, Edge and Hole routes and failures; only
-            # replace the uncommitted side-surface proposal.
-            replaced=(set(r["group"] for r in dialog.routes) if handoff.get("manual_side_groups") else side)
-            handoff["routes"]=[r for r in handoff["routes"] if r["group"] not in replaced]+list(dialog.routes)
-            handoff["routes"].sort(key=lambda r:(r["start_x_m"],r["group"]))
-            handoff["failures"]=[r for r in handoff["failures"] if r["group"] not in side]+list(dialog.failed_groups)
-            handoff["selected_windows"]=dict(dialog._selected_windows)
-            handoff["side_optimized"]=True
-            if dialog.selected_routes:
-                for route in dialog.selected_routes:
-                    if route["group"] in handoff.get("applied_groups",set()):
-                        route["explicit_window"]=True
-                self._commit_atx_handoff(dialog.selected_routes,confirmed=True)
-            self.status_bar.showMessage("Side-surface optimization complete — AT2/AT4 validation required.",15000)
-        except Exception as exc:
-            QMessageBox.warning(self,"Optimize side surface",str(exc))
-        finally:
-            self._refresh_workflow_ui()
 
     def _pending_atx_routes(self):
         handoff=getattr(self,"_atx_handoff",None)
@@ -8107,19 +7935,13 @@ class MainWindow(QMainWindow):
             self.status_bar.showMessage(f"ATX · {len(results)} GROUP(S) SAVED · "
                 f"X={target[0,3]:.6f} m · CAD ROUTE READY · AT2 REQUIRED",15000)
 
-    def _generate_station_f6(self, *, integrated=False, atxx_mask=None, bore_views=None, opening_views=None):
+    def _generate_atxx(self, *, atxx_mask, bore_views=None, opening_views=None):
         if (self._operation_running or self.active_stage != STAGE_SPRAY_TRAJECTORY
                 or self.current_mesh is None or not self._source_unit_ready()):
             return
         robot = self.selected_robot
         try:
-            atxx = atxx_mask is not None
-            if atxx:
-                from core.atxx import generate
-            elif integrated:
-                from core.integrated_f6 import generate
-            else:
-                from core.f6_station import generate
+            from core.atxx import generate
             from ui.f6_progress_dialog import F6ParallelProgressDialog
             from ui.world_robot_settings import _pose_matrix, workspace_motion_settings
             if robot not in ("robot1","robot2","robot3"):
@@ -8129,8 +7951,7 @@ class MainWindow(QMainWindow):
             labels = np.array(self.current_stage1_result["patch_labels"],int)
             allowed = np.asarray(self.current_stage2_result["face_status_labels"]) == FACE_PAINTABLE_CANDIDATE
             mask = self._robot_paintable_mask(labels, allowed & (labels>=0), f6=True)
-            if atxx:
-                mask = mask & atxx_mask
+            mask = mask & atxx_mask
             if not mask.any():
                 raise ValueError(f"No paintable surfaces assigned to {robot}.")
             profile = dict(self._get_current_spray_parameters()["sprayer_profile"])
@@ -8148,36 +7969,34 @@ class MainWindow(QMainWindow):
             parent = Path(self.result_manager.part_dir(self.current_stl_path))
             parent.mkdir(parents=True,exist_ok=True)
             self._standard_cancel_event = threading.Event()
-            if atxx:
-                from ui.atxx_files import InspectionFiles
-                from core.flange_back import rear_ids
-                by_id = {int(i):ctx["methods"].get(str(i)) for i in np.unique(labels[mask])}
-                fronts = [i for i,k in by_id.items() if k=="flange"]
-                for i in rear_ids(ctx["vertices"],ctx["faces"],labels,fronts):
-                    by_id[i] = "visible_side"
-                picker = InspectionFiles(set(by_id.values()), self)
-                if picker.exec()!=QDialog.Accepted:
-                    self._standard_cancel_event = None
-                    picker.deleteLater()
-                    return
-                ctx["atxx_files"] = dict(picker.files)
-                ctx["atxx_relocate"] = picker.relocate.isChecked()
+            from ui.atxx_files import InspectionFiles
+            from core.flange_back import rear_ids
+            by_id = {int(i):ctx["methods"].get(str(i)) for i in np.unique(labels[mask])}
+            fronts = [i for i,k in by_id.items() if k=="flange"]
+            for i in rear_ids(ctx["vertices"],ctx["faces"],labels,fronts):
+                by_id[i] = "visible_side"
+            picker = InspectionFiles(set(by_id.values()), self)
+            if picker.exec()!=QDialog.Accepted:
+                self._standard_cancel_event = None
                 picker.deleteLater()
-                ctx["bore_views"] = bore_views
-                ctx["opening_views"] = opening_views or {}
-            self._start_operation_ui(f"{robot.upper()} · ATXX" if atxx else f"{robot.upper()} · F6 ASSIGNED AREA")
+                return
+            ctx["atxx_files"] = dict(picker.files)
+            ctx["atxx_relocate"] = picker.relocate.isChecked()
+            picker.deleteLater()
+            ctx["bore_views"] = bore_views
+            ctx["opening_views"] = opening_views or {}
+            self._start_operation_ui(f"{robot.upper()} · ATXX")
             self.viewer.setEnabled(False)
             self.stop_standard_waypoints_button.setEnabled(True)
             self.stop_standard_waypoints_button.show()
             self._standard_progress_dialog = F6ParallelProgressDialog(
-                self._cancel_standard_waypoints, self, robot=robot, integrated=integrated)
-            if atxx:
-                self._standard_progress_dialog.setWindowTitle(f"{robot.upper()} · ATXX · Simulation")
+                self._cancel_standard_waypoints, self, robot=robot)
+            self._standard_progress_dialog.setWindowTitle(f"{robot.upper()} · ATXX · Simulation")
             self._standard_progress_dialog.show()
             worker = OperationWorker(generate,ctx,robot,mask,parent,self._standard_cancel_event,
                                      lambda line:worker.progress.emit(line))
             worker.progress.connect(self._standard_progress_dialog.update_progress)
-            worker.succeeded.connect(self._station_f6_completed)
+            worker.succeeded.connect(self._atxx_completed)
             worker.failed.connect(self._standard_waypoints_failed)
             worker.finished.connect(self._on_worker_thread_finished)
             self._worker = worker
@@ -8187,11 +8006,9 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             self._standard_waypoints_failed(str(exc))
 
-    def _station_f6_completed(self, result):
+    def _atxx_completed(self, result):
         generation_time_s = self._take_f6_generation_time()
-        folder, plan = result[:2]
-        dialog = getattr(self, "_standard_progress_dialog", None)
-        group_times = dialog.group_summary() if dialog is not None and hasattr(dialog, "group_summary") else ""
+        folder, plan, ctx, data = result
         self._finish_standard_progress()
         self.stop_standard_waypoints_button.hide()
         self.viewer.setEnabled(True)
@@ -8199,47 +8016,31 @@ class MainWindow(QMainWindow):
         self._finish_operation_ui(True)
         lines = [f"{c['method']} {c['patches']}  X {c['start_mm']:.1f} → {c['end_mm']:.1f} mm  {c['seconds']:.3f} s"
                  for c in plan]
-        summary = "\n".join(lines)
-        if len(result)==4:
-            ctx, data = result[2:]
-            if generation_time_s is not None and isinstance(data, dict):
-                data = dict(data)
-                data["generation_time_s"] = generation_time_s
-            from ui.flange_result_dashboard import FlangeResultDashboard
-            window = QDialog(self)
-            window.setWindowTitle(f"ATXX · {plan[0]['robot']} · Simulation only")
-            layout = QVBoxLayout(window)
-            info = QLabel("  →  ".join(lines))
-            info.setWordWrap(True)
-            layout.addWidget(info)
-            fixed = [f"{c['method']} · {c['inspection']} · {c['mean_mm_s']:.2f} mm/s"
-                     for c in plan if "inspection" in c]
-            if fixed:
-                layout.addWidget(QLabel("Fixed NPZ   " + "   |   ".join(fixed)))
-            panel = FlangeResultDashboard(ctx, data, window)
-            layout.addWidget(panel, 1)
-            output = QLabel(f"CSV + joint JSON + NPZ · {folder}")
-            output.setTextInteractionFlags(Qt.TextSelectableByMouse)
-            layout.addWidget(output)
-            window.resize(1450, 900)
-            try:
-                window.exec()
-            finally:
-                panel.plot.close()
-                window.deleteLater()
-            return
-        if plan and "mean_mm_s" in plan[0]:
-            from core.integrated_f6 import NAMES
-            order = " → ".join(NAMES[c["method"]] for c in plan)
-            total = (plan[-1]["end_mm"]-plan[0]["start_mm"])/plan[0]["speed"]
-            gap = total-sum(c["seconds"] for c in plan)
-            checks = "AT2–AT4, AT5 and replay import" if len(plan)>1 else "AT2–AT4 and replay import"
-            summary = (f"Integrated F6 · {order}\n{total:.3f} s total · {gap:.3f} s spray off between methods"
-                       f"\n{checks} passed · sampled simulation only\n" + summary)
-        if group_times:
-            summary += "\n\nGroup compute times\n" + group_times
-        QMessageBox.information(self,"F6 · Simulation completed",
-            summary+f"\n\nCSV + joint JSON + NPZ\n{folder}\nSimulation only. No controller commands.")
+        if generation_time_s is not None and isinstance(data, dict):
+            data = dict(data)
+            data["generation_time_s"] = generation_time_s
+        from ui.flange_result_dashboard import FlangeResultDashboard
+        window = QDialog(self)
+        window.setWindowTitle(f"ATXX · {plan[0]['robot']} · Simulation only")
+        layout = QVBoxLayout(window)
+        info = QLabel("  →  ".join(lines))
+        info.setWordWrap(True)
+        layout.addWidget(info)
+        fixed = [f"{c['method']} · {c['inspection']} · {c['mean_mm_s']:.2f} mm/s"
+                 for c in plan if "inspection" in c]
+        if fixed:
+            layout.addWidget(QLabel("Fixed NPZ   " + "   |   ".join(fixed)))
+        panel = FlangeResultDashboard(ctx, data, window)
+        layout.addWidget(panel, 1)
+        output = QLabel(f"CSV + joint JSON + NPZ · {folder}")
+        output.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        layout.addWidget(output)
+        window.resize(1450, 900)
+        try:
+            window.exec()
+        finally:
+            panel.plot.close()
+            window.deleteLater()
 
     def _generate_standard_waypoints(self):
         """Select approved patches with editable surface groups at the configured pose."""
@@ -8293,7 +8094,7 @@ class MainWindow(QMainWindow):
             from core.flange_back import rear_ids
             rear=rear_ids(vertices,faces,labels,selected)
             if rear and rear!=set(selected):
-                raise ValueError("Select fronts and backs separately or use Generate Assigned Area to plan both groups.")
+                raise ValueError("Select fronts and backs separately or use ATXX to plan both groups.")
             if rear:
                 flange=False
                 methods=dict.fromkeys(selected,"visible_side")
@@ -9138,7 +8939,7 @@ class MainWindow(QMainWindow):
                 repeat_layout.addWidget(repeat_spin)
                 if side is not None:
                     repeat_label.setText("FIXED")
-                    repeat_spin.setToolTip("Side strokes have fixed ATX conveyor slots; rerun optimization for more passes.")
+                    repeat_spin.setToolTip("Side strokes have fixed ATX conveyor slots; rerun ATX for more passes.")
                 row_layout.addLayout(repeat_layout)
 
                 delete_button = QPushButton()
@@ -9598,7 +9399,7 @@ class MainWindow(QMainWindow):
             planned={r["group"] for r in handoff["routes"]} if not self._atx_applied_for_finish() else set()
             missing=handoff["side_groups"]-handoff.get("applied_groups",set())-planned
             if missing and QMessageBox.question(self,"Unapplied side surfaces",
-                "Some side surfaces are not applied. Use OPTIMIZE SIDE SURFACE and apply their routes first, "
+                "Some side surfaces are not applied. Review and apply their routes in Analyse Trajectory X first, "
                 "or finish only the currently selected groups. Finish without these side surfaces?",
                 QMessageBox.Yes|QMessageBox.No,QMessageBox.No)!=QMessageBox.Yes:
                 return

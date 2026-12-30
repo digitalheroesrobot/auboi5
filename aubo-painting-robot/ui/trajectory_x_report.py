@@ -179,9 +179,6 @@ class ATXPoseReport(QDialog):
                 "Apply ATX groups to materialize and CAD-check their routes automatically. "
                 "ATX uses the exact calculated length / assigned time. "
                 "Speeds above the configured maximum are rejected; AT2 and AT4 must still pass the proposed speed.")
-            if self._side_groups and not self._optimize_side:
-                summary.setText(summary.text()+"\nSide surfaces: choose an X area, close this report, "
-                    "then click OPTIMIZE SIDE SURFACE to build connected vertical strokes.")
             if self.failed_groups:
                 summary.setText(summary.text()+"\n"+"\n".join(
                     f"Group {r['group']}: {r['reason']}" for r in self.failed_groups))
@@ -379,11 +376,11 @@ class ATXPoseReport(QDialog):
                 index=next(i for i,r in enumerate(self.routes) if r["group"]==gid)
                 self.route_choice.setCurrentIndex(index)
         elif deferred:
-            self.window_info.setText("Side surface — X area retained for OPTIMIZE SIDE SURFACE. "
+            self.window_info.setText("Side surface — X area retained. "
                                      "No connected route has been generated yet.")
             self.graph.plot.set_window(grid[chosen[0]],grid[chosen[1]])
         elif excluded:
-            self.window_info.setText("This group is not part of side-surface optimization; its area is unchanged.")
+            self.window_info.setText("This group is outside the selection. Its area is unchanged.")
             self.graph.plot.set_window(grid[chosen[0]],grid[chosen[1]])
         else:
             reason=next((r["reason"] for r in self.failed_groups if r["group"]==gid),"No available route for this group.")

@@ -208,7 +208,7 @@ def group_speed_bounds(rows,minimum,maximum,*,start_x,conveyor_mm_s,source_mm_fa
             raise ValueError("ATX selected start X changed; reapply the selected area.")
         return preferred,preferred
     if any("_atx_side_corridor_mm" in r for r in rows):
-        raise ValueError("Legacy side-surface speed; rerun Optimize Side Surface and apply the route.")
+        raise ValueError("Legacy side-surface speed; rerun Analyse Trajectory X and apply the route.")
     explicit=any(SELECTED_START_FIELD in r for r in rows)
     if explicit:
         if not all(SELECTED_START_FIELD in r and math.isclose(float(r[SELECTED_START_FIELD]),start_x,abs_tol=1e-9,rel_tol=0) for r in rows):
@@ -272,7 +272,7 @@ def select_sampled_groups(catalogue, *, availability=None, selected_windows=None
 
     Regular modes use catalogue arithmetic only. The optional side context
     enables CAD-checked cross-guide connections; no new IK is performed.
-    UI scans defer side scheduling until the explicit optimization action.
+    Side strokes reserve time around regular groups in the same report.
     An isolated terminal station may retain controls for stationary AT2.
     It does not establish a moving availability window. Explicit selected
     windows use inclusive station indices and never fall back to ranking.
@@ -824,15 +824,15 @@ def finish_sparse_groups(records,vertices,faces,labels,allowed,profile,spacing,t
             if route.get("continuous_only") and (route.get("preview_only") or len(side_parts)!=1 or
                     not math.isclose(side_parts[0]["start_x_m"],route["start_x_m"],abs_tol=1e-9,rel_tol=0) or
                     not math.isclose(side_parts[0]["end_x_m"],route["end_x_m"],abs_tol=1e-9,rel_tol=0)):
-                raise ValueError("Side-surface group requires one full-window spray-on run; optimize again.")
+                raise ValueError("Side-surface group requires one full-window spray-on run; rerun ATX.")
             if route.get("explicit_window") and not math.isclose(side_parts[0]["start_x_m"],route["start_x_m"],abs_tol=1e-9,rel_tol=0):
-                raise ValueError("First side stroke must start at the selected X; reoptimize.")
+                raise ValueError("First side stroke must start at the selected X; rerun ATX.")
             # Separate vertical strokes are already scheduled, not one
             # disconnected spray-on path. Recover each exact checked guide.
             if not all(v=="side_surface" for v in route["surface_methods"].values()):
                 raise ValueError("Invalid side-surface route provenance.")
             if route.get("continuous_only") and not side_parts[0].get("fixed_baseline"):
-                raise ValueError("Side route needs the fixed-baseline optimiser; optimize again.")
+                raise ValueError("Side route needs the fixed-baseline optimiser; rerun ATX.")
             strokes=[]; cross_search=None
             for part in side_parts:
                 if "connected_points" in part:
@@ -859,7 +859,7 @@ def finish_sparse_groups(records,vertices,faces,labels,allowed,profile,spacing,t
                         audit_fixed_baseline(part,points,cross_search,profile,actor,conveyor)
                         if (not math.isclose(part["fixed_baseline"]["half_width_mm"],route["side_baseline"]["corridor_mm"],abs_tol=1e-9)
                                 or not math.isclose(part["fixed_baseline"]["world_x_m"],route["side_baseline"]["world_x_m"],abs_tol=1e-9)):
-                            raise ValueError("Fixed-baseline corridor changed; optimize again.")
+                            raise ValueError("Fixed-baseline corridor changed; rerun ATX.")
                     for p,ref in zip(points,references):
                         ids=p.get("atx_pose_ids",[])
                         for i in ids:

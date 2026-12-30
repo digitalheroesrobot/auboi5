@@ -97,32 +97,28 @@ class SideTests(unittest.TestCase):
             self.assertAlmostEqual(group[0]["_atx_target_speed_mm_s"],part["speed_mm_s"])
             self.assertTrue(all(r["spray_on"] for r in group))
 
-    def test_explicit_optimizer_only_after_atx_report(self):
+    def test_report_builds_side_routes_with_selected_window(self):
         import threading
-        from core.ui_analysis_preparation import prepare_atx_report,prepare_side_optimization
+        from core.ui_analysis_preparation import prepare_atx_report
         context=(*self.mesh,self.profile,5.,45.)
         progress=lambda _:None
-        with patch("core.atx_side_surface.select_side_groups",side_effect=AssertionError("premature optimization")):
-            catalogue,selection,availability,signature=prepare_atx_report(
-                lambda **kw:self.cat,context,progress_callback=progress)
+        self.cat["selected_x_windows"]={"1":[6,11]}
+        before=copy.deepcopy(self.cat["stations"])
+        catalogue,selection,availability,signature=prepare_atx_report(
+            lambda **kw:self.cat,context,progress_callback=progress)
         self.assertIs(catalogue,self.cat)
-        self.assertEqual(selection,dict(groups=[],failed_groups=[]))
         self.assertGreater(availability[1]["best_pass_count"],0)
-        before=copy.deepcopy(catalogue["stations"])
-        selection=prepare_side_optimization(catalogue,availability,{1:(6,11)},
-                                            threading.Event(),progress_callback=progress)
         self.assertEqual(selection["groups"][0]["covered_pose_ids"],[4,5,6])
         self.assertEqual(catalogue["stations"],before)
         stopped=threading.Event();stopped.set()
         with self.assertRaisesRegex(RuntimeError,"cancelled"):
-            prepare_side_optimization(catalogue,availability,{},stopped,progress_callback=progress)
+            prepare_atx_report(lambda **kw:self.cat,context,report_cancel=stopped,progress_callback=progress)
 
-    def test_deferred_mixed_report_keeps_regular_group_selection(self):
-        import threading
-        from core.ui_analysis_preparation import prepare_atx_report,prepare_side_optimization
+    def test_mixed_report_keeps_regular_group_selection(self):
+        from core.ui_analysis_preparation import prepare_atx_report
         c=copy.deepcopy(self.cat)
         # Independent regular group added to the same catalogue, beyond the
-        # last side guide's window. The explicit optimizer may not modify it.
+        # last side guide's window. Side scheduling must preserve it.
         c["surface_groups"]["2"]=2;c["surface_methods"]["2"]="circular"
         c["selected_surface_ids"].append(2);c["selected_group_ids"].append(2)
         for p in c["poses"][:2]:
@@ -132,10 +128,16 @@ class SideTests(unittest.TestCase):
             st["checked_ids"]+=[9,10];st["solutions"] += [dict(pose_index=9),dict(pose_index=10)]
             st["reach_bound_count"]+=2;c["reach_bound_counts"][st["index"]]+=2
         progress=lambda _:None
-        _,initial,availability,_=prepare_atx_report(lambda **kw:c,
+        initial=select_sampled_groups(c,optimize_side=False)
+        # A failed side connection must leave the other group available.
+        _,blocked,_,_=prepare_atx_report(lambda **kw:c,
             (*self.mesh,self.profile,5.,45.),progress_callback=progress)
-        self.assertEqual([r["group"] for r in initial["groups"]],[2])
-        after=prepare_side_optimization(c,availability,{},threading.Event(),progress_callback=progress)
+        self.assertEqual([r["group"] for r in blocked["groups"]],[2])
+        self.assertEqual([r["group"] for r in blocked["failed_groups"]],[1])
+        # Selecting a feasible side interval must preserve the other clock.
+        c["selected_x_windows"]={"1":[6,11]}
+        _,after,availability,_=prepare_atx_report(lambda **kw:c,
+            (*self.mesh,self.profile,5.,45.),progress_callback=progress)
         regular=[r for r in after["groups"] if r["group"]==2]
         self.assertEqual(regular[0]["covered_pose_ids"],initial["groups"][0]["covered_pose_ids"])
         self.assertEqual(regular[0]["start_x_m"],initial["groups"][0]["start_x_m"])
@@ -448,11 +450,9 @@ class SideTests(unittest.TestCase):
                         workspace_conveyor_speed_mm_s=30.),threading.Event(),tilt_deg=45.,
                     progress_callback=lambda _:None,side_speed_bounds=(30.,100.,250.))
         self.assertEqual(loaded["_side_schedule"]["preferred"],100.)
-        from core.ui_analysis_preparation import prepare_atx_report,prepare_side_optimization
-        _,initial,availability,_=prepare_atx_report(lambda **kw:loaded,
+        from core.ui_analysis_preparation import prepare_atx_report
+        _,optimized,availability,_=prepare_atx_report(lambda **kw:loaded,
             (*self.mesh,self.profile,5.,45.),progress_callback=lambda _:None)
-        self.assertEqual(initial["groups"],[])
-        optimized=prepare_side_optimization(loaded,availability,{},threading.Event(),progress_callback=lambda _:None)
         self.assertEqual(optimized["groups"][0]["covered_pose_ids"],list(range(1,10)))
         self.assertFalse(optimized["groups"][0]["uncovered_reachable_pose_ids"])
 
