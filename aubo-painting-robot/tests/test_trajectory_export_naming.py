@@ -35,6 +35,23 @@ class TrajectoryExportNamingTests(unittest.TestCase):
             "robot3_side_1.9953_10_0_90.csv",
         )
 
+    def test_configured_rpy_values_take_precedence_over_matrix_decomposition(self):
+        ctx = {
+            "robot": "robot3",
+            "product": build_cad_to_world_transform(
+                [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]
+            ),
+            "product_rpy_deg": (12.34, -5.67, 89.12),
+        }
+        data = {
+            "status": "F_SIDE_SCOPE_ONLY",
+            "trajectory": {"origin_x_mm": np.array([1250.0])},
+        }
+        self.assertEqual(
+            trajectory_export_stem(ctx, data),
+            "robot3_side_1.25_12.34_-5.67_89.12",
+        )
+
     def test_each_inspection_method_gets_a_stable_method_token(self):
         ctx = {
             "robot": "robot2",
