@@ -121,7 +121,7 @@ def opening_views(ctx, mask, selected):
     return result
 
 
-def read_path(filename, kind, ctx, mask, selected, *, recover=False, archive=None):
+def read_path(filename, kind, ctx, mask, selected, *, recover=False, archive=None, other_targets=()):
     with (np.load(filename, allow_pickle=False) if archive is None else nullcontext(archive)) as z:
         def unpack(key):
             return json.loads(str(z[key].item()))
@@ -161,7 +161,11 @@ def read_path(filename, kind, ctx, mask, selected, *, recover=False, archive=Non
             saved = np.unique(samples).astype(np.intp)
             current = ids[area > 0]
             if not np.array_equal(saved, current):
-                if recover and np.intersect1d(saved,current).size and np.setdiff1d(saved,current).size:
+                # Extra triangles alone can simply mean a changed Side selection.
+                # Mixed ownership needs evidence from both active target sets.
+                extra = np.setdiff1d(saved,current)
+                if (recover and len(other_targets) and np.intersect1d(saved,current).size
+                        and np.any(mask[extra] & np.isin(ctx["labels"][extra],list(other_targets)))):
                     raise ValueError("Ambiguous combined Side / Rear Flange archive. Supply separate inspections")
                 def describe(rows):
                     labels = np.unique(ctx["labels"][rows])
@@ -366,7 +370,10 @@ def stage(ctx,mask,work,root,progress):
                     read_seed(name)
                     ctx["atxx_side_seed"]=str(name)
                     raise SideSelectionChanged("unverified Side preview")
-                path=read_path(name,kind,ctx,mask,work[kind][0],recover=True,archive=asset_fields(archive,kind))
+                other = {"visible_side":"rear_flange","rear_flange":"visible_side"}.get(kind)
+                other_targets = work[other][0] if other in work else ()
+                path=read_path(name,kind,ctx,mask,work[kind][0],recover=True,
+                               archive=asset_fields(archive,kind),other_targets=other_targets)
                 np.savez(root/(kind+".seed.npz"),**path)
         except (KeyError,IndexError,TypeError,ValueError,OSError,AttributeError) as exc:
             detail=f"{kind} · {Path(name).name} · NPZ REJECTED · {exc}"

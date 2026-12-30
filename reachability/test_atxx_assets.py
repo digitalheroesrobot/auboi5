@@ -197,3 +197,31 @@ class Assets(TestCase):
         self.assertTrue(fixed["local_repair"])
         np.testing.assert_array_equal(fixed["joints_rad"][[0,-1]],q[[0,-1]])
         saved_solution(fixed["joints_rad"],path,np.eye(4),model,lambda:None)
+
+    def test_saved_dispatch_preserves_method_context_for_all_groups(self):
+        from core.f6_groups import current_method
+        event=Event()
+        event.atxx_path={"met":True}
+        def check(path,*args,kind,ownership):
+            self.assertIs(path,event.atxx_path)
+            self.assertIs(ownership[1],self.mask)
+            self.assertEqual(ownership[2],self.work[kind][0])
+            self.assertEqual(current_method()["group_id"],GROUP[kind])
+            return current_method()["method"]
+        with patch.object(saved,"validate_side",autospec=True,side_effect=check) as validator:
+            for k in GROUP:
+                with self.subTest(method=k):
+                    result=f6_cell.analyse_method(self.ctx,"robot1",self.mask,k,*self.work[k],event,self.log.append)
+                    self.assertEqual(result,k)
+                    self.assertIsNone(current_method())
+            self.assertEqual(validator.call_count,5)
+
+    def test_side_subset_replans_only_changed_group(self):
+        for k in ("flange","hole"):
+            self.write(k)
+        self.write(auto.SIDE,combined=True)
+        self.generate(["flange","hole",auto.SIDE])
+        self.assertEqual(self.jobs[0][:2],(auto.SIDE,auto.original))
+        self.assertTrue(all(fn is auto.imported for _,fn,_ in self.jobs[1:]))
+        self.assertTrue(any("Side target triangles changed" in line for line in self.log))
+        self.assertFalse(any("Ambiguous combined" in line for line in self.log))

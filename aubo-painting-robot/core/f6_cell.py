@@ -49,9 +49,10 @@ def analyse_method(ctx, robot, mask, kind, selected, views, event, progress):
         def stop():
             if event.is_set():
                 raise RuntimeError("ATXX cancelled")
-        return run_method(kind,selected,validate_side,event.atxx_path,ctx["vertices"],ctx["faces"],
+        validate = partial(validate_side, kind=kind, ownership=(ctx["labels"],mask,selected))
+        return run_method(kind,selected,validate,event.atxx_path,ctx["vertices"],ctx["faces"],
                           ctx["profile"],ctx["product"],ctx["bases"][robot],ctx["vertical_config"],
-                          robot,event,stop,progress,kind=kind,ownership=(ctx["labels"],mask,selected))
+                          robot,event,stop,progress)
     if kind == "hole":
         from core.hole_auto import analyse
         analyse = partial(analyse, entry_views=views)
