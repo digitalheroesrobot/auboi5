@@ -294,9 +294,20 @@ def load_inspection_archive(filename):
             cycle = _json_value(archive, "cycle_json", {}) or {}
             passage = _json_value(archive, "passage_json", {}) or {}
             vertical = _json_value(archive, "vertical_json", {}) or {}
-            settings = _json_value(archive, "settings_json", {}) or {}
-            if not all(isinstance(value, dict) for value in (cycle, passage, vertical, settings)):
+            if not all(isinstance(value, dict) for value in (cycle, passage, vertical)):
                 raise ValueError("Saved Side stage metadata is invalid")
+            # Side exports store one setting per spray position, in display order.
+            settings = _json_value(archive, "settings_json", [])
+            if settings is None or settings == {}:
+                settings = []
+            if not isinstance(settings, list):
+                raise ValueError("Saved Side settings_json must be a list")
+            for index, item in enumerate(settings):
+                if (not isinstance(item, dict) or not isinstance(item.get("spray"), list)
+                        or len(item["spray"]) != 3
+                        or not all(type(v) is int or (type(v) is float and np.isfinite(v))
+                                   for v in (item.get("y_mm"), item.get("area_mm2"), *item["spray"]))):
+                    raise ValueError(f"Invalid saved Side setting at settings_json[{index}]")
             if "mask" in cycle:
                 cycle["mask"] = np.asarray(cycle["mask"], dtype=bool)
             elif "timed_hits" in archive.files:
