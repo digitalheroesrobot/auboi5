@@ -32,8 +32,16 @@ def _indexed_profile(path):
     segment_x = 0.5 * (x_positions[:-1] + x_positions[1:]) / 1000.0
     valid = (dt > 1e-9) & np.isfinite(distance) & np.isfinite(segment_x)
     if "paint" in path:
-        paint = path["paint"]
-        valid &= paint[:-1] & paint[1:] & (path["phase"][:-1] == path["phase"][1:])
+        paint = np.asarray(path["paint"], dtype=bool)
+        if paint.shape != (len(points),):
+            return np.empty(0), np.empty(0), np.empty(0, dtype=int)
+        valid &= paint[:-1] & paint[1:]
+        phase = path.get("phase")
+        if phase is not None:
+            phase = np.asarray(phase)
+            if phase.shape != (len(points),):
+                return np.empty(0), np.empty(0), np.empty(0, dtype=int)
+            valid &= phase[:-1] == phase[1:]
     indices = np.flatnonzero(valid)
     speeds = distance[indices] / dt[indices]
     finite = np.isfinite(speeds)
@@ -52,6 +60,56 @@ def trajectory_speed_statistics(path):
     if not len(speeds):
         return None, None, None
     return float(np.min(speeds)), float(np.mean(speeds)), float(np.max(speeds))
+
+
+def _dashboard_coverage(data):
+    """Return display-only coverage samples and areas without changing source data."""
+    empty_points = np.empty((0, 3), dtype=float)
+    empty_owner = np.empty(0, dtype=int)
+    status = data.get("status")
+    if status == "HOLE_INSPECTION" or data.get("coverage_evaluated") is False:
+        return empty_points, empty_owner, 0.0, 0.0, "COVERAGE NOT EVALUATED", False
+
+    if status == "F_SIDE_SCOPE_ONLY":
+        points = np.asarray(data.get("points_mm", []), dtype=float)
+        weights = np.asarray(data.get("weights_mm2", []), dtype=float)
+        auto = data.get("auto") or {}
+        excluded = np.asarray(auto.get("excluded", np.zeros(len(points), dtype=bool)), dtype=bool)
+        if (points.ndim != 2 or points.shape[1] != 3 or weights.shape != (len(points),)
+                or excluded.shape != (len(points),) or not np.isfinite(points).all()
+                or not np.isfinite(weights).all() or np.any(weights < 0)):
+            return empty_points, empty_owner, 0.0, 0.0, "SIDE COVERAGE", False
+        cycle = data.get("cycle") or {}
+        covered = np.asarray(cycle.get("mask", []), dtype=bool)
+        label = "TIMED SIDE COVERAGE"
+        if covered.shape != (len(points),):
+            covered = np.asarray(auto.get("covered", []), dtype=bool)
+            label = "SIDE GEOMETRIC COVERAGE"
+        if covered.shape != (len(points),):
+            return empty_points, empty_owner, 0.0, 0.0, "SIDE COVERAGE", False
+        target = ~excluded
+        target_weights = weights[target]
+        target_covered = covered[target]
+        return (points[target], np.where(target_covered, 0, -1),
+                float(target_weights.sum()), float(target_weights[target_covered].sum()),
+                label, True)
+
+    points = np.asarray(data.get("coverage_surface_mm", []), dtype=float)
+    owners = np.asarray(data.get("coverage_owner_index", []), dtype=int)
+    weights = np.asarray(data.get("coverage_weights_mm2", []), dtype=float)
+    if status == "CAVITY_INSPECTION" and "visit_count" not in data:
+        return empty_points, empty_owner, 0.0, 0.0, "SAMPLED COVERAGE", False
+    if (points.ndim == 2 and points.shape[1] == 3 and owners.shape == (len(points),)
+            and weights.shape == (len(points),) and np.isfinite(points).all()
+            and np.isfinite(weights).all() and np.all(weights >= 0)):
+        selected = float(data.get("selected_area_mm2", weights.sum()))
+        represented = float(data.get("represented_area_mm2", weights[owners >= 0].sum()))
+        return points, owners, max(0.0, selected), max(0.0, represented), "SAMPLED COVERAGE", True
+
+    if "selected_area_mm2" in data and "represented_area_mm2" in data:
+        return (empty_points, empty_owner, max(0.0, float(data["selected_area_mm2"])),
+                max(0.0, float(data["represented_area_mm2"])), "SAMPLED COVERAGE", True)
+    return empty_points, empty_owner, 0.0, 0.0, "COVERAGE", False
 
 
 def quaternion_z_axes(quaternions):
@@ -164,7 +222,7 @@ def flange_stage_statuses(data):
         at4_state = "NOT_REACHED"
         at4_detail = "AT4 was not reached because an earlier stage did not pass."
 
-    spray = np.asarray(path.get("spray_on", []))
+    spray = np.asarray(path.get("spray_on", path.get("paint", [])), dtype=bool)
     clock = np.asarray(path.get("time_s", []))
     spray_stage = stages.get("6-8")
     if spray.size and (spray.dtype != np.bool_ or spray.ndim != 1 or spray.shape != clock.shape):
@@ -319,10 +377,19 @@ class SegmentSpeedGraph(QWidget):
 
 
 class FlangeResultDashboard(QWidget):
-    """Dashboard for a generated flange trajectory; never modifies motion data."""
+    """Shared final dashboard for F6 flange, hole, big-hole and side trajectories."""
     def __init__(self, ctx, data, parent=None):
         super().__init__(parent)
         self.ctx, self.data = ctx, data
+        self.method_label = {
+            "FLANGE_INSPECTION": "FLANGE",
+            "HOLE_INSPECTION": "HOLE",
+            "CAVITY_INSPECTION": "BIG HOLE",
+            "F_SIDE_SCOPE_ONLY": "SIDE",
+        }.get(data.get("status"), "ATXX" if data.get("atxx") else "TRAJECTORY")
+        (self.coverage_surface_mm, self.coverage_owner_index,
+         self.selected_area_mm2, self.represented_area_mm2,
+         self.coverage_label, self.coverage_available) = _dashboard_coverage(data)
         self.path = data.get("trajectory") or {}
         self.report = data.get("six") or {}
         self.stages = self.report.get("stages", {})
@@ -422,6 +489,39 @@ class FlangeResultDashboard(QWidget):
         panel.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         return panel
 
+    def _method_summary(self):
+        """Keep method-specific context visible inside the shared result layout."""
+        status = self.data.get("status")
+        robot = str(self.data.get("robot_name") or "").upper()
+        if status == "HOLE_INSPECTION":
+            holes = self.data.get("holes", [])
+            diameters = [float(item["diameter_mm"]) for item in holes if item.get("diameter_mm") is not None]
+            diameter_text = (" · orbit diameters " + ", ".join(f"Ø{x:.1f} mm" for x in diameters[:6])
+                             + (" …" if len(diameters) > 6 else "")) if diameters else ""
+            return f"{robot} · {len(holes)} circular bore(s){diameter_text} · coating coverage not evaluated"
+        if status == "CAVITY_INSPECTION":
+            details = [str(self.data.get("classification") or "Big Hole")]
+            if self.data.get("depth_mm") is not None:
+                details.append(f"depth {float(self.data['depth_mm']):.1f} mm")
+            if "sampled_coverage_percent" in self.data:
+                details.append(f"sampled coverage {float(self.data['sampled_coverage_percent']):.2f}%")
+            return " · ".join(details)
+        if status == "F_SIDE_SCOPE_ONLY":
+            auto = self.data.get("auto") or {}
+            cycle = self.data.get("cycle") or {}
+            details = [f"same-side geometry {float(auto.get('percent', 0.0)):.2f}%"]
+            if cycle.get("percent") is not None:
+                details.append(f"timed sample coverage {float(cycle['percent']):.2f}%")
+            if cycle.get("seconds") is not None:
+                details.append(f"{float(cycle['seconds']):.2f} s")
+            return " · ".join(details)
+        if status == "FLANGE_INSPECTION":
+            details = [f"{int(self.data.get('rings', 0))} rings"]
+            if "sampled_coverage_percent" in self.data:
+                details.append(f"sampled coverage {float(self.data['sampled_coverage_percent']):.2f}%")
+            return " · ".join(([robot] if robot else []) + details)
+        return ""
+
     def _stage_status_bar(self):
         """Compact four-step validation bar with distinct pass/fail/pending states."""
         bar = QFrame()
@@ -469,9 +569,9 @@ class FlangeResultDashboard(QWidget):
         return bar
 
     def _build(self):
-        self.setObjectName("FlangeResultDashboard")
+        self.setObjectName("TrajectoryResultDashboard")
         self.setStyleSheet("""
-            QWidget#FlangeResultDashboard {
+            QWidget#TrajectoryResultDashboard {
                 background:#07131d; color:#edf5f8;
                 font-family:'DejaVu Sans';
             }
@@ -500,23 +600,30 @@ class FlangeResultDashboard(QWidget):
             root.addWidget(QLabel(stages+"   ·   Paint speed only   ·   Sampled coverage"))
         else:
             root.addWidget(self._stage_status_bar())
+        method_summary = self._method_summary()
+        if method_summary:
+            summary = QLabel(method_summary)
+            summary.setWordWrap(True)
+            summary.setStyleSheet("color:#b9cbd4;font-size:11px;padding:2px 4px;")
+            root.addWidget(summary)
 
         time_values = np.asarray(self.path.get("time_s", []), dtype=float)
         x_values = np.asarray(self.path.get("origin_x_mm", []), dtype=float)
-        conveyor = float(self.data.get("motion", {}).get("workspace_conveyor_speed_mm_s", 0.0))
+        motion = self.data.get("motion") or {}
+        conveyor = float(motion.get("workspace_conveyor_speed_mm_s", 0.0))
         if self.report.get("conveyor_mm_s"):
             conveyor=float(self.report["conveyor_mm_s"])
         elif len(time_values)>1 and len(x_values)==len(time_values) and time_values[-1]>time_values[0]:
             conveyor=float((x_values[-1]-x_values[0])/(time_values[-1]-time_values[0]))
-        start_x = float(x_values[0]) / 1000.0 if len(x_values) else 0.0
-        end_x = float(x_values[-1]) / 1000.0 if len(x_values) else 0.0
-        duration = max(0.0, float(time_values[-1] - time_values[0])) if len(time_values) > 1 else 0.0
+        start_x = float(x_values[0]) / 1000.0 if len(x_values) else None
+        end_x = float(x_values[-1]) / 1000.0 if len(x_values) else None
+        duration = max(0.0, float(time_values[-1] - time_values[0])) if len(time_values) > 1 else None
         metrics = QHBoxLayout()
         metrics.setSpacing(8)
         metrics.addWidget(self._metric_card("⛓", "CONVEYOR SPEED", f"{conveyor:.2f} mm/s", "#25d6e7"), 1)
-        metrics.addWidget(self._metric_card("➜", "START X", f"{start_x:.4f} m", "#eaf5fb"), 1)
-        metrics.addWidget(self._metric_card("➜", "END X", f"{end_x:.4f} m", "#eaf5fb"), 1)
-        metrics.addWidget(self._metric_card("◷", "TOTAL EXECUTION TIME", f"{duration:.3f} s", "#ffcf38"), 1)
+        metrics.addWidget(self._metric_card("➜", "START X", "—" if start_x is None else f"{start_x:.4f} m", "#eaf5fb"), 1)
+        metrics.addWidget(self._metric_card("➜", "END X", "—" if end_x is None else f"{end_x:.4f} m", "#eaf5fb"), 1)
+        metrics.addWidget(self._metric_card("◷", "TOTAL EXECUTION TIME", "—" if duration is None else f"{duration:.3f} s", "#ffcf38"), 1)
         root.addLayout(metrics)
 
         overview = QWidget()
@@ -524,7 +631,7 @@ class FlangeResultDashboard(QWidget):
         overview_row.setContentsMargins(5, 7, 5, 5)
         overview_row.setSpacing(9)
 
-        viewer_panel, viewer_layout = self._panel("Trajectory", "⬡")
+        viewer_panel, viewer_layout = self._panel(f"{self.method_label} TRAJECTORY", "⬡")
         viewer_panel.setMinimumWidth(500)
         self.plot = QtInteractor(viewer_panel)
         self.plot.set_background("#ffffff")
@@ -537,43 +644,50 @@ class FlangeResultDashboard(QWidget):
         right_layout.setContentsMargins(0, 0, 0, 0)
         right_layout.setSpacing(8)
 
-        selected_area = max(0.0, float(self.data.get("selected_area_mm2", 0.0)))
-        raw_painted_area = max(0.0, float(self.data.get("represented_area_mm2", 0.0)))
+        selected_area = max(0.0, float(self.selected_area_mm2))
+        raw_painted_area = max(0.0, float(self.represented_area_mm2))
         painted_area = min(selected_area, raw_painted_area) if selected_area > 0 else 0.0
         missed_area = max(0.0, selected_area - painted_area)
         coverage = 100.0 * painted_area / selected_area if selected_area > 1e-9 else 0.0
-        coverage_panel, coverage_layout = self._panel("Coverage", "◔")
+        coverage_panel, coverage_layout = self._panel(self.coverage_label, "◔")
         coverage_panel.setMaximumWidth(520)
         coverage_panel.setMinimumHeight(220)
         coverage_body = QHBoxLayout()
         coverage_body.setSpacing(12)
-        pie = CoveragePieChart(painted_area, missed_area)
-        coverage_body.addWidget(pie)
-        area_legend = QVBoxLayout()
-        area_legend.setSpacing(13)
-        for color, name, area, percent in (
-            ("#22c98a", "PAINTED AREA", painted_area, coverage),
-            ("#e45b63", "UNPAINTED AREA", missed_area, 100.0 - coverage),
-        ):
-            entry = QHBoxLayout()
-            swatch = QFrame()
-            swatch.setFixedSize(16, 16)
-            swatch.setStyleSheet(f"background:{color};border-radius:4px;")
-            entry.addWidget(swatch, 0, Qt.AlignTop)
-            details = QVBoxLayout()
-            title_label = QLabel(name)
-            title_label.setStyleSheet(f"color:{color};font-size:11px;font-weight:800;")
-            area_label = QLabel(f"{area:,.1f} mm²")
-            area_label.setStyleSheet("color:#f2f8fa;font-size:17px;font-weight:800;")
-            percent_label = QLabel(f"{percent:.2f}% of selected area")
-            percent_label.setStyleSheet("color:#9fb4be;font-size:10px;")
-            details.addWidget(title_label)
-            details.addWidget(area_label)
-            details.addWidget(percent_label)
-            entry.addLayout(details, 1)
-            area_legend.addLayout(entry)
-        area_legend.addStretch(1)
-        coverage_body.addLayout(area_legend, 1)
+        if self.coverage_available:
+            pie = CoveragePieChart(painted_area, missed_area)
+            coverage_body.addWidget(pie)
+            area_legend = QVBoxLayout()
+            area_legend.setSpacing(13)
+            for color, name, area, percent in (
+                ("#22c98a", "COVERED AREA", painted_area, coverage),
+                ("#e45b63", "UNCOVERED AREA", missed_area, 100.0 - coverage),
+            ):
+                entry = QHBoxLayout()
+                swatch = QFrame()
+                swatch.setFixedSize(16, 16)
+                swatch.setStyleSheet(f"background:{color};border-radius:4px;")
+                entry.addWidget(swatch, 0, Qt.AlignTop)
+                details = QVBoxLayout()
+                title_label = QLabel(name)
+                title_label.setStyleSheet(f"color:{color};font-size:11px;font-weight:800;")
+                area_label = QLabel(f"{area:,.1f} mm²")
+                area_label.setStyleSheet("color:#f2f8fa;font-size:17px;font-weight:800;")
+                percent_label = QLabel(f"{percent:.2f}% of target area")
+                percent_label.setStyleSheet("color:#9fb4be;font-size:10px;")
+                details.addWidget(title_label)
+                details.addWidget(area_label)
+                details.addWidget(percent_label)
+                entry.addLayout(details, 1)
+                area_legend.addLayout(entry)
+            area_legend.addStretch(1)
+            coverage_body.addLayout(area_legend, 1)
+        else:
+            unavailable = QLabel("NOT EVALUATED\nNo sampled coating-coverage result is available for this trajectory.")
+            unavailable.setAlignment(Qt.AlignCenter)
+            unavailable.setWordWrap(True)
+            unavailable.setStyleSheet("color:#a9bbc5;font-size:12px;font-weight:700;padding:16px;")
+            coverage_body.addWidget(unavailable, 1)
         coverage_layout.addLayout(coverage_body, 1)
         top_metrics = QWidget()
         top_metrics_row = QHBoxLayout(top_metrics)
@@ -665,8 +779,8 @@ class FlangeResultDashboard(QWidget):
         mesh = pv.PolyData(world_vertices, np.c_[np.full(len(faces), 3), faces].ravel())
         self.plot.add_mesh(mesh, color="#aab3ba", opacity=0.34, show_edges=False)
 
-        samples = np.asarray(self.data.get("coverage_surface_mm", []), dtype=float)
-        owners = np.asarray(self.data.get("coverage_owner_index", []), dtype=int)
+        samples = np.asarray(self.coverage_surface_mm, dtype=float)
+        owners = np.asarray(self.coverage_owner_index, dtype=int)
         if samples.ndim == 2 and samples.shape[1] == 3 and owners.shape == (len(samples),):
             covered = owners >= 0
             if np.any(covered):
@@ -683,16 +797,18 @@ class FlangeResultDashboard(QWidget):
                                font_size=12, color="#263746")
             self.plot.reset_camera()
             return
-        if "paint" in path:
-            on = path["paint"][:-1] & path["paint"][1:]
+        paint = np.asarray(path.get("paint", []), dtype=bool)
+        if paint.shape == (len(points),):
+            on = paint[:-1] & paint[1:]
             breaks = np.flatnonzero(on[1:] != on[:-1])+1
             for start, end in zip(np.r_[0,breaks], np.r_[breaks,len(points)-1]):
                 self.plot.add_mesh(pv.lines_from_points(points[start:end+1]),
                                    color="#e7b900" if on[start] else "#008ad4", line_width=4)
+            visible = paint
         else:
             self.plot.add_mesh(pv.lines_from_points(points), color="#e7b900", line_width=4)
+            visible = slice(None)
         tangent = np.gradient(points, axis=0)
-        visible = path.get("paint", slice(None))
         self._add_direction_glyphs(points[visible], tangent[visible], "#e7b900", 11.0, count=18)
 
         quaternions = path.get("world_quat_xyzw")
@@ -733,3 +849,7 @@ class FlangeResultDashboard(QWidget):
         self.plot.add_axes(line_width=2)
         self.plot.view_isometric()
         self.plot.reset_camera()
+
+
+# Backwards-compatible name retained for ATXX and existing imports.
+TrajectoryResultDashboard = FlangeResultDashboard
