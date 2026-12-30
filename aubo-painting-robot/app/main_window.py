@@ -662,8 +662,8 @@ class MainWindow(QMainWindow):
 
         self._refresh_workflow_ui()
 
-        # Restore only the STEP product explicitly selected in the previous
-        # session, together with its last saved World-frame CAD transform.
+        # Restore the previously selected STEP product using the active
+        # World Robot Settings pose captured at the next import.
         QTimer.singleShot(0, self._restore_last_product_session)
 
     def _save_product_transform(self, transform):
@@ -970,7 +970,7 @@ class MainWindow(QMainWindow):
         return transform_robot_product
 
     def _apply_pending_world_product_transform(self):
-        """Apply a saved World-frame product pose after the CAD unit becomes known."""
+        """Apply the configured World-frame product pose after the CAD unit is known."""
         pending = self._pending_world_product_transform_m
         if pending is None or getattr(self.viewer, "_pose_actor", None) is None:
             return False
@@ -1052,7 +1052,7 @@ class MainWindow(QMainWindow):
         self._apply_pending_world_product_transform()
 
     def _restore_last_product_session(self):
-        """Reload the last selected STEP product and its saved World pose."""
+        """Reload the last selected STEP product using the active World pose settings."""
         if self.current_mesh is not None:
             return
         last_path = str(
@@ -5293,14 +5293,22 @@ class MainWindow(QMainWindow):
             )
             return
 
+        # Snapshot the operator's complete World-frame product pose before
+        # STEP loading. The settings dialog is authoritative for every import.
         try:
-            # Snapshot the operator's World-frame product pose before STEP
-            # loading. A new CAD file must inherit these active settings;
-            # a previous file's saved viewport pose must never replace them.
             from core.world_pose import world_pose_record_to_matrix
             configured_product_transform_m = world_pose_record_to_matrix(
                 self.world_robot_settings["product_world"]
             )
+        except Exception as exc:
+            QMessageBox.critical(
+                self,
+                "Product Pose Settings Error",
+                str(exc),
+            )
+            return
+
+        try:
             mesh = load_step(selected_path)
         except Exception as exc:
             QMessageBox.critical(
