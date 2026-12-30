@@ -5,7 +5,7 @@ import numpy as np
 
 from ui.flange_result_dashboard import (
     FlangeResultDashboard, TrajectoryResultDashboard,
-    _dashboard_coverage, _indexed_profile,
+    _dashboard_coverage, _indexed_profile, _spray_on_waypoint_count,
 )
 
 
@@ -105,6 +105,29 @@ class SharedTrajectoryDashboardTests(unittest.TestCase):
         _, speeds, indices = _indexed_profile(path)
         np.testing.assert_allclose(speeds, np.array([10., 20.]))
         np.testing.assert_array_equal(indices, np.array([0, 1]))
+
+    def test_spray_on_waypoint_count_excludes_spray_off_samples(self):
+        count = _spray_on_waypoint_count({
+            "time_s": np.array([0.0, 0.1, 0.2, 0.3, 0.4]),
+            "spray_on": np.array([False, True, True, False, True], dtype=bool),
+        })
+        self.assertEqual(count, 3)
+
+    def test_spray_on_waypoint_count_uses_legacy_paint_flag_when_needed(self):
+        count = _spray_on_waypoint_count({
+            "time_s": np.array([0.0, 0.1, 0.2]),
+            "paint": np.array([True, False, True], dtype=bool),
+        })
+        self.assertEqual(count, 2)
+
+    def test_spray_on_waypoint_count_rejects_missing_or_misaligned_state(self):
+        self.assertIsNone(_spray_on_waypoint_count({
+            "time_s": np.array([0.0, 0.1]),
+        }))
+        self.assertIsNone(_spray_on_waypoint_count({
+            "time_s": np.array([0.0, 0.1]),
+            "spray_on": np.array([True], dtype=bool),
+        }))
 
     def test_legacy_flange_dashboard_name_remains_compatible(self):
         self.assertIs(FlangeResultDashboard, TrajectoryResultDashboard)
