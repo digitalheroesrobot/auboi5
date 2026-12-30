@@ -98,6 +98,28 @@ class ThreeStations(TestCase):
         with self.assertRaisesRegex(ValueError,"Other failure"):
             self.run_analysis()
 
+    def test_segment_classification_and_no_circular_omissions(self):
+        out=self.run_analysis(process={"target_dry_film_thickness_um":.01})
+        tracks=out["tracks"]
+        for track in tracks:
+            self.assertEqual([(s["start"],s["end"]) for s in track["segments"]],[(0,1),(2,3)])
+        self.assertEqual([[s["status"] for s in t["segments"]] for t in tracks],
+                         [["Keep","Candidate"],["Overlap","Candidate"],["Overlap","Overlap"]])
+        self.assertEqual(tracks[0]["segments"][1]["shared"],3.)
+        for process in (None,{"target_dry_film_thickness_um":2000.,"fluid_flow_ml_min":.01}):
+            result=self.run_analysis(process=process)
+            self.assertFalse(any(s["status"]=="Candidate" for t in result["tracks"] for s in t["segments"]))
+
+    def test_partial_and_unknown_footprints(self):
+        from core.atxxx import _classify
+        segments=[dict(start=0,cells=np.asarray(ids,int)) for ids in ([0,1],[1],[],[1,2])]
+        track=dict(segments=segments,method=[3],uncertain=True)
+        _classify([track],np.array([1,3,3]),np.array([2.,3.,4.]),
+                  np.full((3,3),100.),50.,lambda:None)
+        self.assertEqual([s["status"] for s in segments],["Overlap","Overlap","No hit","Overlap"])
+        self.assertEqual(segments[0]["shared"],3.)
+        self.assertEqual(segments[0]["area"],5.)
+
     def test_cancel(self):
         self.cancel.set()
         with self.assertRaises(CoverageCancelled):
@@ -117,6 +139,14 @@ class ThreeStations(TestCase):
             for index in range(dialog.mode.count()):
                 dialog.redraw(index)
             self.assertTrue(viewer.return_value.add_mesh.called)
+            dialog.cones.setChecked(True)
+            dialog.filter.setCurrentIndex(2)
+            self.assertEqual(len(dialog.matches),5)
+            dialog.segment.setCurrentIndex(1)
+            self.assertIn("Shared",dialog.info.text())
+            for button in dialog.robots:
+                button.setChecked(False)
+            self.assertFalse(dialog.route_actors)
             dialog.close()
         inputs.close()
         app.processEvents()

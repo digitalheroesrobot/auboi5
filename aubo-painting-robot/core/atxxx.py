@@ -69,7 +69,10 @@ def _load(path, vertices, faces):
         axes = Rotation.from_quat(q[use]).as_matrix()[:,:,2]
         # Match integrated_f6.coverage, including historical rear-flange passes.
         depths = np.where(np.isin(method[use],[4,5]),150.,reach) + .25
-        return robot, (xyz[use], axes, duration[use], depths, cone, profile), warning
+        track = dict(points=xyz[use], axes=axes, time=t[use], on=active[use],
+                     method=method[use], depth=depths-.25, cone=cone, segments=[],
+                     uncertain=bool(warning))
+        return robot, (track, duration[use], depths, profile), warning
 
 
 def _tiles(triangles, step, stop, limit=150000):
@@ -96,6 +99,45 @@ def _tiles(triangles, step, stop, limit=150000):
         mid = (a+b)*.5
         triangles = np.concatenate((np.stack((a,mid,c),1),np.stack((mid,b,c),1)))
     return np.concatenate(pieces)
+
+
+def _segments(track):
+    """Partition ON edges into roughly 200 ms windows without bridging transfers."""
+    clock, on = track["time"], track["on"]
+    first = 0
+    for j in range(1, len(clock)):
+        if not on[j-1]:
+            first = j
+        elif not on[j] or clock[j]-clock[first] >= .2:
+            yield first, j
+            first = j
+
+
+def _classify(tracks, bits, area, support, goal, stop):
+    # Reserve each footprint for at most one robot's proposed omissions.
+    # This prevents circular assumptions when two robots each supply a full coat.
+    reserved = np.zeros(len(bits), np.uint8)
+    for i, track in enumerate(tracks):
+        bit = 1 << i
+        others = None if support is None else support[np.arange(3)!=i].sum(axis=0)
+        for segment in track["segments"]:
+            stop()
+            cells = segment.pop("cells")
+            shared = bits[cells] != bit
+            segment.update(area=area[cells].sum(), shared=area[cells[shared]].sum())
+            if not cells.size:
+                status = "No hit"
+            elif not shared.any():
+                status = "Keep"
+            elif (shared.all() and others is not None
+                  and not (track["uncertain"] and track["method"][segment["start"]] == 3)
+                  and np.all(others[cells] >= goal)
+                  and np.all((reserved[cells] == 0) | (reserved[cells] == bit))):
+                status = "Candidate"
+                reserved[cells] = bit
+            else:
+                status = "Overlap"
+            segment["status"] = status
 
 
 def analyse(paths, vertices, faces, target, patch_labels, cancel, progress, *, process=None, step=5.):
@@ -153,30 +195,52 @@ def analyse(paths, vertices, faces, target, patch_labels, cancel, progress, *, p
         if min(params.values())<=0 or cfg["target_dry_film_thickness_um"]<=0:
             raise ValueError("Check the coating process settings before estimating thickness")
         film = np.zeros(len(area))
+    support = None if film is None else np.zeros((3,len(area)))
+    tracks = [runs[robot][0] for robot in ROBOTS]
+    goal = None if film is None else cfg["target_dry_film_thickness_um"]
     for i,robot in enumerate(ROBOTS):
-        xyz, axes, dt, depths, cone, _ = runs[robot]
+        track, dt, depths, _ = runs[robot]
+        xyz, axes, cone = track["points"], track["axes"], track["cone"]
+        windows = iter(_segments(track))
+        window = next(windows)
+        footprint = np.zeros(len(area),bool)
         tangent = np.tan(np.deg2rad(cone)/2)
         covered = np.zeros(len(area),bool)
         for j,(p,axis,seconds,depth) in enumerate(zip(xyz,axes,dt,depths)):
             stop()
             if j % max(1,len(dt)//100)==0:
                 progress(f"Robot {i+1} / 3 · {j+1:,} of {len(dt):,} spray samples")
+            # Boundary knots contribute to both adjacent windows. Always
+            # compute their full footprint, even in geometry-only mode.
+            if j == window[1]:
+                covered.fill(False)
             found = cone_hit_indices(p,axis,points,ids,normals,index,covered,tangent,depth,
                                      depth*np.hypot(1,tangent),surface,stop,backend=backend)
-            if not found.size:
-                continue
+            footprint[found] = True
             bits[found] |= 1<<i
+            if j == window[1]:
+                track["segments"].append(dict(start=window[0],end=j,
+                                              cells=np.flatnonzero(footprint).astype(np.int32)))
+                window = next(windows, None)
+                footprint.fill(False)
+                if window and window[0] == j:
+                    footprint[found] = True
             if film is None:
-                covered[found] = True
-            else:
+                covered[:] = footprint
+            elif found.size:
                 # Repeated exposure adds film but never adds a second robot.
                 layer = calculate_cone_deposition_step(
                     surface_points_mm=points[found],surface_normals=normals[found],
                     sample_area_mm2=area[found],sample_vertices_mm=triangles[found],
                     nozzle_position_mm=p,spray_direction=axis,cone_angle_deg=cone,
                     duration_s=seconds,**params)
-                film[found] += layer["deposited_volume_mm3"] * 1000 / area[found]
+                deposit = layer["deposited_volume_mm3"] * 1000 / area[found]
+                film[found] += deposit
+                if not (track["uncertain"] and track["method"][j] == 3):
+                    support[i,found] += deposit
+    progress("Classifying spray segments")
+    _classify(tracks, bits, area, support, goal, stop)
     stop()
-    return dict(triangles=triangles,labels=labels,area=area,bits=bits,film=film,files=files,warnings=warnings,
+    return dict(tracks=tracks,triangles=triangles,labels=labels,area=area,bits=bits,film=film,files=files,warnings=warnings,
                 by_mask=np.bincount(bits,weights=area,minlength=8),
                 target_um=None if film is None else cfg["target_dry_film_thickness_um"])

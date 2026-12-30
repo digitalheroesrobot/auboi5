@@ -16,6 +16,17 @@ NAMES = ("Missed","Robot 1 only","Robot 2 only","R1 + R2","Robot 3 only",
          "R1 + R3","R2 + R3","All three")
 
 
+STATUS = {"Keep":"#24cd88", "Overlap":"#ffd044", "Candidate":"#ff425c", "No hit":"#acb6ca"}
+ROUTE_COLORS = ["#41a3ff","#2fc993","#ff8e30"]
+
+
+CHECK_STYLE = """
+QCheckBox::indicator { width: 14px; height: 14px; border: 1px solid #9cb5ca;
+                       border-radius: 3px; background: #102131; }
+QCheckBox::indicator:checked { background: #35d6df; border: 2px solid #caefff; }
+"""
+
+
 class Analysis(QThread):
     progress = Signal(str)
 
@@ -60,7 +71,9 @@ class Comparison(QDialog):
             grid.addWidget(field,i,1)
             grid.addWidget(button,i,2)
         grid.setColumnStretch(1,1)
-        self.film = QCheckBox("Estimate dry film using current coating settings (slower)")
+        self.film = QCheckBox("Estimate dry film and detect omission candidates (slower)")
+        self.film.setStyleSheet(CHECK_STYLE)
+        self.film.setChecked(True)
         grid.addWidget(self.film,3,0,1,3)
         layout.addWidget(self.inputs)
         self.status = QLabel("Product-local simulation · Read only")
@@ -185,6 +198,40 @@ class Results(QDialog):
                             "Robot 1","Robot 2","Robot 3","R1 + R2 only","R1 + R3 only",
                             "R2 + R3 only","All three only"])
         box.addWidget(self.mode)
+        label("<b>Spray paths · display only</b>")
+        switches=QHBoxLayout()
+        box.addLayout(switches)
+        self.robots=[]
+        for i,color in enumerate(ROUTE_COLORS):
+            button=QCheckBox(f"Robot {i+1}")
+            button.setChecked(True)
+            button.setStyleSheet(CHECK_STYLE+f"QCheckBox {{color:{color}; font-weight:bold;}}")
+            self.robots.append(button)
+            switches.addWidget(button)
+        options=QHBoxLayout()
+        self.arrows=QCheckBox("Spray arrows")
+        self.arrows.setChecked(True)
+        self.cones=QCheckBox("Spray cones")
+        options.addWidget(self.arrows)
+        options.addWidget(self.cones)
+        box.addLayout(options)
+        self.filter=QComboBox()
+        self.filter.addItems(["By robot","By segment status","All overlaps incl. candidates",
+                              "Candidates only","Keep only","No target hit"])
+        self.filter.setCurrentIndex(1)
+        box.addWidget(self.filter)
+        self.totals=label("")
+        self.segment=QComboBox()
+        self.segment.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.segment.setMinimumContentsLength(20)
+        box.addWidget(self.segment)
+        self.info=label("")
+        label("Arrows and cones sample the spray axis and full reach. Filters affect paths only.")
+        if data["film"] is None:
+            label("Enable dry film estimation to detect omission candidates.")
+        else:
+            label("Red candidates rely on other robots meeting the estimated target throughout. "
+                  "Review before editing. Paths are unchanged.")
         label("<b>Area by combination · mm²</b>")
         for i in (1,2,4,3,5,6,7,0):
             stat(NAMES[i],counts[i],COLORS[i])
@@ -221,10 +268,98 @@ class Results(QDialog):
         self.plot.add_axes()
         self.plot.enable_surface_point_picking(self.inspect_cell,show_message=False,
             show_point=False,use_picker=True,picker="cell",tolerance=.001)
+        self.route_actors=[]
+        self.segment.currentIndexChanged.connect(self.draw_paths)
+        for option in (self.arrows,self.cones):
+            option.setStyleSheet(CHECK_STYLE)
+            option.toggled.connect(self.draw_paths)
+        for button in self.robots:
+            button.toggled.connect(self.list_segments)
+        self.filter.currentIndexChanged.connect(self.list_segments)
+        self.list_segments()
         self.mode.currentIndexChanged.connect(self.redraw)
         self.redraw(0)
         self.plot.view_isometric()
         self.finished.connect(lambda _:self.plot.close())
+
+    def list_segments(self, *_):
+        self.segment.blockSignals(True)
+        self.segment.clear()
+        self.segment.addItem("All matching segments")
+        self.matches=[]
+        counts=dict.fromkeys(STATUS,0)
+        mode=self.filter.currentIndex()
+        allowed=(STATUS, STATUS, ("Overlap","Candidate"), ("Candidate",), ("Keep",), ("No hit",))[mode]
+        for i,track in enumerate(self.data["tracks"]):
+            if not self.robots[i].isChecked():
+                continue
+            for seg in track["segments"]:
+                status=seg["status"]
+                counts[status]+=1
+                if status not in allowed:
+                    continue
+                start,end=track["time"][[seg["start"],seg["end"]]]
+                self.matches.append((i,seg))
+                self.segment.addItem(f"R{i+1}  {start:.3f}–{end:.3f} s  ·  {status}")
+        self.totals.setText(" &nbsp; ".join(
+            f'<font color="{STATUS[k]}">● {k} {n}</font>' for k,n in counts.items()))
+        self.segment.blockSignals(False)
+        self.draw_paths()
+
+    def draw_paths(self, *_):
+        import pyvista as pv
+        for name in self.route_actors:
+            self.plot.remove_actor(name,reset_camera=False,render=False)
+        self.route_actors.clear()
+
+        def add(mesh,color,**style):
+            name=f"route-{len(self.route_actors)}"
+            self.route_actors.append(name)
+            self.plot.add_mesh(mesh,name=name,color=color,lighting=False,reset_camera=False,
+                               pickable=False,render=False,**style)
+
+        choice=self.segment.currentIndex()
+        rows=self.matches[choice-1:choice] if choice>0 else self.matches
+        self.info.setText(f"{len(rows)} segments shown" if rows else "No matching segments")
+        if choice>0:
+            _,seg=rows[0]
+            self.info.setText(f"Footprint {seg['area']:,.1f} mm² · Shared {seg['shared']:,.1f} mm²")
+        for i,track in enumerate(self.data["tracks"]):
+            lines={}
+            samples=[]
+            points=track["points"]
+            for robot,seg in rows:
+                if robot!=i:
+                    continue
+                a,b=seg["start"],seg["end"]
+                status=seg["status"]
+                lines.setdefault(status,[]).extend([b-a+1,*range(a,b+1)])
+                samples.append((a+b)//2)
+            if not samples:
+                continue
+            for status,cells in lines.items():
+                color=STATUS[status] if self.filter.currentIndex() else ROUTE_COLORS[i]
+                mesh=pv.PolyData(points,lines=np.asarray(cells,dtype=np.int64))
+                add(mesh,color,line_width=6 if status in ("Overlap","Candidate") else 3)
+            color=ROUTE_COLORS[i]
+            if self.arrows.isChecked():
+                ids=np.asarray(samples)[np.linspace(0,len(samples)-1,min(16,len(samples)),dtype=int)]
+                arrows=pv.PolyData(points[ids])
+                arrows["axis"]=track["axes"][ids]
+                length=min(32.,float(track["depth"][ids].min())*.65)
+                add(arrows.glyph(orient="axis",scale=False,factor=length,geom=pv.Arrow()),color)
+            if self.cones.isChecked():
+                for index in np.linspace(0,len(samples)-1,min(3,len(samples)),dtype=int):
+                    j=samples[index]
+                    axis=track["axes"][j]
+                    h=track["depth"][j]
+                    radius=h*np.tan(np.deg2rad(track["cone"])/2)
+                    cone=pv.Cone(center=points[j]+axis*h/2,direction=-axis,height=h,
+                                 radius=radius,resolution=36,capping=False)
+                    add(cone,color,opacity=.18)
+                    add(cone.extract_feature_edges(boundary_edges=True,feature_edges=False,
+                            manifold_edges=False,non_manifold_edges=False),color,opacity=.7)
+        self.plot.render()
 
     def inspect_cell(self,point,picker):
         mesh=picker.GetDataSet()
