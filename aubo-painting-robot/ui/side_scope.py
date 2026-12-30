@@ -13,15 +13,74 @@ def review_layout(dialog,ctx,data):
     return QVBoxLayout(dialog)
 
 
+def _init_trajectory_result_dashboard(dialog, ctx, data, title):
+    """Present every completed F6 method through the same final result dashboard."""
+    from PySide6.QtWidgets import QHBoxLayout
+    from ui.flange_result_dashboard import TrajectoryResultDashboard
+
+    dialog.setWindowTitle(title)
+    screen = dialog.screen()
+    if screen is not None:
+        available = screen.availableGeometry()
+        width = min(1484, max(900, available.width() - 32))
+        height = min(1060, max(680, available.height() - 48))
+    else:
+        width, height = 1484, 1060
+    dialog.setMinimumSize(min(1180, width), min(840, height))
+    dialog.resize(width, height)
+    dialog.setSizeGripEnabled(True)
+    dialog.setStyleSheet("""
+        QDialog { background:#07131d; color:#edf5f8; }
+        QPushButton#DashboardActionButton {
+            background:#102a38; color:#f2fbff; border:1px solid #3a7188;
+            border-radius:9px; padding:14px 20px; font-size:18px; font-weight:900;
+        }
+        QPushButton#DashboardActionButton:hover { background:#174357; border-color:#4dd5e8; }
+        QPushButton#DashboardActionButton:disabled { color:#82939d; background:#17242d; border-color:#35434b; }
+    """)
+    layout = QVBoxLayout(dialog)
+    layout.setContentsMargins(8, 8, 8, 8)
+    layout.setSpacing(8)
+    dialog.dashboard = TrajectoryResultDashboard(ctx, data, dialog)
+    dialog.plot = dialog.dashboard.plot
+    dialog.replay_stage_label = dialog.dashboard.replay_stage_label
+    layout.addWidget(dialog.dashboard, 1)
+
+    actions = QHBoxLayout()
+    actions.setSpacing(9)
+    save = QPushButton("SAVE NPZ")
+    save.setObjectName("DashboardActionButton")
+    save.setMinimumHeight(74)
+    save.clicked.connect(dialog.save_inspection)
+    actions.addWidget(save, 1)
+
+    export = QPushButton("EXPORT AT4")
+    export.setObjectName("DashboardActionButton")
+    export.setMinimumHeight(74)
+    export.setEnabled(dialog.dashboard.at4_passed)
+    export.clicked.connect(dialog.save_replay)
+    dialog.export_button = export
+    actions.addWidget(export, 1)
+
+    close = QPushButton("CLOSE")
+    close.setObjectName("DashboardActionButton")
+    close.setMinimumHeight(74)
+    close.clicked.connect(dialog.accept)
+    actions.addWidget(close, 1)
+    layout.addLayout(actions)
+
 
 class SideScope(QDialog):
     def __init__(self,ctx,data,parent):
         super().__init__(parent)
         self.setWindowTitle("F6 · Curved Surface · Automatic inspection · Through 6-9")
-        self.resize(1120,780)
-        layout=review_layout(self,ctx,data)
         self.ctx=ctx
         self.data=data
+        if data.get("trajectory") is not None:
+            _init_trajectory_result_dashboard(self, ctx, data, "Side · Final Trajectory Result")
+            return
+        self.resize(1120,780)
+        layout=review_layout(self,ctx,data)
         self.xyz=preview_world_points(data["points_mm"],ctx["product"])
         auto=data["auto"]
         selected=float(data["weights_mm2"].sum())
@@ -361,8 +420,10 @@ class SideScope(QDialog):
             QMessageBox.warning(self,"Inspection save failed",str(exc))
 
     def done(self,code):
-        self.plot.close()
-        self.depth_plot.close()
+        for name in ("plot", "depth_plot"):
+            widget = getattr(self, name, None)
+            if widget is not None:
+                widget.close()
         super().done(code)
 
 
@@ -381,7 +442,7 @@ class FlangeScope(QDialog):
         if self.cavity:
             self.export_name="F_big_hole_RViz_only.csv" if data.get("mesh_warning") else "F_big_hole_AT4.csv"
             self.setWindowTitle("F6 · Large Opening · Simulation only")
-        if (data.get("trajectory") is not None and not self.hole and not self.cavity):
+        if data.get("trajectory") is not None:
             self._init_flange_dashboard()
             return
         self.resize(1050,760)
@@ -549,56 +610,10 @@ class FlangeScope(QDialog):
         layout.addWidget(close)
 
     def _init_flange_dashboard(self):
-        """Use the dedicated large-format dashboard for generated flange paths only."""
-        from PySide6.QtWidgets import QHBoxLayout
-        from ui.flange_result_dashboard import FlangeResultDashboard
-        self.setWindowTitle("Flange Result")
-        screen=self.screen()
-        if screen is not None:
-            available=screen.availableGeometry()
-            width=min(1484,max(900,available.width()-32))
-            height=min(1060,max(680,available.height()-48))
-        else:
-            width,height=1484,1060
-        self.setMinimumSize(min(1180,width),min(840,height))
-        self.resize(width,height)
-        self.setSizeGripEnabled(True)
-        self.setStyleSheet("""
-            QDialog { background:#07131d; color:#edf5f8; }
-            QPushButton#DashboardActionButton {
-                background:#102a38; color:#f2fbff; border:1px solid #3a7188;
-                border-radius:9px; padding:14px 20px; font-size:18px; font-weight:900;
-            }
-            QPushButton#DashboardActionButton:hover { background:#174357; border-color:#4dd5e8; }
-            QPushButton#DashboardActionButton:disabled { color:#82939d; background:#17242d; border-color:#35434b; }
-        """)
-        layout=QVBoxLayout(self)
-        layout.setContentsMargins(8,8,8,8)
-        layout.setSpacing(8)
-        self.dashboard=FlangeResultDashboard(self.ctx,self.data,self)
-        self.plot=self.dashboard.plot
-        self.replay_stage_label=self.dashboard.replay_stage_label
-        layout.addWidget(self.dashboard,1)
-        actions=QHBoxLayout()
-        actions.setSpacing(9)
-        save=QPushButton("SAVE NPZ")
-        save.setObjectName("DashboardActionButton")
-        save.setMinimumHeight(74)
-        save.clicked.connect(self.save_inspection)
-        actions.addWidget(save,1)
-        export=QPushButton("EXPORT AT4")
-        export.setObjectName("DashboardActionButton")
-        export.setMinimumHeight(74)
-        export.setEnabled(self.dashboard.at4_passed)
-        export.clicked.connect(self.save_replay)
-        self.export_button=export
-        actions.addWidget(export,1)
-        close=QPushButton("CLOSE")
-        close.setObjectName("DashboardActionButton")
-        close.setMinimumHeight(74)
-        close.clicked.connect(self.accept)
-        actions.addWidget(close,1)
-        layout.addLayout(actions)
+        """Route flange, hole and big-hole paths to the shared final dashboard."""
+        method = "Big Hole" if self.cavity else "Hole" if self.hole else "Flange"
+        _init_trajectory_result_dashboard(
+            self, self.ctx, self.data, f"{method} · Final Trajectory Result")
 
     def save_inspection(self):
         name="F_big_hole_inspection.npz" if self.cavity else "F_hole_inspection.npz" if self.hole else "F_flange_inspection.npz"
