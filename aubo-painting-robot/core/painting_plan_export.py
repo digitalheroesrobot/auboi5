@@ -2,6 +2,7 @@
 import copy
 import hashlib
 import json
+import os
 from pathlib import Path
 import tempfile
 from decimal import Decimal
@@ -263,16 +264,16 @@ def write_plan(csv_path, output_rows, candidate, records, transform, speed, *, p
     path = Path(str(csv_path)+".plan.json")
     joint_path = Path(str(csv_path)+".joints.json")
     joint_payload = spray_joint_groups(payload)
-    # Stage both files before publishing either. Preserve the existing plan
-    # format and return value. If publication fails, remove the new sidecars.
+    # Stage both files before publishing either. Exclusive hard links ensure
+    # a concurrent export can never replace an existing sidecar.
     plan_tmp = joint_tmp = None
     published = []
     try:
         plan_tmp = _stage_json(path,payload,compact=True)
         joint_tmp = _stage_json(joint_path,joint_payload,compact=False)
-        joint_tmp.replace(joint_path)
+        os.link(joint_tmp,joint_path)
         published.append(joint_path)
-        plan_tmp.replace(path)
+        os.link(plan_tmp,path)
         published.append(path)
     except BaseException:
         for sidecar in published:
