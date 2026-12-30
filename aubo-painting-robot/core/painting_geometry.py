@@ -544,8 +544,7 @@ def patch_view_colors(base, labels, focused, excluded, owners, visible_ids):
             selected &= matching
         if selected.any():
             # Vivid pink is distinct from every single and shared ownership color.
-            if matching is None:
-                rgba[~selected, 3] = 92
+            rgba[~selected] = (117, 134, 149, 20)
             rgba[selected] = (255, 38, 148, 255)
             return rgba, .14
     return rgba, .14 if matching is not None else .92

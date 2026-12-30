@@ -1008,9 +1008,9 @@ class TestPaintingGeometry(unittest.TestCase):
         np.testing.assert_array_equal(filtered[:3,:3],base[:3])
         np.testing.assert_array_equal(filtered[:,3],[255,255,255,20,20,20])
         np.testing.assert_array_equal(draw(2,{0,1}),filtered)
-        np.testing.assert_array_equal(draw(0,{0,1})[:,3],[255,255,255,20,20,20])
+        np.testing.assert_array_equal(draw(0,{0,1})[:,3],[255,255,20,20,20,20])
         np.testing.assert_array_equal(draw((1,2),{0,1})[2],[255,38,148,255])
-        np.testing.assert_array_equal(draw((1,2),{0,1})[:,3],[255,255,255,20,20,20])
+        np.testing.assert_array_equal(draw((1,2),{0,1})[:,3],[20,20,255,20,20,20])
         np.testing.assert_array_equal(draw(None,set())[:,3],20)
         np.testing.assert_array_equal(draw(None,None)[:,3],255)
         np.testing.assert_array_equal(draw(None,None)[4,:3],SURFACE_EXCLUDED_RGB)
@@ -1028,6 +1028,7 @@ class TestPaintingGeometry(unittest.TestCase):
         rgba=np.zeros((2,4),np.uint8)
         mesh=Mock();mesh.cell_data={"Surface Selection RGBA":rgba}
         viewer=SimpleNamespace(display_mode="patches",_surface_selection_mesh=mesh,
+            _split_filtered_surface_colors=Mock(),
             _surface_selection_base_rgb=np.array([[10,20,30],[40,50,60]],np.uint8),
             patch_labels=np.array([1,2]),selected_patch_id=1,_surface_excluded_ids=set(),
             _pose_actor=Mock(),_product_edge_actor=Mock(),plotter=Mock())
@@ -1040,11 +1041,11 @@ class TestPaintingGeometry(unittest.TestCase):
         # Assignment focus keeps the target opaque and fades surrounding CAD.
         viewer._surface_robot_assignments={}
         refresh(viewer)
-        np.testing.assert_array_equal(rgba[:,3],[255,92])
+        np.testing.assert_array_equal(rgba[:,3],[255,20])
         viewer._product_edge_actor.GetProperty.return_value.SetOpacity.assert_called_with(.14)
         from core.painting_geometry import robot_area_colors
         expected=robot_area_colors(viewer.patch_labels,{})
-        np.testing.assert_array_equal(rgba[1,:3],expected[1])
+        np.testing.assert_array_equal(rgba[1,:3],[117,134,149])
         self.assertFalse(np.array_equal(rgba[0,:3],expected[0]))
         viewer._surface_robot_assignments=None
         viewer._selected_surface_group=(1,2)
