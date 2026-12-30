@@ -6,7 +6,7 @@ import time
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
-    QProgressBar, QPlainTextEdit, QGroupBox,
+    QProgressBar, QPlainTextEdit, QGroupBox, QScrollArea, QWidget,
 )
 
 from core.standard_waypoints import PROGRESS_PREFIX
@@ -16,7 +16,8 @@ _GROUP_TITLES = {
     "flange": "Group 1 — Flange",
     "hole": "Group 2 — Hole",
     "large_opening": "Group 3 — Large Opening",
-    "visible_side": "Group 4 — Side",
+    "visible_side": "Group 4 — Curved Surface",
+    "rear_flange": "Group 5 — Rear Flange",
 }
 _STATUS_LABELS = {
     "queued": "Queued",
@@ -35,7 +36,7 @@ def _clock(seconds):
     seconds = max(0, int(seconds))
     hours, rem = divmod(seconds, 3600)
     minutes, secs = divmod(rem, 60)
-    return f"{hours:02d}:{minutes:02d}:{secs:02d}" if hours else f"{minutes:02d}:{secs:02d}"
+    return f"{hours:02d}:{minutes:02d}:{secs:02d}"
 
 
 class _GroupPanel:
@@ -85,7 +86,9 @@ class _GroupPanel:
         self.detail.setTextInteractionFlags(Qt.TextSelectableByMouse)
         layout.addWidget(self.detail)
 
+        self.asset = ""
         self.targets_label = QLabel("Targets: —    Candidates: 0    Attempts: 0")
+        self.targets_label.setWordWrap(True)
         self.targets_label.setStyleSheet("color: palette(mid);")
         layout.addWidget(self.targets_label)
 
@@ -206,9 +209,10 @@ class _GroupPanel:
             self.progress.setRange(0, 0)
             self.progress.setFormat("Working · stage progress not reported")
 
+        self.asset = event.get("asset", self.asset)
         targets = ", ".join(map(str, self.target_ids)) if self.target_ids else "—"
         self.targets_label.setText(
-            f"Targets: {targets}    Candidates: {self.candidate_count}    Attempts: {self.attempts}"
+            f"Targets: {targets}    Candidates: {self.candidate_count}    Attempts: {self.attempts}  {self.asset}"
         )
         self.tick(now)
 
@@ -268,7 +272,12 @@ class F6ParallelProgressDialog(QDialog):
 
         self.groups_layout = QVBoxLayout()
         self.groups_layout.setSpacing(8)
-        root.addLayout(self.groups_layout)
+        scroll = QScrollArea(self)
+        scroll.setWidgetResizable(True)
+        panels = QWidget()
+        panels.setLayout(self.groups_layout)
+        scroll.setWidget(panels)
+        root.addWidget(scroll, 1)
 
         log_title = QLabel("Combined log")
         log_title.setStyleSheet("font-weight: 600;")

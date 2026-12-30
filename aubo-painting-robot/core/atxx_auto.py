@@ -1,5 +1,6 @@
 """ATXX-only reuse of independently solved F6 paths, scoped to one run."""
-from functools import partial
+from functools import partial, wraps
+import json
 from itertools import permutations, product
 
 import numpy as np
@@ -17,8 +18,26 @@ def mean_speed(path):
                  / np.ptp(path["time_s"]))
 
 
+def measured(fn):
+    @wraps(fn)
+    def run(key,kind,bounds,root):
+        from core.f6_cell import _event
+        counts=dict(ik=0,f6=0)
+        _event.atxx_metrics=counts
+        try:
+            item=fn(key,kind,bounds,root)
+            if item is not None:
+                item.update(operations=dict(counts))
+            return item
+        finally:
+            (root/(key+".counts")).write_text(json.dumps(counts))
+            del _event.atxx_metrics
+    return run
+
+
+@measured
 def original(key, kind, bounds, root):
-    """Solve once with ordinary F6 settings, retaining only source TCP knots."""
+    """Solve once and keep the original TCP samples and joint hints."""
     from core.f6_cell import _worker
     ctx, robot, mask, work = station._inputs
     def capture(data):
@@ -28,12 +47,18 @@ def original(key, kind, bounds, root):
         if (path["spray_on"].shape != path["time_s"].shape
                 or path["spray_on"].dtype.kind != "b" or not path["spray_on"].all()):
             raise ValueError("Incomplete continuous F6 spray group")
-        conveyor(path,ctx["product"],ctx["vertical_config"][0])
+        motion=ctx["vertical_config"][0]
+        path["time_s"]=path["time_s"]-path["time_s"][0]+(
+            path["origin_x_mm"][0]-1000*motion["workspace_x_min_m"])/motion["workspace_conveyor_speed_mm_s"]
+        conveyor(path,ctx["product"],motion)
+        q=(data.get("six") or {}).get("joints_rad")
+        if q is not None:
+            path["_side_joints"]=np.asarray(q,float)
         np.savez(root/(kind+".seed.npz"),**path)
         return mean_speed(path)
     job = key,kind,bounds,mask,work[kind]
     filename = (ctx.get("atxx_files") or {}).get(kind)
-    if filename:
+    if filename and not ctx.get("atxx_robot"):
         try:
             path = atxx_saved.read_path(filename,kind,ctx,mask,work[kind][0])
         except (KeyError,IndexError,TypeError,OSError,AttributeError) as exc:
@@ -43,6 +68,8 @@ def original(key, kind, bounds, root):
         capture(dict(trajectory=path))
         return None
     solve = checks.opening_candidate if kind == "large_opening" else station._candidate
+    from core.f6_cell import _event
+    _event.atxx_metrics["f6"]+=1
     record,mean = _worker(partial(solve,capture=capture),
                           dict(ctx,atxx_descending=False),robot,job,root)
     # Preserve the verified hole/side process clock. A flange that was sped
@@ -136,7 +163,7 @@ def pack(widths, preferred, lo, hi, speed, vmax, *, fixed=()):
     offsets must be nondecreasing. Pool adjacent violations to minimize
     squared displacement, then clip to the shared workspace interval.
     """
-    kinds = tuple(k for k in ("hole", "flange", "large_opening", SIDE) if k in widths)
+    kinds = tuple(k for k in ("hole", "flange", "large_opening", "rear_flange", SIDE) if k in widths)
     if not kinds or len(kinds)!=len(widths) or any(
             not np.isfinite([widths[k],preferred[k]]).all() or widths[k]<=0 for k in kinds):
         raise ValueError("Invalid ATXX source clock or method")
@@ -237,16 +264,16 @@ def gap_repairs(bank, widths, preferred, movable, lo, hi, speed, vmax):
             yield k,proposal
 
 
-def mixed_batches(root, bank, lo, hi, speed, requested, vmax):
+def mixed_batches(root, bank, lo, hi, speed, requested, vmax, *, locked=()):
     """Read each source clock once. Only request new group positions."""
     widths, preferred, movable = {}, {}, set()
     for kind, candidates in bank.items():
         filename = root/(kind+".seed.npz")
-        if filename.exists():
+        if filename.exists() and kind not in locked:
             movable.add(kind)
             with np.load(filename,allow_pickle=False) as z:
                 duration = float(np.ptp(z["time_s"]))
-                if kind == "flange":
+                if kind == "flange" and "source_file" not in z:
                     duration = float(np.linalg.norm(np.diff(z["display_mm"],axis=0),axis=1).sum())/requested
                 widths[kind] = duration*speed
                 preferred[kind] = float(z["origin_x_mm"][0]) if "origin_x_mm" in z else lo
@@ -259,6 +286,8 @@ def mixed_batches(root, bank, lo, hi, speed, requested, vmax):
             preferred[kind] = c["start_mm"]
         else:
             return
+    if not movable:
+        return
     fixed = widths.keys()-movable
     proposals = list(pack(widths,preferred,lo,hi,speed,vmax,fixed=fixed))
     # Include placements around an existing validated interval. A rigid
@@ -351,6 +380,9 @@ def preflight(src,bounds,frame,base,motion,model,limits,stop,*,redistribute, ref
         x = start+speed*np.r_[0.,np.cumsum(dt)]
         x[-1] = end
         path = atxx_saved._replan_clock(src,x,frame,motion)
+        path.pop("_side_joints",None)
+        if src.get("_atxx_metrics") is not None:
+            src["_atxx_metrics"]["ik"]+=1
         t = path["time_s"]
         if iteration and speed_cap is not None:
             local_speed = np.linalg.norm(np.diff(path["display_mm"],axis=0),axis=1)/np.diff(t)
@@ -366,6 +398,8 @@ def preflight(src,bounds,frame,base,motion,model,limits,stop,*,redistribute, ref
                 continue
             if report["dynamics_ok"]:
                 score = priority(report,q)
+                if "_side_joints" in src:
+                    score=(score,float(np.linalg.norm(q[[0,-1]]-np.asarray(src["_side_joints"])[[0,-1]])))
                 if winner is None or score < winner[0]:
                     winner = score,q
                 continue
@@ -401,6 +435,7 @@ def preflight(src,bounds,frame,base,motion,model,limits,stop,*,redistribute, ref
     raise ValueError(f"Fixed-duration preflight failed · best time stretch {best:.4f}")
 
 
+@measured
 def relocated(key,kind,bounds,root):
     from core.f6_cell import _event, _messages
     from core.aubo_preview import load_model
@@ -415,19 +450,19 @@ def relocated(key,kind,bounds,root):
         f"ATXX {key} · IK and dynamics at X {bounds[0]:.2f} mm",group_status="running",candidate=key)
     spec,_ = load_model(checks.ROOT)
     model = AxialIK(spec["urdf"],spec["base"],spec["tip"],spec["joints"])
-    # Each process pool belongs to one ATXX run. Seed files are immutable
-    # after the initial parallel wave. Never cache IK or validation results.
+    # Each worker keeps one source per revision within this pool.
     if not hasattr(_event, "atxx_sources"):
         _event.atxx_sources = {}
-    if kind not in _event.atxx_sources:
-        _event.atxx_sources[kind] = source(root,kind)
-    src = _event.atxx_sources[kind]
+    stamp=(kind,(root/(kind+".seed.npz")).stat().st_mtime_ns)
+    if stamp not in _event.atxx_sources:
+        _event.atxx_sources[stamp] = source(root,kind)
+    src = dict(_event.atxx_sources[stamp],_atxx_metrics=_event.atxx_metrics)
     path,it = preflight(src,bounds,ctx["product"],ctx["bases"][robot],motion,model,
                         limits(spec),stop,redistribute=kind in ("hole",SIDE),
                         refinements=4 if kind==SIDE else 40,
                         speed_cap=maximum if kind==SIDE else None)
     stop()
-    mean = requested if kind=="flange" else mean_speed(src)
+    mean = requested if kind=="flange" and "source_file" not in src else mean_speed(src)
     if not np.isclose(mean_speed(path),mean,rtol=.001,atol=1e-5):
         raise ValueError("Resampling changed product-relative speed")
     full = (1000*motion["workspace_x_min_m"],1000*motion["workspace_x_max_m"])
@@ -440,3 +475,106 @@ def relocated(key,kind,bounds,root):
     if not np.allclose([item["start_mm"],item["end_mm"]],bounds,rtol=0,atol=1e-5):
         raise ValueError("AT4 changed the proposed interval")
     return dict(item,window_mm=bounds,clock_refinements=it)
+
+
+def intervals(lo,hi,occupied,margin):
+    """Usable X windows after reserving transfers on both sides of anchors."""
+    cursor=lo
+    for start,end in sorted(occupied):
+        if start-margin>cursor:
+            yield cursor,min(hi,start-margin)
+        cursor=max(cursor,end+margin)
+    if cursor<hi:
+        yield cursor,hi
+
+
+def nearby(bounds,gaps):
+    start,end=bounds
+    width=end-start
+    seen={start}
+    for delta in (10.,25.,50.,100.):
+        for x in (start-delta,start+delta):
+            if any(a<=x and x+width<=b for a,b in gaps):
+                seen.add(x)
+                yield x,x+width
+    for a,b in sorted(gaps,key=lambda g: max(g[0]-start,end-g[1],0.)):
+        if b-a>=width:
+            for x in (min(max(start,a),b-width),a,b-width,(a+b-width)/2):
+                if x not in seen:
+                    seen.add(x)
+                    yield x,min(b,x+width)
+
+
+def anchor_windows(gaps,estimates):
+    """Compare cheap estimated loads on either side before a fresh Side solve."""
+    if not gaps:
+        return
+    a,b=max(gaps,key=lambda g:g[1]-g[0])
+    # Put as much estimated work as possible into the other free windows.
+    slack=[y-x for x,y in gaps if (x,y)!=(a,b)]
+    pending=[]
+    for width in sorted(estimates,reverse=True):
+        fit=next((i for i,s in enumerate(slack) if width<=s),None)
+        if fit is None:
+            pending.append(width)
+        else:
+            slack[fit]-=width
+    if pending and sum(pending)<.75*(b-a):
+        left,right=0.,0.
+        for width in pending:
+            if left<right:
+                left+=width
+            else:
+                right+=width
+        yield a+left,b-right
+    yield from sorted(gaps,key=lambda g:g[0]-g[1])
+
+
+@measured
+def imported(key,kind,bounds,root):
+    from core.f6_cell import _event
+    ctx,robot,_,_=station._inputs
+    motion=ctx["vertical_config"][0]
+    src=source(root,kind)
+    from core.f6_cell import _messages
+    station._progress_event(_messages.put,kind,"candidate_start",
+        f"{kind} · checking saved TCP and joints at X {bounds[0]:.6f} mm",group_status="running",candidate=key)
+    path={k:src[k] for k in ("time_s","origin_x_mm","world_mm","display_mm","world_quat_xyzw",
+                              "spray_on","met","rescheduled","executable")}
+    if np.max(np.diff(path["time_s"]))>.010000001:
+        path=atxx_saved._replan_clock(path,path["origin_x_mm"],ctx["product"],motion)
+    conveyor(path,ctx["product"],motion)
+    if "_side_joints" in src:
+        path["_atxx_failed"]=not bool(src["source_passed"])
+        path["_atxx_hint"]=src["_side_joints"]
+        if len(path["time_s"])==len(src["_side_joints"]):
+            path["_side_joints"]=src["_side_joints"]
+    _event.atxx_path=path
+    try:
+        full=tuple(1000*motion["workspace_x_"+k+"_m"] for k in ("min","max"))
+        try:
+            item=checks.candidate(key,kind,full,root,saved_mean=mean_speed(src))
+        except ValueError as exc:
+            if "SPLINE" not in str(exc) or bool(src["source_passed"]):
+                raise
+            # Redistribute slack within the original interval before moving X.
+            from core.aubo_preview import load_model
+            from Axial_IK import AxialIK
+            from D1_Vertical import limits
+            spec,_=load_model(checks.ROOT)
+            model=AxialIK(spec["urdf"],spec["base"],spec["tip"],spec["joints"])
+            def stop():
+                if _event.is_set():
+                    raise RuntimeError("ATXX cancelled")
+            _messages.put(f"{kind} · repairing joint timing within the saved window")
+            revised,it=preflight(dict(src,_atxx_metrics=_event.atxx_metrics),bounds,ctx["product"],
+                ctx["bases"][robot],motion,model,limits(spec),stop,redistribute=True,
+                refinements=8,speed_cap=ctx["vertical_config"][2])
+            _event.atxx_path=revised
+            item=checks.candidate(key,kind,full,root,saved_mean=mean_speed(src))
+            item["clock_refinements"]=it
+    finally:
+        del _event.atxx_path
+    if not np.allclose([item["start_mm"],item["end_mm"]],bounds,atol=1e-5,rtol=0):
+        raise ValueError("AT4 changed the saved interval")
+    return dict(item,inspection=str(src["source_file"]))

@@ -35,7 +35,7 @@ class MixedPlacement(TestCase):
             display[:,0] -= t*30
             src = dict(time_s=t,origin_x_mm=x+30*t,display_mm=display,
                        world_quat_xyzw=Rotation.from_matrix(base[:3,:3]@rot).as_quat())
-            for n in range(1,5):
+            for n in range(1,len(GROUP)+1):
                 for kinds in combinations(GROUP,n):
                     with self.subTest(robot=name,methods=kinds):
                         for batch in auto.pack(dict.fromkeys(kinds,15.),dict.fromkeys(kinds,x),
@@ -81,7 +81,7 @@ class MixedPlacement(TestCase):
 
     def test_side_last_pruning_matches_post_filter(self):
         from test_atxx import item
-        bank = {k:[item(k,x,x+10) for x in (0,40,100,200)] for k in GROUP}
+        bank = {k:[item(k,x,x+10) for x in (0,40,100,200,300)] for k in GROUP}
         args = bank,30.,np.ones(6),set()
         expected = [r for r,p in atxx.schedules(*args) if p[-1]["method"]==auto.SIDE]
         self.assertTrue(expected)

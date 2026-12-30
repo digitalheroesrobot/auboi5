@@ -44,6 +44,14 @@ def distribute(labels, allowed, owners, selections):
 
 
 def analyse_method(ctx, robot, mask, kind, selected, views, event, progress):
+    if getattr(event,"atxx_path",None) is not None:
+        from core.atxx_saved import validate_side
+        def stop():
+            if event.is_set():
+                raise RuntimeError("ATXX cancelled")
+        return run_method(kind,selected,validate_side,event.atxx_path,ctx["vertices"],ctx["faces"],
+                          ctx["profile"],ctx["product"],ctx["bases"][robot],ctx["vertical_config"],
+                          robot,event,stop,progress,kind=kind,ownership=(ctx["labels"],mask,selected))
     if kind == "hole":
         from core.hole_auto import analyse
         analyse = partial(analyse, entry_views=views)
@@ -52,16 +60,16 @@ def analyse_method(ctx, robot, mask, kind, selected, views, event, progress):
         analyse = partial(analyse, view=views, cavity_contour=True)
     elif kind == "flange":
         from core.flange_auto import analyse
-    elif kind == "visible_side":
+    elif kind in ("visible_side","rear_flange"):
         from core.side_scope import analyse
-        if ctx.get("atxx_side_seed"):
+        if kind=="visible_side" and ctx.get("atxx_side_seed"):
             analyse = partial(analyse, side_seed=ctx["atxx_side_seed"])
     else:
         raise ValueError(f"Unknown F6 surface {kind}")
     return run_method(kind, selected, analyse,
                ctx["vertices"], ctx["faces"], ctx["labels"], mask, selected,
-               dict.fromkeys(selected, kind), ctx["profile"],
-               None if kind == "visible_side" else ctx["spacing"], event, progress,
+               dict.fromkeys(selected, "visible_side" if kind=="rear_flange" else kind), ctx["profile"],
+               None if kind in ("visible_side","rear_flange") else ctx["spacing"], event, progress,
                product=ctx["product"], robot_base=ctx["bases"][robot],
                vertical_config=ctx["vertical_config"], robot_name=robot)
 

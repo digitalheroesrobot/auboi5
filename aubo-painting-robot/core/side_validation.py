@@ -93,12 +93,17 @@ def gun_test(path,frame,surface,stop):
 
 def kinematics(path,base,model,stop,progress):
     from Aubo_Full_Pose import search
+    if path.get("_atxx_metrics") is not None:
+        path["_atxx_metrics"]["ik"]+=1
     positions=(path["world_mm"]/1000-base[:3,3])@base[:3,:3]
     rotations=base[:3,:3].T@Rotation.from_quat(path["world_quat_xyzw"]).as_matrix()
     if "time_s" in path and "joint_limits" in path:
         from Trajectory_Search import ranked
         routes=[q for q,_ in ranked(model,positions,rotations,path["time_s"],path["joint_limits"],stop)]
         if routes:
+            hint=path.get("_atxx_hint")
+            if hint is not None:
+                routes.sort(key=lambda q: np.linalg.norm(q[[0,-1]]-hint[[0,-1]]))
             if "roll_family" in path:
                 from core.side_roll_search import families
                 routes.sort(key=lambda q: families(model,q[:1],stop)[0]!=path["roll_family"])
@@ -218,6 +223,8 @@ def _validate(path,frame,base,surface,profile,vertices,faces,name,event,stop,pro
         model=AxialIK(spec["urdf"],spec["base"],spec["tip"],spec["joints"])
         from D1_Vertical import limits
         request=dict(path,joint_limits=limits(spec)) if path.get("rescheduled") else path
+        if hasattr(event,"atxx_metrics"):
+            request=dict(request,_atxx_metrics=event.atxx_metrics)
         if solution is not None and "_side_joints" in solution:
             generated=solution.get("generated")
             if generated:
@@ -230,6 +237,12 @@ def _validate(path,frame,base,surface,profile,vertices,faces,name,event,stop,pro
                 stop()
                 progress(f"[F6] {source} joints rejected · {exc} · solving IK")
                 solution=None
+                if "_atxx_hint" in path and path.get("_atxx_failed"):
+                    from core.atxx_saved import repair_joints
+                    request["_atxx_metrics"]["ik"]+=1
+                    solution=repair_joints(path["_atxx_hint"],path,base,model,stop)
+                    if solution:
+                        progress("[ATXX] Repaired local IK · validating complete spline and scene")
             else:
                 progress(f"[F6] {source} FK passed at {len(path['time_s'])} knots · checking AT2–AT4")
         if solution is not None and "_failed_side" in solution:

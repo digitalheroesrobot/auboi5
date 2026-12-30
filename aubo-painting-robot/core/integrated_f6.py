@@ -53,7 +53,7 @@ def coverage(ctx, mask, kind, patches, xyz, quat, cancel, *, metrics=None):
     points, ids, weights, normals, tree = geometry[kind]
     hits = np.zeros(len(ids),bool)
     tangent = np.tan(np.deg2rad(profile["spray_cone_angle_deg"])/2)
-    reach = 150. if kind=="visible_side" else float(profile["standoff_mm"])
+    reach = 150. if kind in ("visible_side","rear_flange") else float(profile["standoff_mm"])
     if not 0 < tangent < np.inf or not 0 < reach < np.inf:
         raise ValueError("Invalid footprint settings")
     radius = (reach+.25)*np.hypot(1,tangent)
@@ -78,7 +78,7 @@ def coverage(ctx, mask, kind, patches, xyz, quat, cancel, *, metrics=None):
         raise ValueError("Missing positive sampled area on an assigned surface")
     ratios = dict(zip(labels, painted / totals))
     scores = {str(patch):float(ratios[patch]) for patch in patches}
-    if kind == "visible_side":
+    if kind in ("visible_side","rear_flange"):
         # The selected Side is one weighted target, even if an entire patch
         # remains unresolved. Preserve zero patch scores for reassignment.
         percent = 100.*float(weights[hits].sum())/float(weights.sum())
@@ -102,7 +102,7 @@ def replay(ctx,robot,path):
 
 def opening_method(ctx,robot,mask,kind,selected,views,event,progress):
     from core.f6_cell import analyse_method
-    if len(selected)==1:
+    if len(selected)==1 or getattr(event,"atxx_path",None) is not None:
         # A plain entrance selection otherwise returns an inspection guide only.
         return analyse_method(ctx,robot,mask,kind,selected,dict(views,atx_open_orbit=True),event,progress)
     from core.f6_groups import run_method
@@ -142,6 +142,9 @@ def opening_candidate(ctx,robot,job,root,event,progress,*,capture=None):
     (root/(key+".summary")).write_text(station._json(record))
     item = dict(record,key=key,start_mm=float(xs[0]),end_mm=float(xs[-1]),
                 payload_id=hashlib.sha256(csv+joints).hexdigest())
+    if ctx.get("atxx_robot"):
+        from core.atxx_saved import save_asset
+        save_asset(data,item,ctx,mask,selected,views,root)
     return item if capture is None else (item, capture(data))
 
 

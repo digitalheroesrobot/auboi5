@@ -7937,11 +7937,8 @@ class MainWindow(QMainWindow):
             parent.mkdir(parents=True,exist_ok=True)
             self._standard_cancel_event = threading.Event()
             from ui.atxx_files import InspectionFiles
-            from core.flange_back import rear_ids
-            by_id = {int(i):ctx["methods"].get(str(i)) for i in np.unique(labels[mask])}
-            fronts = [i for i,k in by_id.items() if k=="flange"]
-            for i in rear_ids(ctx["vertices"],ctx["faces"],labels,fronts):
-                by_id[i] = "visible_side"
+            from core.f6_station import classified
+            by_id = classified(ctx, mask, separate_rear=True)
             picker = InspectionFiles(set(by_id.values()), self)
             if picker.exec()!=QDialog.Accepted:
                 self._standard_cancel_event = None
@@ -7949,6 +7946,7 @@ class MainWindow(QMainWindow):
                 return
             ctx["atxx_files"] = dict(picker.files)
             ctx["atxx_relocate"] = picker.relocate.isChecked()
+            ctx["atxx_move_side"] = picker.move_side.isChecked()
             picker.deleteLater()
             ctx["bore_views"] = bore_views
             ctx["opening_views"] = opening_views or {}

@@ -101,7 +101,7 @@ def measurement(result):
         method = clock.get("method")
         patches = sorted(set(map(int, clock.get("patches", []))))
         group_id = clock.get("group_id")
-        if (not robot or method not in ("flange", "hole", "large_opening", "visible_side")
+        if (not robot or method not in ("flange", "hole", "large_opening", "visible_side", "rear_flange")
                 or not patches or t.ndim != 1 or len(t) < 2 or x.shape != t.shape
                 or not np.isfinite(np.r_[t, x, speed]).all() or speed <= 0
                 or np.any(np.diff(t) <= 0)

@@ -211,7 +211,8 @@ def station_fields(ctx, robot, mask, work, data, *, plan=None, transfers=None, m
     path = dict(time_s=t,origin_x_mm=1000*x,world_mm=xyz,world_quat_xyzw=quat,spray_on=spray)
     for candidate in plan or ():
         if "side_coverage_percent" in candidate:
-            out["ml_side_coverage_percent"] = float(candidate["side_coverage_percent"])
+            target="rear_flange" if candidate.get("method")=="rear_flange" else "side"
+            out["ml_"+target+"_coverage_percent"] = float(candidate["side_coverage_percent"])
     out["ml_motion_validated"] = True
     verified = all(c.get("coverage_verified",True) and not c.get("unverified_openings")
                    for c in plan or ())

@@ -22,6 +22,16 @@ def _progress_event(progress, group, stage, message, **fields):
     progress(PROGRESS_PREFIX + json.dumps(payload, allow_nan=False))
 
 
+def classified(ctx, mask, *, separate_rear):
+    from core.flange_back import rear_ids
+    labels = ctx["labels"]
+    kinds = {int(i):ctx["methods"].get(str(i)) for i in np.unique(labels[mask])}
+    fronts = [i for i,k in kinds.items() if k=="flange"]
+    for i in rear_ids(ctx["vertices"],ctx["faces"],labels,fronts):
+        kinds[i] = "rear_flange" if separate_rear else "visible_side"
+    return kinds
+
+
 def tasks(ctx, robot, mask, stop, *, allow_open_orbit=False):
     """Keep one continuous ON group per method. Resolve the cavity before grouping."""
     from core.f6_groups import GROUP
@@ -32,14 +42,10 @@ def tasks(ctx, robot, mask, stop, *, allow_open_orbit=False):
     ids = set(map(int, np.unique(labels[mask])))
     if not ids:
         raise ValueError(f"{robot}: no assigned paintable surfaces")
-    kinds = {i: ctx["methods"].get(str(i)) for i in ids}
+    kinds = classified(ctx,mask,separate_rear=allow_open_orbit)
     invalid = [i for i in ids if kinds[i] not in GROUP]
     if invalid:
         raise ValueError(f"Missing F6 surface types: {invalid}")
-
-    from core.flange_back import rear_ids
-    for i in rear_ids(vertices,faces,labels,[j for j in ids if kinds[j]=="flange"]):
-        kinds[i]="visible_side"
 
     def view(i):
         points = vertices[np.unique(faces[mask & (labels == i)])]
@@ -250,7 +256,10 @@ def _candidate(ctx, robot, job, root, event, progress, *, capture=None):
     digest.update(joints)
     item = dict(record, key=key, start_mm=float(xs[0]), end_mm=float(xs[-1]),
                 payload_id=digest.hexdigest())
-    return item if capture is None else (item,capture(data))
+    if ctx.get("atxx_robot"):
+        from core.atxx_saved import save_asset
+        save_asset(data,item,ctx,mask,selected,views,root)
+    return item if capture is None else (item, capture(data))
 
 
 def validate(ctx, robot, plan, root, folder, cancel, progress):
@@ -306,6 +315,9 @@ def archive(ctx, robot, mask, work, bank, errors, plan, pair, transfers, root, f
         data["output_"+suffix.replace(".","_")] = np.frombuffer((folder/(robot+"."+suffix)).read_bytes(),np.uint8)
     for c in plan:
         data[c["method"]+"_analysis_csv"] = np.frombuffer((root/(c["key"]+".analysis")).read_bytes(),np.uint8)
+        if ctx.get("atxx_robot"):
+            with np.load(root/(c["key"]+".asset.npz"),allow_pickle=False) as saved:
+                data.update({"asset_"+c["method"]+"_"+k:saved[k] for k in saved.files})
     for choices in bank.values():
         for c in choices:
             for suffix in ("csv","csv.joints.json"):

@@ -1,6 +1,8 @@
 """ATXX: parallel method solves and a single serial conveyor schedule."""
 from concurrent.futures import ProcessPoolExecutor, wait, FIRST_COMPLETED
+import json
 import multiprocessing
+import time
 from pathlib import Path
 from queue import Empty
 from tempfile import TemporaryDirectory
@@ -289,26 +291,19 @@ def generate(ctx, robot, mask, parent, cancel, progress):
     if not np.isfinite([lo, hi, speed, requested, maximum]).all() or not (
             lo < hi and speed > 0 and 0 < requested <= maximum):
         raise ValueError("Invalid workspace or speed settings")
+    started=time.monotonic()
     work = station.tasks(ctx, robot, mask, stop, allow_open_orbit=True)
     from core import atxx_saved
-    ctx = atxx_saved.prepare_side(ctx, mask, work, progress)
+    ctx=dict(ctx,atxx_robot=robot)
     stop()
     files = ctx.get("atxx_files") or {}
     if not files.keys() <= work.keys():
         raise ValueError("NPZ supplied for an unselected or absorbed group")
     automatic = ctx.get("atxx_relocate", True)
-    fixed = {} if automatic else files
-    if len(fixed)>1:
-        conflict = (atxx_saved.opening_conflict(fixed) if set(fixed)==atxx_saved.OPENING_SET
-                    else atxx_saved.clock_conflicts(fixed))
+    if not automatic and len(files)>1 and set(files)==atxx_saved.OPENING_SET:
+        conflict=atxx_saved.opening_conflict(files)
         if conflict:
-            raise ValueError(f"Fixed NPZ windows overlap or touch ({conflict}). "
-                             "Enable automatic repositioning for all selected groups.")
-    if automatic:
-        progress(f"ATXX · {robot} · parallel F6 and automatic X placement for {len(work)} groups")
-    elif "visible_side" in work and ("hole" in work or "flange" in work):
-        ctx = dict(ctx, atxx_descending=True)
-        progress("ATXX · side first · parallel hole and flange probes · decreasing X toward zero")
+            raise ValueError(f"Fixed NPZ windows overlap or touch ({conflict}). Enable automatic repositioning.")
     if "hole" in work:
         selected, views = work["hole"]
         views.update({p:v for p,v in (ctx.get("bore_views") or {}).items() if p in selected})
@@ -316,6 +311,9 @@ def generate(ctx, robot, mask, parent, cancel, progress):
     vmax = np.array([model["limits"][j]["max_velocity"] for j in model["joints"]])
     if vmax.shape != (6,) or not np.isfinite(vmax).all() or np.any(vmax <= 0):
         raise ValueError("Invalid robot velocity limits")
+    if files:
+        from auboi5_painting_moveit.tcp import model_identity
+        ctx["atxx_model"]=model_identity(model)
     bank = {k: [] for k in work}
     for kind, (selected, _) in work.items():
         station._progress_event(progress, kind, "group_queued", "ATXX",
@@ -325,6 +323,7 @@ def generate(ctx, robot, mask, parent, cancel, progress):
     event, messages = mp.Event(), mp.Queue()
     workers = min(capacity(), len(work))
 
+    totals=dict(ik=0,f6=0)
     def drain():
         while True:
             try:
@@ -333,49 +332,143 @@ def generate(ctx, robot, mask, parent, cancel, progress):
                 return
             progress(line)
 
-    with TemporaryDirectory(dir=parent, prefix=".atxx-") as tmp, ProcessPoolExecutor(
+    from contextlib import ExitStack
+    with TemporaryDirectory(dir=parent, prefix=".atxx-") as tmp, ExitStack() as stack:
+        root=Path(tmp)
+        sources=atxx_saved.stage(ctx,mask,work,root,progress)
+        for kind in work:
+            asset=sources.get(kind,{}).get("asset","New F6")
+            status="WAITING FOR SIDE" if "visible_side" in work and kind!="visible_side" else "Preparing"
+            station._progress_event(progress,kind,"source",status+" · "+asset,asset=asset,group_status="queued")
+        pool=stack.enter_context(ProcessPoolExecutor(
             workers, mp_context=mp, initializer=checks.setup,
-            initargs=(ctx, robot, mask, work, event, messages, mp.Lock(), workers)) as pool:
+            initargs=(ctx, robot, mask, work, event, messages, mp.Lock(), workers)))
         root = Path(tmp)
         pending = {}
         try:
             from core import atxx_auto
             attempts = dict.fromkeys(bank,0)
+            side = atxx_auto.SIDE
+            locked = set() if automatic else set(sources)-{side}
+            move_side = ctx.get("atxx_move_side",False)
+            margin = max(1e-5, speed*.01)
+            def report_failure(kind,reason):
+                station._progress_event(progress,kind,"group_failed","FAILED · "+reason,group_status="failed")
+                raise ValueError(f"ATXX · {kind} · {reason}. No export. " + " | ".join(errors[-3:]))
+
             def trials():
-                if automatic:
-                    yield atxx_auto.original, dict.fromkeys(bank,(lo,hi))
-                    # Retry only missing fresh seeds when mixed with inspections.
-                    # A new clock cannot be proposed without a complete TCP path.
-                    if files:
-                        fresh = {k:[] for k in work if k not in files}
-                        for bounds in windows(fresh,lo,hi) if fresh else ():
-                            retry = {k:b for k,b in bounds.items()
-                                     if not bank[k] and not (root/(k+".seed.npz")).exists()}
-                            if not retry:
+                frozen={k:sources[k]["bounds"] for k in locked}
+                ordered=sorted((x,y,k) for k,(x,y) in frozen.items())
+                for (_,y,k),(x,_,other) in zip(ordered,ordered[1:]):
+                    if x-y<margin:
+                        report_failure(k,f"Locked interval conflicts with {other} at {y:.6f} / {x:.6f} mm")
+                gaps=list(atxx_auto.intervals(lo,hi,frozen.values(),margin))
+                if side in bank:
+                    if side in sources:
+                        bounds=sources[side]["bounds"]
+                        if any(a<=bounds[0] and bounds[1]<=b for a,b in gaps):
+                            yield atxx_auto.imported,{side:bounds}
+                        else:
+                            errors.append(f"Side {bounds} conflicts with locked intervals {frozen} or workspace")
+                        if not bank[side] and (move_side or not sources[side]["passed"]):
+                            for slot in atxx_auto.nearby(bounds,gaps):
+                                yield atxx_auto.relocated,{side:slot}
+                                if bank[side]:
+                                    break
+                    if not bank[side] and (side not in sources or not sources[side]["passed"]):
+                        if side in sources:
+                            progress("Side recovery exhausted · F6 RECALCULATED")
+                            sources.pop(side)
+                        estimates=[np.ptp(sources[k]["bounds"]) if k in sources else
+                                   (hi-lo)/max(4,2*len(work)) for k in work if k!=side and k not in locked]
+                        for slot in atxx_auto.anchor_windows(gaps,estimates):
+                            yield atxx_auto.original,{side:slot}
+                            if bank[side]:
                                 break
-                            yield atxx_auto.original,retry
-                    lower = max(0.,lo) if "visible_side" in bank and len(bank)>1 else lo
-                    for batch in atxx_auto.mixed_batches(root,bank,lower,hi,speed,requested,vmax):
-                        yield atxx_auto.relocated,batch
-                    # A loaded path must never be replaced with a new F6 path.
-                    if files:
-                        return
-                    progress("ATXX · no verified placement yet · trying residual windows")
-                    # Automatic fallback can use gaps on either side of Side.
-                    for b in windows(bank,lower,hi):
-                        yield checks.candidate,b
+                    if not bank[side]:
+                        report_failure(side,"Unable to establish Curved Surface anchor")
+                    anchor=bank[side][0]
+                    frozen[side]=(anchor["start_mm"],anchor["end_mm"])
+                    locked.add(side)
+                    station._progress_event(progress,side,"anchor",f"ANCHOR LOCKED · {frozen[side]} mm",
+                                            group_status="candidate_ready")
+                if len(locked)==len(bank) and len(bank)==1 and side in bank:
                     return
-                for b in free_windows(bank,fixed,lo,hi,speed):
-                    yield checks.candidate,b
+                gaps=sorted(atxx_auto.intervals(lo,hi,frozen.values(),margin),key=lambda g:g[0]-g[1])
+                remaining=set(bank)-{side}
+                initial={}
+                for k in sorted(remaining):
+                    if k in sources:
+                        x,y=sources[k]["bounds"]
+                        if lo<=x<y<=hi and (k in locked or any(a<=x and y<=b for a,b in gaps)):
+                            initial[k]=(x,y)
+                        elif k in locked:
+                            report_failure(k,f"Locked interval {x,y} does not fit")
+                        else:
+                            progress(f"ATXX · {k} original X {x,y} blocked · skipping IK")
+                    elif gaps:
+                        initial[k]=gaps[0]
+                if not gaps and remaining-locked:
+                    errors.append(f"No free interval between {frozen}")
+                yield atxx_auto.original,initial
+                for k in locked:
+                    if not bank[k]:
+                        report_failure(k,f"Failed validation at locked interval {frozen[k]}")
+                # Try the other side of the reservation only for missing geometry.
+                for gap in gaps[1:]:
+                    missing={k:gap for k in remaining if k not in sources and not bank[k]
+                             and not (root/(k+".seed.npz")).exists()}
+                    if missing:
+                        yield atxx_auto.original,missing
+                probes={k:atxx_auto.nearby(sources[k]["bounds"],gaps)
+                        for k in remaining-locked if k in sources}
+                while probes:
+                    batch={k:next(it,None) for k,it in probes.items() if not bank[k]}
+                    batch={k:v for k,v in batch.items() if v is not None}
+                    if not batch:
+                        break
+                    yield atxx_auto.relocated,batch
+                def placements():
+                    for batch in atxx_auto.mixed_batches(root,bank,lo,hi,speed,requested,vmax,locked=locked):
+                        yield atxx_auto.relocated,batch
+                yield from placements()
+                # Geometry replacement is a last resort for a rejected path only.
+                retry={k for k in remaining-locked if not bank[k] and k in sources
+                       and any(b-a>=np.ptp(sources[k]["bounds"]) for a,b in gaps)}
+                for k in retry:
+                    progress(f"{k} · NPZ recovery exhausted · F6 RECALCULATED")
+                    sources.pop(k)
+                if retry:
+                    for k in retry:
+                        (root/(k+".seed.npz")).unlink(missing_ok=True)
+                    yield atxx_auto.original,dict.fromkeys(retry,gaps[0])
+                    yield from placements()
+                fresh={k:bank[k] for k in remaining-locked if k not in sources and
+                       not (root/(k+".seed.npz")).exists()}
+                if fresh:
+                    for a,b in gaps:
+                        for batch in windows(fresh,a,b):
+                            yield atxx_auto.original,batch
+                if move_side and side in bank and len(bank)>1:
+                    progress("ATXX · transfer and placement alternatives exhausted · releasing Side by permission")
+                    locked.remove(side)
+                    yield from placements()
             for wave,(method,batch) in enumerate(trials()):
                 stop()
                 added = set()
                 for kind, bounds in batch.items():
-                    if kind in fixed and bank[kind]:
+                    if kind in locked and bank[kind]:
                         continue
-                    if automatic and method is checks.candidate and kind=="visible_side" and bank[kind]:
+                    solver=atxx_auto.imported if method is atxx_auto.original and kind in sources else method
+                    placement=solver in (atxx_auto.imported,atxx_auto.relocated)
+                    revision="asset" if kind in sources else "fresh"
+                    token = ("placement" if placement else "F6",kind,revision,*np.round(bounds,7))
+                    if placement and (bounds[0]<lo or bounds[1]>hi or bounds[0]>=bounds[1]):
                         continue
-                    token = (method,kind, *np.round(bounds, 5))
+                    if placement and any(k!=kind and bank[k] and not
+                            (bounds[1]+margin<=bank[k][0]["start_mm"] or bounds[0]>=bank[k][0]["end_mm"]+margin)
+                            for k in locked):
+                        continue
                     if token in seen:
                         continue
                     seen.add(token)
@@ -384,9 +477,6 @@ def generate(ctx, robot, mask, parent, cancel, progress):
                     station._progress_event(progress, kind, "candidate_queued",
                         f"ATXX {key} · {bounds[0]:.2f}–{bounds[1]:.2f} mm",
                         group_status="queued", candidate=key, attempt=attempts[kind], remaining_s=None)
-                    solver = atxx_saved.candidate if kind in fixed else method
-                    if kind in fixed:
-                        progress(f"ATXX · {kind} · revalidating {Path(fixed[kind]).name}")
                     pending[pool.submit(solver, key, kind, bounds, root)] = kind
                 while pending:
                     stop()
@@ -394,6 +484,10 @@ def generate(ctx, robot, mask, parent, cancel, progress):
                     drain()
                     for future in done:
                         kind = pending.pop(future)
+                        counter=root/(f"{kind}_{wave}.counts")
+                        if counter.exists():
+                            for metric,count in json.loads(counter.read_text()).items():
+                                totals[metric]+=count
                         try:
                             c = future.result()
                             if c is None:
@@ -402,34 +496,39 @@ def generate(ctx, robot, mask, parent, cancel, progress):
                                 continue
                         except (ValueError, RuntimeError) as exc:
                             stop()
-                            if kind in fixed or (method is atxx_auto.original and kind in (ctx.get("atxx_files") or {})):
-                                raise ValueError(f"ATXX · {kind} NPZ rejected: {exc}. "
-                                                 "Clear the file to calculate this group.") from exc
-                            errors.append(f"{kind}: {exc}")
+                            if "validation unavailable" in str(exc).lower():
+                                report_failure(kind,str(exc))
+                            errors.append(f"{kind} {batch[kind]}: {exc}")
                             station._progress_event(progress, kind, "candidate_rejected",
                                                     str(exc), group_status="retrying", remaining_s=None)
                             continue
-                        if kind in fixed:
-                            progress(f"ATXX · fixed {kind} X {c['start_mm']:.3f}–{c['end_mm']:.3f} mm")
+                        src=sources.get(kind)
+                        moved=bool(src and not np.allclose([c["start_mm"],c["end_mm"]],src["bounds"],atol=1e-5,rtol=0))
+                        c.update(tcp_reused=bool(src),repositioned=moved,repaired=bool(src and not src["passed"]))
+                        status=("F6 CALCULATED" if not src else "NPZ REPAIRED" if c["repaired"] else
+                                "NPZ REPOSITIONED" if moved else "NPZ REUSED" if c.get("joint_reuse") else
+                                "NPZ REUSED WITH IK REVALIDATION")
+                        c["reuse_status"]=status
+                        c["asset"]=f"{src['asset'] if src else ''} · {status} · X {c['start_mm']:.6f}–{c['end_mm']:.6f} mm"
+                        ops=c.get("operations",{})
+                        c["asset"]+=f" · joints {'reused' if c.get('joint_reuse') else 'calculated'}"
+                        c["asset"]+=f" · IK {ops.get('ik',0)} · F6 {ops.get('f6',0)}"
                         if all(old["payload_id"] != c["payload_id"] for old in bank[kind]):
                             bank[kind].append(c)
                             added.add(c["payload_id"])
                         station._progress_event(progress, kind, "candidate_ready",
-                            f"{c['start_mm']:.2f} → {c['end_mm']:.2f} mm",
+                            c["asset"],asset=c["asset"],
                             group_status="candidate_ready", candidate_count=len(bank[kind]))
                 if not added:
                     continue
                 options = schedules(bank, speed, vmax, tried, added=added, stop=stop)
-                if automatic and "visible_side" in bank:
-                    options = [(rank,plan) for rank,plan in options
-                               if all(c["start_mm"]>=0 for c in plan if c["method"]!="visible_side")]
                 counts = ", ".join(f"{k} {len(v)}" for k,v in bank.items())
                 progress(f"ATXX · saved candidates: {counts} · {len(options)} new complete schedules · {len(tried)} tested")
                 for rank, plan in options:
                     stop()
                     tried.add(rank[-1])
                     order = " → ".join(c["method"] for c in plan)
-                    progress(f"ATXX · {order} · OFF {rank[-2]:.3f} s")
+                    progress(f"ATXX · VALIDATING TRANSFERS · {order} · OFF {rank[-2]:.3f} s")
                     with TemporaryDirectory(dir=root) as attempt:
                         folder = Path(attempt) / "result"
                         folder.mkdir()
@@ -449,11 +548,25 @@ def generate(ctx, robot, mask, parent, cancel, progress):
                         output = Path(parent) / f"ATXX_{robot}_{uuid4().hex[:12]}"
                         for c in plan:
                             station._progress_event(progress, c["method"], "group_complete",
-                                f"Validated · {c['seconds']:.3f} s", group_status="complete")
+                                f"VALIDATED · {c['seconds']:.3f} s",asset=c["asset"],group_status="complete")
                         stop()
+                        drain()
+                        summary=dict(totals,schedules=len(tried),elapsed_s=round(time.monotonic()-started,2))
+                        for metric in ("tcp_reused","joint_reuse","repositioned","repaired"):
+                            summary[metric]=sum(bool(c.get(metric)) for c in plan)
+                        if isinstance(data,dict):
+                            data["atxx_metrics"]=summary
+                        progress(f"ATXX · VALIDATED · {summary}")
                         folder.rename(output)
                         return output, plan, ctx, data
             counts = {k: len(v) for k, v in bank.items()}
+            errors.append("Workspace %.3f–%.3f mm · locked %s · missing %s" % (
+                lo,hi,{k:(bank[k][0]["start_mm"],bank[k][0]["end_mm"]) for k in locked if bank[k]},
+                [k for k in bank if not bank[k]]))
+            progress(f"ATXX · FAILED · {time.monotonic()-started:.2f} s · {totals} · {len(tried)} schedules")
+            for k in bank:
+                station._progress_event(progress,k,"group_failed","FAILED · "+str(errors[-2:] or counts),
+                                        group_status="failed")
             raise ValueError(f"ATXX · no validated schedule in sampled windows. No export. "
                              f"Candidates {counts}, schedules tested {len(tried)}\n" + "\n".join(errors[-5:]))
         finally:
