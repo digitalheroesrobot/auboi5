@@ -1034,26 +1034,22 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             QMessageBox.critical(self, "Robot Selection Error", str(exc))
 
-    def _restore_product_pose_for_path(self, selected_path):
-        """Restore a pose only for the exact STEP file it was saved with."""
-        selected_path = Path(selected_path).expanduser().resolve()
-        saved_path = str(
-            self.product_file_settings.value("product/last_pose_path", "")
-        ).strip()
-        if saved_path != str(selected_path):
-            self._save_product_transform(np.eye(4, dtype=np.float64))
-            return
+    def _apply_product_world_pose_for_import(self, transform_m):
+        """Apply the active World Robot Settings pose to each newly loaded STEP."""
+        matrix = np.asarray(transform_m, dtype=np.float64)
+        if (
+            matrix.shape != (4, 4)
+            or not np.all(np.isfinite(matrix))
+            or not np.allclose(matrix[3], [0.0, 0.0, 0.0, 1.0], atol=1e-8)
+        ):
+            raise ValueError("Configured product World pose must be a finite 4x4 transform.")
 
-        raw_matrix = self.product_file_settings.value(
-            "product/last_pose_matrix", ""
-        )
-        try:
-            matrix = np.asarray(json.loads(str(raw_matrix)), dtype=np.float64)
-            self.viewer.restore_product_transform(matrix)
-        except (TypeError, ValueError, json.JSONDecodeError) as exc:
-            self.status_bar.showMessage(
-                f"Saved product pose could not be restored: {exc}", 10000
-            )
+        # Keep the complete pose (including World translation) pending until
+        # the STEP source unit is known. The viewport applies orientation at
+        # its origin; World translation remains authoritative in settings and
+        # is consumed by all CAD-to-World / robot-frame conversions.
+        self._pending_world_product_transform_m = matrix.copy()
+        self._apply_pending_world_product_transform()
 
     def _restore_last_product_session(self):
         """Reload the last selected STEP product and its saved World pose."""
@@ -5298,6 +5294,13 @@ class MainWindow(QMainWindow):
             return
 
         try:
+            # Snapshot the operator's World-frame product pose before STEP
+            # loading. A new CAD file must inherit these active settings;
+            # a previous file's saved viewport pose must never replace them.
+            from core.world_pose import world_pose_record_to_matrix
+            configured_product_transform_m = world_pose_record_to_matrix(
+                self.world_robot_settings["product_world"]
+            )
             mesh = load_step(selected_path)
         except Exception as exc:
             QMessageBox.critical(
@@ -5360,7 +5363,7 @@ class MainWindow(QMainWindow):
         self.active_stage = STAGE_GEOMETRY_INSPECTION
 
         self.viewer.show_product(mesh)
-        self._restore_product_pose_for_path(selected_path)
+        self._apply_product_world_pose_for_import(configured_product_transform_m)
 
         # STEP is translated into canonical millimetres by Open CASCADE.
         # Detect internal cylindrical surfaces immediately after import so
