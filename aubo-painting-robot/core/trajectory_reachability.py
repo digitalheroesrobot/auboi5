@@ -886,50 +886,53 @@ def write_conveyor_preview_csv(path, preview, robot_name, *, fixed_path=None):
     staged = {}
     temporaries = []
     try:
-        with tempfile.TemporaryDirectory(prefix=".conveyor-export-", dir=moving_base.parent) as tmp:
-            stage = Path(tmp)
-            for key, value, is_csv in outputs + csv_outputs:
-                with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8",
-                        newline="" if is_csv else None, dir=stage,
-                        prefix=key+".", suffix=".tmp", delete=False) as stream:
-                    temporary = Path(stream.name)
-                    temporaries.append(temporary)
-                    staged[key] = temporary
-                    if is_csv:
-                        writer = csv.DictWriter(stream, fieldnames=fields)
-                        writer.writeheader()
-                        writer.writerows(value)
-                    else:
-                        stream.write(value)
+        for key, value, is_csv in outputs + csv_outputs:
+            parent = (
+                fixed_base.parent
+                if key.startswith("fixed_") and fixed_base is not None
+                else moving_base.parent
+            )
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8",
+                    newline="" if is_csv else None, dir=parent,
+                    prefix="."+key+".", suffix=".tmp", delete=False) as stream:
+                temporary = Path(stream.name)
+                temporaries.append(temporary)
+                staged[key] = temporary
+                if is_csv:
+                    writer = csv.DictWriter(stream, fieldnames=fields)
+                    writer.writeheader()
+                    writer.writerows(value)
+                else:
+                    stream.write(value)
 
-            while True:
-                from core.trajectory_export_naming import unique_export_path
-                moving_path = unique_export_path(moving_base, related_paths=companions)
-                fixed_output = fixed_for(moving_path)
-                destinations = [
-                    (staged["moving_audit"], Path(str(moving_path)+".analysis.json")),
-                ]
-                if fixed_output is not None:
-                    destinations.append((staged["fixed_audit"], Path(str(fixed_output)+".analysis.json")))
-                destinations.append((staged["moving_csv"], moving_path))
-                if fixed_output is not None:
-                    destinations.append((staged["fixed_csv"], fixed_output))
+        while True:
+            from core.trajectory_export_naming import unique_export_path
+            moving_path = unique_export_path(moving_base, related_paths=companions)
+            fixed_output = fixed_for(moving_path)
+            destinations = [
+                (staged["moving_audit"], Path(str(moving_path)+".analysis.json")),
+            ]
+            if fixed_output is not None:
+                destinations.append((staged["fixed_audit"], Path(str(fixed_output)+".analysis.json")))
+            destinations.append((staged["moving_csv"], moving_path))
+            if fixed_output is not None:
+                destinations.append((staged["fixed_csv"], fixed_output))
 
-                published = []
-                try:
-                    for source, destination in destinations:
-                        os.link(source, destination)
-                        published.append(destination)
-                except FileExistsError:
-                    for destination in published:
-                        destination.unlink(missing_ok=True)
-                    # A concurrent export claimed one member of this set.
-                    continue
-                except BaseException:
-                    for destination in published:
-                        destination.unlink(missing_ok=True)
-                    raise
-                return moving_path, fixed_output
+            published = []
+            try:
+                for source, destination in destinations:
+                    os.link(source, destination)
+                    published.append(destination)
+            except FileExistsError:
+                for destination in published:
+                    destination.unlink(missing_ok=True)
+                # A concurrent export claimed one member of this set.
+                continue
+            except BaseException:
+                for destination in published:
+                    destination.unlink(missing_ok=True)
+                raise
+            return moving_path, fixed_output
     finally:
         for temporary in temporaries:
             temporary.unlink(missing_ok=True)
