@@ -30,6 +30,15 @@ class SharedTrajectoryDashboardTests(unittest.TestCase):
         self.assertIn('QLabel("TOTAL GENERATION TIME")', source)
         self.assertIn("self.generation_time_text", source)
 
+    def test_f6_and_atxx_generation_time_is_passed_to_result_dashboard(self):
+        source = (ROOT / "app" / "main_window.py").read_text()
+        self.assertGreaterEqual(
+            source.count("self._f6_generation_started_at = perf_counter()"), 2
+        )
+        self.assertIn("def _take_f6_generation_time", source)
+        self.assertIn('data["generation_time_s"] = generation_time_s', source)
+        self.assertIn('result["generation_time_s"] = generation_time_s', source)
+
     def test_hole_does_not_claim_unmeasured_coating_coverage(self):
         result = _dashboard_coverage({
             "status": "HOLE_INSPECTION",
