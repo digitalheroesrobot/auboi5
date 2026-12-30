@@ -174,6 +174,9 @@ class Results(QDialog):
             line.addWidget(QLabel(f"{value:,.1f}   {100*value/total:.2f}%"))
             box.addLayout(line)
 
+        for warning in data.get("warnings", []):
+            note=label(warning)
+            note.setStyleSheet("color:#ffce44; background:#352b18; padding:8px;")
         label(f"<b>Target area · {total:,.1f} mm²</b>")
         stat("Covered",total-counts[0])
         stat("Overlap ≥ 2",counts[[3,5,6,7]].sum())

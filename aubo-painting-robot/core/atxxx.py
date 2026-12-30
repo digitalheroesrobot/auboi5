@@ -21,9 +21,22 @@ def _load(path, vertices, faces):
         robot = str(z["robot"])
         if robot not in ROBOTS or str(z["ml_robot"]) != robot:
             raise ValueError("Invalid or inconsistent robot ID")
-        for key in ("ml_motion_validated", "ml_validated"):
-            if z[key].item() is not True:
-                raise ValueError("Unvalidated motion or coverage")
+        if z["ml_motion_validated"].item() is not True:
+            raise ValueError("ATXX motion validation did not pass")
+        warning = ""
+        if z["ml_validated"].item() is not True:
+            reason = str(z.get("ml_reason", ""))
+            if reason != "Unverified opening coverage":
+                raise ValueError(reason or "ATXX result validation did not pass")
+            # An orbit-only opening has no verified interior. Simulate the
+            # recorded poses on available CAD only, without certifying the run.
+            plan = json.loads(str(z["schedule_json"]))
+            missing = sorted({int(i) for c in plan if c.get("method") == "large_opening"
+                              for i in c.get("unverified_openings", [])})
+            if not missing:
+                raise ValueError("Missing unverified opening IDs")
+            warning = (f"{robot} · Surface {', '.join(map(str, missing))} · Interior coverage "
+                       "unverified. Estimates include only available target triangles.")
         v = z["vertices_mm"]
         if (v.shape != vertices.shape or not np.array_equal(z["faces"], faces)
                 or not np.allclose(v, vertices, atol=1e-6, rtol=0)):
@@ -56,7 +69,7 @@ def _load(path, vertices, faces):
         axes = Rotation.from_quat(q[use]).as_matrix()[:,:,2]
         # Match integrated_f6.coverage, including historical rear-flange passes.
         depths = np.where(np.isin(method[use],[4,5]),150.,reach) + .25
-        return robot, (xyz[use], axes, duration[use], depths, cone, profile)
+        return robot, (xyz[use], axes, duration[use], depths, cone, profile), warning
 
 
 def _tiles(triangles, step, stop, limit=150000):
@@ -99,12 +112,15 @@ def analyse(paths, vertices, faces, target, patch_labels, cancel, progress, *, p
             or faces.ndim!=2 or faces.shape[1]!=3 or vertices.ndim!=2 or vertices.shape[1]!=3
             or faces.min()<0 or faces.max()>=len(vertices) or not np.isfinite(vertices).all()):
         raise ValueError("Open a valid product with reviewed Paint surfaces.")
-    runs, files = {}, {}
+    runs, files, warnings = {}, {}, []
     for path in paths:
         stop()
         progress("Reading " + Path(path).name)
         try:
-            robot, run = _load(path,vertices,faces)
+            robot, run, warning = _load(path,vertices,faces)
+            if warning:
+                warnings.append(warning)
+                progress(warning)
         except Exception as exc:
             raise ValueError(f"{Path(path).name} · {exc}") from exc
         if robot in runs:
@@ -161,6 +177,6 @@ def analyse(paths, vertices, faces, target, patch_labels, cancel, progress, *, p
                     duration_s=seconds,**params)
                 film[found] += layer["deposited_volume_mm3"] * 1000 / area[found]
     stop()
-    return dict(triangles=triangles,labels=labels,area=area,bits=bits,film=film,files=files,
+    return dict(triangles=triangles,labels=labels,area=area,bits=bits,film=film,files=files,warnings=warnings,
                 by_mask=np.bincount(bits,weights=area,minlength=8),
                 target_um=None if film is None else cfg["target_dry_film_thickness_um"])

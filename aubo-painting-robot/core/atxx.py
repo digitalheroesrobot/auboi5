@@ -252,18 +252,22 @@ def free_windows(bank, fixed, lo, hi, speed=30.):
 def dashboard(ctx, track, plan):
     base = ctx["bases"][plan[0]["robot"]]
     product = ctx["product"]
+    from scipy.spatial.transform import Rotation
+    world_from_base = Rotation.from_matrix(base[:3, :3])
+    orientations = []
     points, positions, painting, phases = [], [], [], []
     for g in track.groups:
         xyz = g.target_xyz @ base[:3, :3].T + base[:3, 3]
         xyz[:, 0] += product[0, 3] - g.world_x
         points.append(xyz * 1000)
+        orientations.append((world_from_base * Rotation.from_quat(g.target_quat)).as_quat())
         positions.append(g.world_x * 1000)
         painting.extend([g.paint] * len(xyz))
         phases.extend([g.name] * len(xyz))
     x = np.concatenate(positions)
     path = dict(display_mm=np.vstack(points), origin_x_mm=x,
                 time_s=(x-x[0])/plan[0]["speed"], paint=np.array(painting),
-                phase=np.array(phases))
+                phase=np.array(phases), world_quat_xyzw=np.vstack(orientations))
     tri = ctx["vertices"][ctx["faces"]]
     area = .5 * np.linalg.norm(np.cross(tri[:,1]-tri[:,0], tri[:,2]-tri[:,0]), axis=1)
     total = covered = 0.
@@ -272,7 +276,7 @@ def dashboard(ctx, track, plan):
             weight = area[ctx["labels"] == int(patch)].sum()
             total += weight
             covered += weight * score
-    return dict(trajectory=path, atxx=plan, selected_area_mm2=total, represented_area_mm2=covered)
+    return dict(trajectory=path, atxx=plan, standoff_mm=ctx.get("profile",{}).get("standoff_mm",50.), selected_area_mm2=total, represented_area_mm2=covered)
 
 
 def final_directory(robot):

@@ -49,10 +49,14 @@ class ATXX(TestCase):
 
     def test_dashboard_clock(self):
         groups = [SimpleNamespace(name=str(i), paint=i!=1, world_x=np.array(x),
-                    target_xyz=np.zeros((len(x),3))) for i,x in enumerate(([0,.03],[.045],[.06,.09]))]
+                    target_xyz=np.zeros((len(x),3)), target_quat=np.tile([0.,0.,0.,1.],(len(x),1))) for i,x in enumerate(([0,.03],[.045],[.06,.09]))]
         ctx = dict(bases={"robot1":np.eye(4)},product=np.eye(4),vertices=np.eye(3),
                    faces=np.array([[0,1,2]]),labels=np.array([1]))
+        ctx["bases"]["robot1"][:3,:3]=np.array([[0,0,1],[0,1,0],[-1,0,0]])
         data = atxx.dashboard(ctx,SimpleNamespace(groups=groups),[item("hole",0,30),item("flange",60,90)])
+        from ui.flange_result_dashboard import quaternion_z_axes
+        axes=quaternion_z_axes(data["trajectory"]["world_quat_xyzw"])
+        np.testing.assert_allclose(axes,np.tile([1.,0.,0.],(5,1)),atol=1e-12)
         np.testing.assert_allclose(data["trajectory"]["time_s"],[0,1,1.5,2,3])
         self.assertEqual(data["trajectory"]["paint"].tolist(),[True,True,False,True,True])
 

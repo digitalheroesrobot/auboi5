@@ -80,6 +80,24 @@ class ThreeStations(TestCase):
         with self.assertRaisesRegex(ValueError,"CAD"):
             self.run_analysis()
 
+    def test_unverified_opening_is_not_motion_failure(self):
+        with np.load(self.paths[1]) as z:
+            data=dict(z)
+        data.update(ml_validated=False,ml_joint_validated=False,ml_reason="Unverified opening coverage",
+                    schedule_json=json.dumps([dict(method="large_opening",unverified_openings=[27])]))
+        np.savez(self.paths[1],**data)
+        result=self.run_analysis()
+        self.assertIn("robot2 · Surface 27",result["warnings"][0])
+        np.testing.assert_allclose(result["by_mask"],[3,3,0,0,0,0,3,3])
+        data["ml_motion_validated"]=False
+        np.savez(self.paths[1],**data)
+        with self.assertRaisesRegex(ValueError,"motion validation"):
+            self.run_analysis()
+        data.update(ml_motion_validated=True,ml_reason="Other failure")
+        np.savez(self.paths[1],**data)
+        with self.assertRaisesRegex(ValueError,"Other failure"):
+            self.run_analysis()
+
     def test_cancel(self):
         self.cancel.set()
         with self.assertRaises(CoverageCancelled):

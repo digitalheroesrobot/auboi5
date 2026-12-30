@@ -699,7 +699,7 @@ class TrajectoryResultDashboard(QWidget):
         root.setSpacing(8)
         if self.data.get("atxx"):
             plan = self.data["atxx"]
-            stages = "AT2–AT4 ✓   ·   Replay ✓"
+            stages = "AT2–AT4 ✓   ·   Replay ✓   ·   Cyan arrows = spray direction"
             if len(plan) > 1:
                 gaps = [(b["start_mm"]-a["end_mm"])/a["speed"] for a,b in zip(plan,plan[1:])]
                 stages += "   ·   AT5 ✓   ·   Spray OFF (blue)  " + " / ".join(f"{g:.3f} s" for g in gaps)
@@ -931,7 +931,7 @@ class TrajectoryResultDashboard(QWidget):
             standoff = (float(np.median(raw_distance)) if len(raw_distance)
                         else float(path.get("flange_standoff_mm", self.data.get("standoff_mm", 50.0))))
             arrow_length = float(np.clip(standoff * 0.72, 12.0, 90.0))
-            self._add_direction_glyphs(points, axes, "#00bfe8", arrow_length, count=18)
+            self._add_direction_glyphs(points[visible], axes[visible], "#00bfe8", arrow_length, count=18)
 
         self.plot.add_points(points[[0]], color="#16c66a", point_size=20,
                              render_points_as_spheres=True)
