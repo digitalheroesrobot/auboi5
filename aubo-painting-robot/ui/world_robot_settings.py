@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 
 from core.aubo_workplace import ROBOT3_POSITION
-from core.world_pose import world_rpy_to_rotation_matrix
+from core.world_pose import world_pose_record_to_matrix, world_rpy_to_rotation_matrix
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QKeyEvent
 from PySide6.QtWidgets import (
@@ -73,10 +73,7 @@ def _rpy_from_rotation(rotation):
 
 
 def _pose_matrix(pose):
-    matrix = np.eye(4, dtype=np.float64)
-    matrix[:3, :3] = _rotation_from_rpy(pose["rpy_deg"])
-    matrix[:3, 3] = np.asarray(pose["position"], dtype=np.float64)
-    return matrix
+    return world_pose_record_to_matrix(pose)
 
 
 def _pose_record(matrix):
