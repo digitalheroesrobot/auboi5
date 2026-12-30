@@ -1907,6 +1907,7 @@ class ProductViewer(QWidget):
             "Export trajectory",
             f"Exported {len(output_rows):,} spray points in "
             f"{len({row['group_id'] for row in output_rows})} execution groups.\\n"
+            f"CSV file: {filename}\\n"
             f"Recorded duration: {recorded_duration:.3f} s\\n"
             f"CSV coordinates: {robot_name.upper()} base frame (local AUBO base), XYZ in meters, XYZW quaternion.\\n"
             "Every consecutive row is timestamped 0.01 s apart; visualization connections are excluded."
