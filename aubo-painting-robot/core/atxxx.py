@@ -111,8 +111,18 @@ def _load(path, vertices, faces, *, compensate=False):
         if compensate:
             # Snapshot the station in the same read as its validated poses.
             track["_station"] = {k:z[k] for k in ("product","ml_robot_base","ml_conditions",
-                "ml_condition_names","ml_condition_known","ml_origin_x_mm","ml_robot_model") if k in z}
+                "ml_condition_names","ml_condition_known","ml_origin_x_mm","ml_robot_model","world_x_m","group_id") if k in z}
             track["_station"]["ml_time_s"] = t
+            selected=[]
+            # output_csv may already include transfers. Only use the original
+            # AT4 painting pairs selected by the final schedule.
+            for item in json.loads(str(z.get("schedule_json","[]"))):
+                key="candidate_"+str(item.get("key",""))+"_csv"
+                if key not in z or key+"_joints_json" not in z:
+                    selected=[]
+                    break
+                selected.append((item["method"],z[key].tobytes(),z[key+"_joints_json"].tobytes()))
+            track["_station"]["pairs"]=selected
         return robot, (track, duration[use], depths, profile), warning
 
 
@@ -348,7 +358,7 @@ def analyse(paths, vertices, faces, target, patch_labels, cancel, progress, *, p
             pool.shutdown(wait=True,cancel_futures=True)
 
     compensation = None
-    if compensate and np.any(bits==0):
+    if compensate and (np.any(bits==0) or (film is not None and np.any(film<goal))):
         from core.atxxx_compensation import preview
         def evaluate(i, track, duration):
             # Keep proposals separate until their replay demonstrates new coverage.
@@ -358,7 +368,11 @@ def analyse(paths, vertices, faces, target, patch_labels, cancel, progress, *, p
                     stop,lambda _:None,None,1)
             return mask, extra
         compensation = preview(vertices, faces, runs, triangles, labels, points,
-                               normals, area, bits, film, evaluate, stop, progress)
+                               normals, area, bits, film, evaluate, stop, progress, goal)
+    if compensation:
+        compensation["params"]=params
+        compensation["sources"] = {key: (dict(points=run[0]["points"],cone=run[0]["cone"],
+            _station=run[0]["_station"]),run[-1]) for key,run in runs.items()}
     for track in tracks:
         track.pop("_station",None)
     progress("Classifying spray segments")

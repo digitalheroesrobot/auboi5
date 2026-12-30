@@ -54,41 +54,152 @@ def _station(track, profile, vertices, faces):
     tri = vertices[faces]
     normal = np.cross(tri[:,1]-tri[:,0],tri[:,2]-tri[:,0])
     surface.cavity_normals = normal/np.maximum(np.linalg.norm(normal,axis=1,keepdims=True),1e-12)
-    return dict(identity=str(z.get("ml_robot_model","")),frame=frame,base=base,motion=motion,rate=min(requested,maximum),
+    # Reserve paint groups only. AT5 must rebuild both transfers around an insertion.
+    windows = [(x[0],x[-1])]
+    if "world_x_m" in z and "group_id" in z:
+        ids = z["group_id"]
+        gx = z["world_x_m"]*1000
+        if gx.shape != ids.shape or not len(gx) or not np.all(np.diff(gx)>0):
+            raise ValueError("Invalid AT4 group clock")
+        windows = [(a[0],a[-1]) for a in np.split(gx,np.flatnonzero(np.diff(ids))+1)]
+        if not np.allclose([windows[0][0],windows[-1][1]],x[[0,-1]],atol=.01,rtol=0):
+            raise ValueError("AT4 and replay clocks differ")
+    nominal = float(profile["standoff_mm"])
+    return dict(windows=windows, maximum=maximum, profile=profile, identity=str(z.get("ml_robot_model","")),frame=frame,base=base,motion=motion,rate=min(requested,maximum),
                 span=[x[0],x[-1]],tree=cKDTree(track["points"]),surface=surface,
-                cone=track["cone"],depth=float(np.clip(profile["standoff_mm"],80.,150.)))
+                cone=track["cone"],depth=nominal if 50 <= nominal <= 150 else 80.)
 
 
-def _solve(station, center, normal, tangent, half, tools, stop):
-    """Search both ends of the occupied conveyor interval. Reserve transfer space."""
+def _starts(windows, lo, hi, speed, duration):
+    """Interleave edge, internal and progressively more distant placements."""
+    ordered = sorted(windows)
+    gaps = [(ordered[-1][1],hi),(lo,ordered[0][0])]
+    gaps += [(a[1],b[0]) for a,b in zip(ordered,ordered[1:])]
+    spans = [(a+(0 if i==1 else .5*speed), b-speed*duration-(0 if i==0 else .5*speed))
+             for i,(a,b) in enumerate(gaps)]
+    seen=set()
+    for fraction in (0.,1.,.5,.25,.75,.125,.875,.375,.625):
+        for i,(a,b) in enumerate(spans):
+            if b<a:
+                continue
+            start = b-fraction*(b-a) if i==1 else a+fraction*(b-a)
+            if round(start,6) not in seen:
+                seen.add(round(start,6))
+                yield start
+
+
+def _raster(cells, points, normals, area, pitch, reverse=False):
+    """Fit a local tangent patch. Clip each row at gaps and leave folds for re-aiming."""
+    center,normal,tangent = _stroke(cells,points,normals,area)
+    across = np.cross(normal,tangent)
+    delta = points[cells]-center
+    good = (normals[cells]@normal>.94) & (abs(delta@normal)<max(2.,pitch*.12))
+    uv = delta[good] @ np.column_stack((tangent,across))
+    v = uv[:,1]
+    count = max(1,int(np.ceil(np.ptp(v)/pitch)))
+    labels = np.minimum(count-1,((v-v.min())/max(np.ptp(v),1e-9)*count).astype(int))
+    rows=[]
+    for row in np.unique(labels):
+        band = uv[labels==row]
+        ordered = band[band[:,0].argsort()]
+        parts=np.split(ordered,np.flatnonzero(np.diff(ordered[:,0])>pitch)+1)
+        backwards=bool(len(rows)%2)^reverse
+        for part in parts[::-1] if backwards else parts:
+            a,b=part[0,0],part[-1,0]
+            origin=center+tangent*((a+b)/2)+across*np.mean(part[:,1])
+            rows.append((origin,normal,-tangent if backwards else tangent,max(1.,(b-a)/2)))
+    # Align neighbouring ends to the shorter row, leaving unsupported
+    # protrusions for a later pass instead of crossing outside the patch.
+    for k in range(1,len(rows)):
+        a,na,da,ha=rows[k-1]
+        b,nb,db,hb=rows[k]
+        delta=(b-hb*db)-(a+ha*da)
+        trim=float(delta@da)
+        gap=np.linalg.norm(delta-trim*da)
+        if (da@db>-.999 or gap>pitch*1.5 or gap<6 or
+                abs(trim)>min(ha,hb,pitch)):
+            break
+        if trim<0:
+            rows[k-1]=(a+da*trim/2,na,da,ha+trim/2)
+        else:
+            rows[k]=(b+db*trim/2,nb,db,hb-trim/2)
+    return rows
+
+
+def _sweep(rows,rate):
+    """Join adjacent parallel strokes with tangent semicircles at constant arc speed."""
+    center,_,direction,half=rows[0]
+    start=center-half*direction
+    end=center+half*direction
+    pieces=[(2*half,start,direction,None)]
+    for center,_,axis,width in rows[1:]:
+        next_start=center-width*axis
+        delta=next_start-end
+        radius=np.linalg.norm(delta)/2
+        if (axis@direction>-.999 or radius<3 or abs(delta@direction)>1e-5
+                or len(pieces)>=15):
+            break
+        pieces.extend([(np.pi*radius,end,direction,delta/2),(2*width,next_start,axis,None)])
+        direction,end=axis,center+width*axis
+    length=sum(p[0] for p in pieces)
+    duration=length/rate
+    count=max(3,int(np.ceil(duration/.01))+1)
+    if count>30000:
+        return None
+    t=np.linspace(0,duration,count)
+    out=np.empty((count,3))
+    offset=0.
+    for k,(size,start,direction,radial) in enumerate(pieces):
+        mask=(t*rate>=offset)&((t*rate<offset+size) if k<len(pieces)-1 else True)
+        d=(t[mask]*rate-offset)[:,None]
+        if radial is None:
+            out[mask]=start+d*direction
+        else:
+            theta=d*np.pi/size
+            out[mask]=start+(1-np.cos(theta))*radial+np.sin(theta)*direction*size/np.pi
+        offset+=size
+    return out,duration
+
+
+def _solve(station, rows, tools, stop):
     from Trajectory_Search import branches
     from core.side_validation import clearance, gun_test
     model,spec,wall = tools
     frame,base,motion = (station[k] for k in ("frame","base","motion"))
     speed = motion["workspace_conveyor_speed_mm_s"]
-    axis = -normal
-    depth = station["depth"]
-    origin = center-axis*depth
-    distance = station["tree"].query(origin)[0]
-    if station["surface"].collides(origin,axis):
-        return None
+    center,normal,tangent,half=rows[0]
+    depth=station["depth"]
+    surface=station["surface"]
     lo,hi = 1000*motion["workspace_x_min_m"],1000*motion["workspace_x_max_m"]
-    for width in (half, min(half*.4,2.)):
-        duration = 2*width/station["rate"]
-        count = max(3,int(np.ceil(duration/.01))+1)
-        if count>1000:
+    choices=[rows]
+    if len(rows)>1:
+        choices.append(rows[:1])
+    if half>2:
+        choices.append([(center,normal,tangent,max(2.,half*.35))])
+    for strokes in choices:
+        sweep=_sweep(strokes,station["rate"])
+        if sweep is None:
             continue
-        local = origin + np.linspace(-width,width,count)[:,None]*tangent
-        display = local@frame[:3,:3].T+1000*frame[:3,3]
-        rotation = frame[:3,:3]@np.column_stack((tangent,np.cross(axis,tangent),axis))
-        path = dict(display_mm=display,met=True,world_quat_xyzw=np.tile(
-                    Rotation.from_matrix(rotation).as_quat(),(count,1)))
-        surface = station["surface"]
-        clearance(path,frame,surface,stop)
-        if not path["met"] or gun_test(path,frame,surface,stop).any():
+        targets,duration=sweep
+        count=len(targets)
+        starts=list(_starts(station["windows"],lo,hi,speed,duration))
+        if not starts:
             continue
-        for gap in (.5, 2., 5.):
-            starts = (station["span"][1]+speed*gap,station["span"][0]-speed*(gap+duration))
+        for tilt in (0.,15.,-15.,30.,-30.):
+            stop()
+            axis=Rotation.from_rotvec(tangent*np.deg2rad(tilt)).apply(-normal)
+            local=targets-axis*depth
+            display=local@frame[:3,:3].T+1000*frame[:3,3]
+            rotation=frame[:3,:3]@np.column_stack((tangent,np.cross(axis,tangent),axis))
+            path=dict(display_mm=display,met=True,world_quat_xyzw=np.tile(
+                Rotation.from_matrix(rotation).as_quat(),(count,1)))
+            if depth<80:
+                # Use the existing fixed-distance CAD ray check, no virtual openings.
+                path["flange_standoff_mm"]=depth
+            clearance(path,frame,surface,stop)
+            if not path["met"] or gun_test(path,frame,surface,stop).any():
+                continue
+            distance=float(np.mean(station["tree"].query(local[::max(1,count//12)])[0]))
             for start in starts:
                 stop()
                 x = start+speed*np.linspace(0,duration,count)
@@ -108,6 +219,8 @@ def _solve(station, center, normal, tangent, half, tools, stop):
                         if not (report["position_ok"] and report["dynamics_ok"]):
                             continue
                         mid = side_motion.midpoints(path,curve,model,base,frame,stop)
+                        if depth<80:
+                            mid["flange_standoff_mm"]=depth
                         clearance(mid,frame,surface,stop)
                         if not mid["met"] or gun_test(mid,frame,surface,stop).any():
                             continue
@@ -143,14 +256,16 @@ def _stroke(cells, points, normals, area):
     if np.linalg.norm(tangent)<1e-8:
         tangent = np.cross(normal,np.eye(3)[np.argmin(abs(normal))])
     tangent /= np.linalg.norm(tangent)
-    half = np.clip(np.max(abs(plane@tangent)),1.,35.)
-    return center, normal, tangent, half
+    return center, normal, tangent
 
 
 def preview(vertices, faces, runs, triangles, labels, points, normals, area,
-            bits, film, evaluate, stop, progress):
-    parts = regions(triangles,labels,bits,area)
-    result = dict(before_bits=bits.copy(),before_film=None if film is None else film.copy(),
+            bits, film, evaluate, stop, progress, goal=None):
+    def deficient():
+        return (bits==0) if goal is None else ((bits==0)|(film < goal))
+    before = deficient()
+    parts = regions(triangles,labels,~before,area)
+    result = dict(before_deficit=area[before].sum(),before_bits=bits.copy(),before_film=None if film is None else film.copy(),
                   regions=[],passes=[],unavailable={})
     stations = {}
     for i,robot in enumerate(ROBOTS):
@@ -167,48 +282,76 @@ def preview(vertices, faces, runs, triangles, labels, points, normals, area,
             if station["identity"] and station["identity"]!=identity:
                 result["unavailable"][ROBOTS[i]] = "AUBO model differs from archive"
                 del stations[i]
+    # Address empty areas before adding film to already painted surfaces.
+    parts.sort(key=lambda p: (-area[p[bits[p]==0]].sum(),-area[p].sum()))
     for number,part in enumerate(parts,1):
         stop()
         progress(f"Compensation · region {number} / {len(parts)} · {len(result['passes'])} passes")
         region = dict(cells=part,patch=int(labels[part[0]]),attempts=[])
         result["regions"].append(region)
-        remaining = part[bits[part]==0]
-        # Re-aim at residual tiles. Bound unsuccessful searches on complex CAD.
-        for _ in range(6):
+        initial = float(area[part].sum())
+        pitch = min((max(4.,s["depth"]*np.tan(np.deg2rad(s["cone"]/2))*1.4)
+                     for s in stations.values()),default=20.)
+        # Area-scaled work limit and local dead ends prevent infinite retries.
+        span=float(np.linalg.norm(np.ptp(points[part],axis=0)))
+        budget = min(len(part)*3, 4+int(np.ceil(3*initial/(pitch*pitch)+span/pitch)))
+        blocked=np.zeros(len(part),bool)
+        for turn in range(budget):
+            stop()
+            remaining=part[deficient()[part]&~blocked]
+            missed=remaining[bits[remaining]==0]
+            if missed.size:
+                remaining=missed
             if not len(remaining) or not stations:
                 break
-            stroke = _stroke(remaining,points,normals,area)
-            options = []
-            attempt = dict(accessible=[],selected=None)
+            progress(f"Region {number}/{len(parts)} · pass {turn+1} · {area[remaining].sum():,.1f} mm² left")
+            rows=_raster(remaining,points,normals,area,pitch,bool(turn%2))
+            attempt=dict(accessible=[],selected=None)
             region["attempts"].append(attempt)
+            options=[]
             for i,station in stations.items():
                 stop()
-                track = _solve(station,*stroke,tools,stop)
-                if track is not None:
-                    options.append((track["distance"],i,track))
-                    attempt["accessible"].append(ROBOTS[i])
-            for _,i,track in sorted(options):
-                dt = np.diff(track["time"])
-                mask, extra = evaluate(i,track,(np.r_[dt,0.]+np.r_[0.,dt])/2)
-                if not mask[remaining].any():
+                track=_solve(station,rows,tools,stop)
+                if track is None:
                     continue
-                attempt["selected"] = ROBOTS[i]
-                station = stations[i]
-                x = track["origin_x_mm"]
-                a,b = station["span"]
-                station["span"] = [min(x[0],a),max(x[-1],b)]
-                bits |= mask
-                if film is not None:
-                    film += extra
-                track.update(robot=ROBOTS[i],region=number)
-                result["passes"].append(track)
-                break
-            else:
-                # Avoid repeating the same blocked aim. Keep every missed cell in bits.
-                remaining = remaining[np.linalg.norm(points[remaining]-stroke[0],axis=1)>10.]
+                attempt["accessible"].append(ROBOTS[i])
+                dt=np.diff(track["time"])
+                mask,extra=evaluate(i,track,(np.r_[dt,0.]+np.r_[0.,dt])/2)
+                hit=mask!=0
+                if not hit[remaining].any():
+                    continue
+                fresh=float(area[hit&(bits==0)].sum())
+                shared=float(area[hit&((bits & (7^(1<<i)))!=0)].sum())
+                if goal is None:
+                    gain=fresh
+                    excess=shared
+                else:
+                    deficit=np.maximum(goal-film,0.)
+                    gain=float(np.sum(area*np.minimum(deficit,extra))/goal)
+                    excess=float(np.sum(area*np.minimum(1.,np.maximum(extra-deficit,0.)/goal)))
+                    if not np.any(extra[remaining]>1e-8):
+                        continue
+                if gain<=1e-8:
+                    continue
+                score=(gain+.25*fresh)/(1.+(.55*shared+excess)/gain+track["distance"]/500.)
+                track.update(gain_mm2=gain,overlap_mm2=shared,score=score)
+                options.append((-score,track["distance"],i,track,mask,extra))
+            if not options:
+                distances=np.linalg.norm(points[remaining]-rows[0][0],axis=1)
+                blocked[np.isin(part,remaining[distances<=max(distances.min(),pitch*.35)])]=True
                 continue
-            remaining = remaining[bits[remaining]==0]
+            _,_,i,track,mask,extra=min(options,key=lambda item:item[:3])
+            attempt["selected"]=ROBOTS[i]
+            x=track["origin_x_mm"]
+            stations[i]["windows"].append((x[0],x[-1]))
+            bits |= mask
+            if film is not None:
+                film += extra
+            track.update(robot=ROBOTS[i],region=number)
+            result["passes"].append(track)
+    after=deficient()
+    result["after_deficit"]=area[after].sum()
     for region in result["regions"]:
-        cells = region["cells"]
-        region["residual_mm2"] = area[cells[bits[cells]==0]].sum()
+        cells=region["cells"]
+        region["residual_mm2"]=area[cells[after[cells]]].sum()
     return result

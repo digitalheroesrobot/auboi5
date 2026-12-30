@@ -1,4 +1,5 @@
 """Three-station ATXX comparison. The current route and CAD viewer are untouched."""
+import json
 from pathlib import Path
 from threading import Event
 
@@ -46,6 +47,23 @@ class Analysis(QThread):
             self.error = str(exc) or type(exc).__name__
 
 
+class MergeJob(QThread):
+    progress = Signal(str)
+
+    def __init__(self,parent,args):
+        super().__init__(parent)
+        self.args=args
+        self.stop=Event()
+        self.result=self.error=None
+
+    def run(self):
+        try:
+            from core.atxxx_merge import publish
+            self.result=publish(*self.args,self.stop,self.progress.emit)
+        except Exception as exc:
+            self.error=str(exc) or type(exc).__name__
+
+
 class Comparison(QDialog):
     def __init__(self, parent, vertices, faces, target, labels, process):
         super().__init__(parent)
@@ -77,9 +95,9 @@ class Comparison(QDialog):
         self.film.setStyleSheet(CHECK_STYLE)
         self.film.setChecked(True)
         grid.addWidget(self.film,3,0,1,3)
-        self.compensate = QCheckBox("Automatically compensate missed areas (simulation only)")
+        self.compensate = QCheckBox("Compensate missed areas and thin film (simulation only)")
         self.compensate.setStyleSheet(CHECK_STYLE)
-        self.compensate.setToolTip("Check all three stations and preview added strokes. No changes to saved paths.")
+        self.compensate.setToolTip("Dry film enabled: include below-target areas. Otherwise fill missed areas only.")
         grid.addWidget(self.compensate,4,0,1,3)
         layout.addWidget(self.inputs)
         self.status = QLabel("Product-local simulation · Read only")
@@ -163,6 +181,8 @@ class Results(QDialog):
         import pyvista as pv
         from pyvistaqt import QtInteractor
         self.data=data
+        self.merge_job=None
+        self.geometry_data=vertices,faces
         self.setWindowTitle("ATXXX · Combined spray coverage · Simulation")
         self.resize(1200,780)
         layout=QHBoxLayout(self)
@@ -204,6 +224,14 @@ class Results(QDialog):
             label(f"<b>{len(preview['regions'])} missed regions · {len(preview['passes'])} proposed passes</b>")
             for robot,reason in preview["unavailable"].items():
                 label(f"{robot} unavailable · {reason}")
+            if data["film"] is not None:
+                stat("Below target before",preview["before_deficit"])
+                stat("Below target after",preview["after_deficit"])
+            if preview["passes"]:
+                self.merge=QPushButton("Validate && merge · AT2–AT5")
+                self.merge.clicked.connect(self.validate_merge)
+                box.addWidget(self.merge)
+                self.merge_note=label("Separate simulation CSV + joint JSON for changed robots only.")
             label("Preview only. Added passes require MoveIt collision and transfer validation. "
                   "Saved files are unchanged. Omission candidates use original film support only.")
             details=QComboBox()
@@ -309,6 +337,50 @@ class Results(QDialog):
         self.redraw(0)
         self.plot.view_isometric()
         self.finished.connect(lambda _:self.plot.close())
+
+    def validate_merge(self):
+        if self.merge_job is not None:
+            self.merge_job.stop.set()
+            self.merge_note.setText("Cancelling validation…")
+            return
+        folder=QFileDialog.getExistingDirectory(self,"Save validated simulation in new subfolder")
+        if not folder:
+            return
+        self.merge_job=MergeJob(self,(self.data,*self.geometry_data,folder))
+        self.merge.setText("Cancel validation")
+        self.merge_job.progress.connect(self.merge_note.setText)
+        self.merge_job.finished.connect(self.merge_finished)
+        self.merge_job.start()
+
+    def merge_finished(self):
+        job,self.merge_job=self.merge_job,None
+        self.merge.setText("Validate && merge · AT2–AT5")
+        if job.result:
+            message=f"AT5 per-station simulation saved · {job.result}"
+            try:
+                stats=json.loads((job.result/"simulation.json").read_text())["coverage"]
+                message+=f" · Replay missed {stats['missed_mm2']:,.1f} mm²"
+                if "below_target_mm2" in stats:
+                    message+=f" · Below target {stats['below_target_mm2']:,.1f} mm²"
+            except (OSError,ValueError,KeyError):
+                pass
+            self.merge_note.setText(message)
+        else:
+            self.merge_note.setText(f"No export · {job.error}")
+        job.deleteLater()
+
+    def done(self,result):
+        if self.merge_job is not None:
+            self.validate_merge()
+            return
+        super().done(result)
+
+    def closeEvent(self,event):
+        if self.merge_job is not None:
+            event.ignore()
+            self.validate_merge()
+        else:
+            super().closeEvent(event)
 
     def list_segments(self, *_):
         self.segment.blockSignals(True)

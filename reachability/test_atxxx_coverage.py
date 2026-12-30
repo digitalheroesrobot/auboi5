@@ -122,7 +122,8 @@ class ThreeStations(TestCase):
 
     def prepare_preview(self, blocked=False):
         if blocked:
-            self.v[-3:]=self.v[9:12]+[0,0,5]
+            # Cover angled rays too. A same-size blocker can now be bypassed.
+            self.v[-3:]=(self.v[9:12]-[90,0,0])*10+[90,0,5]
             self.write()
         for i,path in enumerate(self.paths):
             with np.load(path) as z:
@@ -152,7 +153,7 @@ class ThreeStations(TestCase):
     def test_compensation(self):
         self.prepare_preview()
         original=[path.read_bytes() for path in self.paths]
-        result=self.run_analysis(compensate=True,process={})
+        result=self.run_analysis(compensate=True,process={"target_dry_film_thickness_um":24.})
         preview=result["compensation"]
         self.assertEqual(preview["regions"][0]["attempts"][0]["accessible"],list(ROBOTS))
         self.assertEqual(len(preview["passes"]),1)
@@ -167,6 +168,72 @@ class ThreeStations(TestCase):
         self.assertGreater(result["film"][-1],0.)
         self.assertAlmostEqual(result["by_mask"].sum(),12.)
         self.assertEqual(original,[path.read_bytes() for path in self.paths])
+
+    def test_thin_film_reaim_and_stop(self):
+        self.prepare_preview()
+        result=self.run_analysis(compensate=True,process={})
+        preview=result["compensation"]
+        self.assertEqual(len(preview["passes"]),2)
+        self.assertGreaterEqual(result["film"][-1],50.)
+        self.assertEqual(preview["after_deficit"],0.)
+        self.assertEqual(preview["before_deficit"],3.)
+
+    def test_internal_windows(self):
+        from core.atxxx_compensation import _starts
+        starts=list(_starts([(0,100),(220,300)],0,300,30,1))
+        self.assertTrue(starts)
+        self.assertTrue(all(115<=start<=175 for start in starts))
+
+    def test_continuous_raster_on_wide_target(self):
+        from core.atxxx_compensation import _raster,_sweep
+        points=np.array([[x,y,0.] for x in range(0,181,5) for y in range(0,61,5)])
+        rows=_raster(np.arange(len(points)),points,np.tile([0.,0.,1.],(len(points),1)),
+                     np.ones(len(points)),25.)
+        trajectory,duration=_sweep(rows,100.)
+        self.assertGreaterEqual(len(rows),3)
+        self.assertGreater(np.ptp(trajectory[:,0]),100.)
+        self.assertGreater(np.ptp(trajectory[:,1]),25.)
+        self.assertLessEqual(duration/(len(trajectory)-1),.010000001)
+        self.assertLessEqual(np.linalg.norm(np.diff(trajectory,axis=0),axis=1).max(),1.00001)
+
+    def test_final_coverage_uses_merged_replay(self):
+        from core.atxxx_merge import publish
+        self.prepare_preview()
+        data=self.run_analysis(compensate=True,process={"target_dry_film_thickness_um":24.})
+        preview=data["compensation"]
+        proposal,=preview["passes"]
+        mock_result=dict(replayed=[data["tracks"][1],proposal],csv=b"csv",joints=b"[]",
+                         duration_s=1.,transfers=1)
+        with TemporaryDirectory() as folder, patch("core.aubo_motion.enabled",return_value=True), \
+                patch("core.atxxx_merge._merge_station",return_value=mock_result):
+            dest=publish(data,self.v,self.f,folder,self.cancel,lambda _:None)
+            self.assertTrue((dest/"robot2.csv.joints.json").exists())
+            with np.load(dest/"combined_coverage.npz") as replay:
+                np.testing.assert_array_equal(replay["bits"],data["bits"])
+                np.testing.assert_allclose(replay["dry_film_um"],data["film"])
+                self.assertFalse(replay["executable"].item())
+
+    def test_thin_only_region(self):
+        from core.atxxx_compensation import preview
+        bits=np.ones(4,np.uint8)
+        film=np.array([22.,24.,25.,26.])
+        tri=self.v[self.f[:4]]
+        runs={r:({}, {}) for r in ROBOTS}
+        report=preview(self.v,self.f,runs,tri,self.labels[:4],tri.mean(axis=1),
+                       np.tile([0,0,1.],(4,1)),np.full(4,3.),bits,film,None,lambda:None,lambda _:None,24.)
+        self.assertEqual(len(report["regions"]),1)
+        self.assertEqual(report["regions"][0]["cells"].tolist(),[0])
+
+    def test_merge_rollback(self):
+        from core.atxxx_merge import publish
+        data=dict(compensation=dict(passes=[dict(robot=r) for r in ROBOTS],
+                  sources={r:({}, {}) for r in ROBOTS}),warnings=[])
+        mock_result=dict(replayed=[],csv=b"csv",joints=b"[]",duration_s=1.,transfers=1)
+        with TemporaryDirectory() as folder, patch("core.aubo_motion.enabled",return_value=True), \
+                patch("core.atxxx_merge._merge_station",side_effect=[mock_result,ValueError("AT5 rejected")]):
+            with self.assertRaisesRegex(ValueError,"AT5 rejected"):
+                publish(data,self.v,self.f,folder,self.cancel,print)
+            self.assertEqual(list(Path(folder).iterdir()),[])
 
     def test_unreachable_nearest_robot(self):
         self.prepare_preview()
