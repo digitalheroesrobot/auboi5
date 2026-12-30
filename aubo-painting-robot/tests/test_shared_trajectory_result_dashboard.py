@@ -3,7 +3,10 @@ from pathlib import Path
 
 import numpy as np
 
-from ui.flange_result_dashboard import _dashboard_coverage
+from ui.flange_result_dashboard import (
+    FlangeResultDashboard, TrajectoryResultDashboard,
+    _dashboard_coverage, _indexed_profile,
+)
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -81,6 +84,30 @@ class SharedTrajectoryDashboardTests(unittest.TestCase):
         self.assertTrue(result[-1])
         self.assertEqual(result[2], 120.0)
         self.assertEqual(result[3], 95.0)
+
+    def test_atxx_area_summary_without_sample_arrays_is_preserved(self):
+        result = _dashboard_coverage({
+            "atxx": [{"method": "flange"}],
+            "selected_area_mm2": 250.0,
+            "represented_area_mm2": 225.0,
+        })
+        self.assertTrue(result[-1])
+        self.assertEqual(result[2], 250.0)
+        self.assertEqual(result[3], 225.0)
+
+    def test_paint_path_without_phase_array_still_has_speed_samples(self):
+        path = {
+            "display_mm": np.array([[0., 0., 0.], [10., 0., 0.], [30., 0., 0.]]),
+            "time_s": np.array([0., 1., 2.]),
+            "origin_x_mm": np.array([0., 10., 20.]),
+            "paint": np.array([True, True, True]),
+        }
+        _, speeds, indices = _indexed_profile(path)
+        np.testing.assert_allclose(speeds, np.array([10., 20.]))
+        np.testing.assert_array_equal(indices, np.array([0, 1]))
+
+    def test_legacy_flange_dashboard_name_remains_compatible(self):
+        self.assertIs(FlangeResultDashboard, TrajectoryResultDashboard)
 
     def test_all_completed_method_dialogs_route_to_the_shared_dashboard(self):
         source = (ROOT / "ui" / "side_scope.py").read_text()
