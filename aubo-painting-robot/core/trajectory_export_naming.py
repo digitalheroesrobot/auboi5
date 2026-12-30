@@ -1,6 +1,7 @@
 """Consistent, pose-aware filenames for validated painting trajectory exports."""
 
 import re
+from pathlib import Path
 
 import numpy as np
 from scipy.spatial.transform import Rotation
@@ -79,3 +80,42 @@ def trajectory_export_filename(ctx, data, extension):
     if not extension or not re.fullmatch(r"[a-z0-9]+", extension):
         raise ValueError("Invalid trajectory export extension.")
     return f"{trajectory_export_stem(ctx, data)}.{extension}"
+
+_VALIDATION_STAGE_KEYS = tuple(f"6-{index}" for index in range(1, 10))
+
+
+def inspection_validation_passed(data):
+    """Require every F6 validation stage and the final AT4 replay payload."""
+    data = data if isinstance(data, dict) else {}
+    report = data.get("six")
+    if not isinstance(report, dict):
+        return False
+    stages = report.get("stages")
+    if not isinstance(stages, dict):
+        return False
+    return (
+        report.get("passed") is True
+        and all(stages.get(key) is True for key in _VALIDATION_STAGE_KEYS)
+        and isinstance(data.get("at4"), dict)
+        and bool(data.get("at4"))
+    )
+
+
+def inspection_npz_path(path, data):
+    """Append '_failed' before .npz unless all nine F6 checks passed."""
+    target = Path(path)
+    if inspection_validation_passed(data):
+        return target
+    if target.stem.casefold().endswith("_failed"):
+        return target
+    return target.with_name(f"{target.stem}_failed{target.suffix}")
+
+
+def inspection_npz_filename(ctx, data, fallback_name):
+    """Build the default NPZ filename and mark incomplete validation visibly."""
+    try:
+        name = trajectory_export_filename(ctx, data, "npz")
+    except (KeyError, TypeError, ValueError):
+        name = str(fallback_name)
+    return inspection_npz_path(name, data).name
+
