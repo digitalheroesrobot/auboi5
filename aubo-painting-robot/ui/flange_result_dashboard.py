@@ -63,14 +63,21 @@ def trajectory_speed_statistics(path):
 
 
 def _generation_time_text(value):
-    """Format the measured F6/ATXX wall-clock generation time in seconds."""
+    """Format measured F6/ATXX wall-clock generation time as HH:MM:SS.ss."""
     try:
         seconds = float(value)
     except (TypeError, ValueError, OverflowError):
-        return "— s"
+        return "—"
     if not np.isfinite(seconds) or seconds < 0.0:
-        return "— s"
-    return f"{seconds:.2f} s"
+        return "—"
+
+    # Convert once to centiseconds so rounding carries correctly across
+    # seconds, minutes, and hours (including durations longer than 24 hours).
+    total_centiseconds = int(round(seconds * 100.0))
+    hours, remainder = divmod(total_centiseconds, 360000)
+    minutes, remainder = divmod(remainder, 6000)
+    whole_seconds, centiseconds = divmod(remainder, 100)
+    return f"{hours:02d}:{minutes:02d}:{whole_seconds:02d}.{centiseconds:02d}"
 
 
 def _spray_on_waypoint_count(path, fallback_path=None):
