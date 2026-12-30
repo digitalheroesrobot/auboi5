@@ -1,0 +1,94 @@
+import unittest
+from pathlib import Path
+
+import numpy as np
+
+from ui.flange_result_dashboard import _dashboard_coverage
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class SharedTrajectoryDashboardTests(unittest.TestCase):
+    def test_hole_does_not_claim_unmeasured_coating_coverage(self):
+        result = _dashboard_coverage({
+            "status": "HOLE_INSPECTION",
+            "coverage_evaluated": False,
+            "coverage_surface_mm": np.zeros((3, 3)),
+            "coverage_owner_index": np.zeros(3, dtype=int),
+            "coverage_weights_mm2": np.ones(3),
+        })
+        self.assertFalse(result[-1])
+        self.assertEqual(result[4], "COVERAGE NOT EVALUATED")
+
+    def test_big_hole_coverage_uses_weighted_sample_owners(self):
+        result = _dashboard_coverage({
+            "status": "CAVITY_INSPECTION",
+            "coverage_surface_mm": np.zeros((3, 3)),
+            "coverage_owner_index": np.array([0, -1, 0]),
+            "coverage_weights_mm2": np.array([2.0, 3.0, 5.0]),
+            "visit_count": np.array([1, 0, 2]),
+        })
+        self.assertTrue(result[-1])
+        self.assertAlmostEqual(result[2], 10.0)
+        self.assertAlmostEqual(result[3], 7.0)
+
+    def test_side_dashboard_prefers_timed_mask_and_excludes_rear_samples(self):
+        points = np.arange(12, dtype=float).reshape(4, 3)
+        result = _dashboard_coverage({
+            "status": "F_SIDE_SCOPE_ONLY",
+            "points_mm": points,
+            "weights_mm2": np.array([1.0, 2.0, 3.0, 4.0]),
+            "auto": {
+                "excluded": np.array([False, False, True, False]),
+                "covered": np.array([True, True, False, False]),
+            },
+            "cycle": {"mask": np.array([True, False, True, True])},
+        })
+        samples, owners, selected, represented, label, available = result
+        self.assertTrue(available)
+        self.assertEqual(label, "TIMED SIDE COVERAGE")
+        np.testing.assert_array_equal(samples, points[[0, 1, 3]])
+        np.testing.assert_array_equal(owners, np.array([0, -1, 0]))
+        self.assertAlmostEqual(selected, 7.0)
+        self.assertAlmostEqual(represented, 5.0)
+
+    def test_side_dashboard_falls_back_to_same_side_geometry_when_no_timed_mask(self):
+        result = _dashboard_coverage({
+            "status": "F_SIDE_SCOPE_ONLY",
+            "points_mm": np.zeros((3, 3)),
+            "weights_mm2": np.array([1.0, 2.0, 3.0]),
+            "auto": {
+                "excluded": np.array([False, True, False]),
+                "covered": np.array([True, True, False]),
+            },
+            "cycle": {},
+        })
+        self.assertTrue(result[-1])
+        self.assertEqual(result[4], "SIDE GEOMETRIC COVERAGE")
+        self.assertAlmostEqual(result[2], 4.0)
+        self.assertAlmostEqual(result[3], 1.0)
+
+    def test_existing_flange_area_summary_is_preserved(self):
+        result = _dashboard_coverage({
+            "status": "FLANGE_INSPECTION",
+            "selected_area_mm2": 120.0,
+            "represented_area_mm2": 95.0,
+            "coverage_surface_mm": np.zeros((2, 3)),
+            "coverage_owner_index": np.array([0, -1]),
+            "coverage_weights_mm2": np.array([60.0, 60.0]),
+        })
+        self.assertTrue(result[-1])
+        self.assertEqual(result[2], 120.0)
+        self.assertEqual(result[3], 95.0)
+
+    def test_all_completed_method_dialogs_route_to_the_shared_dashboard(self):
+        source = (ROOT / "ui" / "side_scope.py").read_text()
+        self.assertIn('if data.get("trajectory") is not None:', source)
+        self.assertIn('_init_trajectory_result_dashboard(self, ctx, data, "Side · Final Trajectory Result")', source)
+        self.assertIn('method = "Big Hole" if self.cavity else "Hole" if self.hole else "Flange"', source)
+        self.assertIn("TrajectoryResultDashboard(ctx, data, dialog)", source)
+
+
+if __name__ == "__main__":
+    unittest.main()
