@@ -637,7 +637,7 @@ class FlangeScope(QDialog):
 
     def save_inspection(self):
         from core.trajectory_export_naming import (
-            inspection_npz_filename, inspection_npz_path, unique_export_path,
+            inspection_npz_filename, inspection_npz_path,
         )
         fallback_name = "F_big_hole_inspection.npz" if self.cavity else "F_hole_inspection.npz" if self.hole else "F_flange_inspection.npz"
         name = inspection_npz_filename(self.ctx, self.data, fallback_name)
