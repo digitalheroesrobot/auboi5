@@ -1,6 +1,7 @@
 """Stage 3: independent vertical IK screens at a common world TCP X. No motion output."""
 from pathlib import Path
 import numpy as np
+from core.side_coverage import MIN_PERCENT, PREFERRED_PERCENT
 from scipy.spatial.transform import Rotation
 
 
@@ -140,10 +141,11 @@ def screen(data,product,base,motion,speed,maximum,model,bounds,stop,progress):
     # Keep the fast common-station case. If coverage fails, screen the
     # remaining configured grid, starting near the shortlisted stations.
     best=None
+    preferred = min(PREFERRED_PERCENT/100*data["auto"]["area"], sum(r["area"] for r in rows))
     checked=set()
     def stations():
         yield from shortlist
-        if best and best[0][0]>=.90*data["auto"]["area"] and best[2] and best[2][0]["index"]==main["index"]:
+        if best and best[0][0]>=preferred and best[2] and best[2][0]["index"]==main["index"]:
             return
         for i in order:
             if i not in checked:yield i
@@ -159,12 +161,13 @@ def screen(data,product,base,motion,speed,maximum,model,bounds,stop,progress):
             if b is not None:ok.append(dict(r,**b))
         score=(sum(r["area"] for r in ok),rank(i))
         if best is None or score>best[0]:best=(score,i,ok)
-        if len(ok)==len(rows) or (j>=len(shortlist) and score[0]>=.90*data["auto"]["area"]):break
+        if len(ok)==len(rows) or (j>=len(shortlist) and score[0]>=preferred):break
     if best is None:raise ValueError("No vertical IK for the primary region in the conveyor window")
     (area,_),i,ok=best
     mask=np.isin(data["multi"]["owner"],[r["index"] for r in ok])
+    area = float(data["weights_mm2"][mask].sum())
     reference=None
-    if ok and ok[0]["index"]==main["index"] and area>=.90*data["auto"]["area"]:
+    if ok and ok[0]["index"]==main["index"] and 100*area/data["auto"]["area"]>=MIN_PERCENT:
         progress("[F 4] Sampling connected primary stroke reach around the selected station")
         # Register product X at the midpoint of the primary band's axial hits.
         offset=(main["xmin"]+main["xmax"])/2

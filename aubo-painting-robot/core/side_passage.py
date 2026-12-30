@@ -1,16 +1,17 @@
 """F stage 4: geometric reassignment and one-arm time budget. No execution."""
 import numpy as np
+from core.side_coverage import accepted, PREFERRED_PERCENT
 from core.side_scope import NEAR_MM,FAR_MM,clear_rays
 
 
 def passage(data,vertices,faces,frame,surface,stop,progress):
     vertical=data["vertical"]
     rows=vertical["rows"]
-    if not rows or vertical["percent"]<90:
+    if not rows or not accepted(vertical["percent"]):
         return dict(status="STAGE_3_BELOW_TARGET",executable=False)
     x=vertical["x"]
     w=data["weights_mm2"]
-    total=float(w[~data["excluded"]].sum())
+    total=float(w.sum())
     original=np.asarray(vertical["mask"],bool)
     if not np.isclose(w[original].sum(),vertical["area"]) or np.any(original & data["excluded"]):
         raise ValueError("Stage 3 area mismatch")
@@ -76,7 +77,11 @@ def budget(rows,masks,windows,w,total,speed,stop):
     cost=np.array([r["seconds"] for r in rows])
     if not np.isfinite(cost).all() or np.any(cost<=0):raise ValueError("Invalid stroke duration")
     available=float(windows[:,1].max()-windows[:,0].min())
-    goal=.90*total
+    # Retain all reachable area if even the full union cannot reach 90%.
+    union = np.zeros(len(w),bool)
+    for ids in masks:
+        union[ids] = True
+    goal=min(PREFERRED_PERCENT/100*total, float(w[union].sum()))
     def reduce(power):
         from scipy.sparse import csr_matrix
         membership=csr_matrix((np.ones(sum(map(len,masks))),np.concatenate(masks),

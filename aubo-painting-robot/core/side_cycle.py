@@ -1,5 +1,6 @@
 """Single-arm F inspection. Sampled timing candidates only, never motion commands."""
 import numpy as np
+from core.side_coverage import accepted, PREFERRED_PERCENT
 
 RESERVE = 0.0
 
@@ -110,11 +111,11 @@ def cycle(data,vertices,faces,frame,surface,cone,stop,progress):
     normals=n[data["face_ids"]]@rot.T
     target=np.flatnonzero(~data["excluded"])
     w=data["weights_mm2"]
-    total=float(w[target].sum())
+    total=float(w.sum())
 
     # Area-stratified preview. Final ranking uses all target samples and CAD rays.
     cumulative=np.cumsum(w[target])
-    sample=target[np.searchsorted(cumulative,(np.arange(768)+.5)*total/768)]
+    sample=target[np.searchsorted(cumulative,(np.arange(768)+.5)*cumulative[-1]/768)]
     # Broad phase for every pose, including small settings near missed edges.
     # A spray witness must fall inside the permitted nozzle distance sphere.
     delta_y=xyz[sample,1]-np.array([r["y"] for r in rows])[:,None]
@@ -191,6 +192,7 @@ def cycle(data,vertices,faces,frame,surface,cone,stop,progress):
         evaluated.add(key)
         progress("[F 4] Checking timed rays against complete CAD")
         mask=np.zeros(len(w),bool)
+        partial=None
         for used,item in enumerate(schedule,1):
             # For product-locked sweeps both traversals sample the same poses.
             # Retry blocked first rays from the other end of that same sweep.
@@ -214,28 +216,36 @@ def cycle(data,vertices,faces,frame,surface,cone,stop,progress):
                 if len(chosen):
                     mask[chosen]=clear_segments(surface,local,data["points_mm"][chosen],stop)
                 if cache is not None:cache[ids]=mask[ids]
-            if w[mask].sum()>=.90*total:
+            percent=100*float(w[mask].sum())/total
+            if percent>=PREFERRED_PERCENT:
                 schedule=schedule[:used]
                 duration=item["end_s"]-schedule[0]["start_s"]
                 break
-        percent=100*float(w[mask].sum())/total
-        if speed==0:
-            schedule=[dict(item,section=rows[item["row"]]) for item in schedule]
-        candidate=dict(result,relative_speed=speed,world_x0=low+x,status="TIMED_SAMPLE_ONLY",
-                       percent=percent,seconds=duration,schedule=schedule,mask=mask,
-                       other_start_s=None)
-        clear=True
-        if "base_rotation" in v:
-            from core.side_trajectory import trajectory
-            from core.side_validation import clearance
-            path=trajectory(v,candidate,conveyor,frame,stop)
-            clearance(path,frame,surface,stop)
-            clear=not (path["too_close"].any() or path["too_far"].any() or path["bad_spray"].any())
-            progress(f"[F 5] Timed rays {percent:.2f}% · {path['status']}")
-        score=(clear,rank(percent,duration,schedule))
-        if clear and percent>=90:ranked.append((score,candidate))
-        if best_score is None or score>best_score:
-            best_score,best=score,candidate
+            # Keep a complete-stroke fallback in case the next stroke fails
+            # clearance or continuous validation. Never truncate a stroke.
+            if used<len(schedule) and accepted(percent) and (partial is None or percent>partial[0]):
+                partial=(percent,schedule[:used],item["end_s"]-schedule[0]["start_s"],mask.copy())
+        variants=[(percent,schedule,duration,mask)]
+        if partial is not None:
+            variants.append(partial)
+        for percent,schedule,duration,mask in variants:
+            if speed==0:
+                schedule=[dict(item,section=rows[item["row"]]) for item in schedule]
+            candidate=dict(result,relative_speed=speed,world_x0=low+x,status="TIMED_SAMPLE_ONLY",
+                           percent=percent,seconds=duration,schedule=schedule,mask=mask,
+                           other_start_s=None)
+            clear=True
+            if "base_rotation" in v:
+                from core.side_trajectory import trajectory
+                from core.side_validation import clearance
+                path=trajectory(v,candidate,conveyor,frame,stop)
+                clearance(path,frame,surface,stop)
+                clear=not (path["too_close"].any() or path["too_far"].any() or path["bad_spray"].any())
+                progress(f"[F 5] Timed rays {percent:.2f}% · {path['status']}")
+            score=(clear,rank(percent,duration,schedule))
+            if clear and accepted(percent):ranked.append((score,candidate))
+            if best_score is None or score>best_score:
+                best_score,best=score,candidate
     if ranked:
         best=dict(best,alternatives=[c for _,c in sorted(ranked,key=lambda pair:pair[0],reverse=True) if c is not best])
     return best or dict(result,status="NO_SCHEDULE_FOUND")
@@ -243,7 +253,7 @@ def cycle(data,vertices,faces,frame,surface,cone,stop,progress):
 
 def rank(percent,duration,schedule):
     transfers=sum(i["transfer_s"] for i in schedule)
-    if percent>=90:
+    if percent>=PREFERRED_PERCENT:
         return (1,-duration,-transfers,percent)
     return (0,percent,-duration,-transfers)
 

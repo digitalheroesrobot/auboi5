@@ -1,5 +1,6 @@
 """F5 sampled Cartesian preview. No controller commands or execution approval."""
 import numpy as np
+from core.side_coverage import accepted
 from scipy.spatial.transform import Rotation, Slerp
 
 
@@ -81,6 +82,6 @@ def trajectory(vertical,cycle,conveyor,frame,stop):
         raise ValueError("Invalid preview samples")
     display=world.copy()
     display[:,0]+=1000*frame[0,3]-(lo+conveyor*t)
-    return dict(executable=False,met=bool(cycle["percent"]>=90),time_s=t,world_mm=world,
+    return dict(executable=False,met=bool(accepted(cycle["percent"])),time_s=t,world_mm=world,
                 display_mm=display,world_quat_xyzw=q,origin_x_mm=lo+conveyor*t,
                 transfer=np.concatenate(links),spray_on=np.ones(len(t),bool))

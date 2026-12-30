@@ -1,6 +1,7 @@
 """Reuse product-locked geometry and proposed joints, never a certificate."""
 import json
 import numpy as np
+from core.side_coverage import accepted
 from scipy.spatial.transform import Rotation
 from core.side_cycle import hits
 from core.side_trajectory import trajectory
@@ -135,9 +136,9 @@ def reassess(seed,data,vertices,faces,frame,surface,cone,stop):
             for k,(i,p) in enumerate(zip(ids[hit],(origins[hit]-offset)@rot)):
                 if k%256==0:stop()
                 mask[i]=surface.clear_to_plane(p,points[i])
-    total=w[target].sum()
+    total=w.sum()
     percent=float(100*w[mask].sum()/total) if total>0 else 0.
-    if not 90<=percent<=100.000001:
+    if not accepted(percent):
         raise ValueError(f"Previous strokes cover {percent:.4f}% of current samples")
     plan.update(mask=mask,percent=percent)
     path["met"]=True

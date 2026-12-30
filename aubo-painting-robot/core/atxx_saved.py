@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 import numpy as np
+from core.side_coverage import accepted, partition
 
 from core.side_motion import conveyor
 
@@ -134,6 +135,12 @@ def read_path(filename, kind, ctx, mask, selected):
         changed = None
         if kind == "visible_side":
             cycle = unpack("cycle_json")
+            # Older inspectors reported a smaller denominator. Recompute from
+            # original quadrature when present, never from the stored percentage.
+            if "mask" in cycle and {"weights_mm2","excluded"} <= set(z.files):
+                part = partition(z["weights_mm2"], cycle["mask"], z["excluded"])
+                if not accepted(part["percent"]):
+                    changed = "Saved Side coverage below 70% of original selection"
             if not np.isclose(cycle["cone_deg"], ctx["profile"]["spray_cone_angle_deg"], atol=1e-5):
                 raise ValueError("Side spray cone differs from the saved inspection")
             target = mask & np.isin(ctx["labels"], list(selected))

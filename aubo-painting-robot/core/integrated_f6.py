@@ -9,6 +9,7 @@ from math import factorial
 import json
 import multiprocessing
 import numpy as np
+from core.side_coverage import accepted, preference
 from scipy.spatial import cKDTree
 from scipy.spatial.transform import Rotation
 from scipy.interpolate import CubicSpline
@@ -28,7 +29,7 @@ def setup(*args):
     geometry = {}
 
 
-def coverage(ctx, mask, kind, patches, xyz, quat, cancel):
+def coverage(ctx, mask, kind, patches, xyz, quat, cancel, *, metrics=None):
     """Weighted, first-hit cone estimates against the entire collision mesh."""
     from core.fast_paint_coverage import VTKSurface, _triangle_samples, cone_hit_indices
     from core.compute_backend import get_backend
@@ -66,7 +67,15 @@ def coverage(ctx, mask, kind, patches, xyz, quat, cancel):
     for patch in patches:
         rows = ctx["labels"][ids]==patch
         scores[str(patch)] = float(weights[rows & hits].sum()/weights[rows].sum())
-    if not all(0 < x <= 1 for x in scores.values()):
+    if kind == "visible_side":
+        # The selected Side is one weighted target, even if an entire patch
+        # remains unresolved. Preserve zero patch scores for reassignment.
+        percent = 100.*float(weights[hits].sum())/float(weights.sum())
+        if not accepted(percent):
+            raise ValueError(f"Side replay covers {percent:.4f}% of selection (minimum 70%)")
+        if metrics is not None:
+            metrics["side_coverage_percent"] = percent
+    elif not all(0 < x <= 1 for x in scores.values()):
         raise ValueError(f"No sampled spray coverage on an assigned surface: {scores}")
     return scores
 
@@ -160,7 +169,8 @@ def candidate(key, kind, bounds, root, *, saved_mean=None, record=None):
     if not np.isclose(mean,requested,rtol=.001,atol=1e-5):
         raise ValueError(f"{kind} product-relative mean {mean:.4f} vs requested {requested:.4f} mm/s")
     targets = [p for p in record["patches"] if p not in unscored]
-    scores = coverage(ctx,mask,kind,targets,local,quat,_event) if targets else {}
+    record = dict(record)
+    scores = coverage(ctx,mask,kind,targets,local,quat,_event,metrics=record) if targets else {}
     curve = CubicSpline(group.time,group.joints,axis=0)
     ends = group.time[[0,-1]]
     return dict(record,source_group_id=record["group_id"],window_mm=bounds,mean_mm_s=mean,coverage=scores,
@@ -175,6 +185,11 @@ def ranked(bank, speed, vmax, tried, edges):
         return []
     options = {}
     for kind,items in bank.items():
+        # Different valid Side paths can miss different faces. Keep every
+        # fallback for the transfer and full-clock checks.
+        if kind == "visible_side":
+            options[kind] = items
+            continue
         # Preserve the best per-face result even when a faster option exists.
         best = {k:max(c["coverage"][k] for c in items) for k in items[0]["coverage"]}
         options[kind] = [c for c in items if all(c["coverage"][k]>=v-1e-12 for k,v in best.items())]
@@ -200,7 +215,7 @@ def ranked(bank, speed, vmax, tried, edges):
             extend(order[1:],path+[c],gap+dt,travel+length)
     for order in permutations(bank):
         extend(order,[],0.,0.)
-    return sorted(result,key=lambda pair:pair[0])
+    return sorted(result,key=lambda pair:(preference(pair[1]),pair[0]))
 
 
 def windows(bank,lo,hi):

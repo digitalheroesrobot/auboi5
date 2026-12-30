@@ -26,6 +26,7 @@ class CycleTests(unittest.TestCase):
             out=cycle(data,np.array([[0.,0.,0.],[0.,0.,10.],[10.,0.,0.]]),
                       np.array([[0,1,2]]),np.eye(4),surface,50.,lambda:None,lambda _:None)
             self.assertFalse(out["executable"])
+            self.assertEqual(out["percent"],50. if surface.open else 0.)
             self.assertEqual(out["mask"].tolist(),[surface.open,False])
             first,last=out["schedule"][0]["start_s"],out["schedule"][-1]["end_s"]
             self.assertIsNone(out["other_start_s"])
@@ -51,7 +52,10 @@ class CycleTests(unittest.TestCase):
         self.assertLessEqual(np.diff(path["time_s"]).max(),.010001)
         np.testing.assert_allclose(path["display_mm"][[0,-1],0],[20.,50.])
         np.testing.assert_allclose(path["world_mm"][[0,-1],0],[320.,440.])
-        c["percent"]=89.999
+        for percent in (70., 80., 89.99, 90.):
+            c["percent"]=percent
+            self.assertTrue(make()["met"])
+        c["percent"]=69.9
         self.assertFalse(make()["met"])
         c["other_start_s"]=1.
         self.assertFalse(make()["met"])

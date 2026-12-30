@@ -1,5 +1,6 @@
 """Rebuild product-locked F schedules using the shared robot path solver."""
 import numpy as np
+from core.side_coverage import accepted
 from scipy.spatial.transform import Rotation
 
 from core.side_trajectory import trajectory
@@ -214,7 +215,7 @@ def _branch_clocks(vertical,speed,frame,base,model,limits,stop,progress,plan,ang
 
 def trial_count(vertical,plans,speed):
     return len(plans)+sum(len(centres)*len(angles)
-        for plan in plans if plan.get("percent",0)>=90
+        for plan in plans if accepted(plan.get("percent",0))
         for _,centres,angles,_,_ in _passes(vertical,plan,speed))
 
 
@@ -230,7 +231,7 @@ def schedules(vertical, plans, speed, frame, base, workspace, stop, progress,met
             yield previous
         else:
             yield plan,trajectory(vertical,plan,speed,frame,stop)
-        if plan.get("relative_speed")==0 and plan.get("percent",0)>=90:
+        if plan.get("relative_speed")==0 and accepted(plan.get("percent",0)):
             pending.append(list(_passes(vertical,plan,speed)))
     pending=[group for group in pending if group]
     if not pending:return

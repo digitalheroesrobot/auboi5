@@ -1,6 +1,7 @@
 """Read-only automatic side inspection in World millimetres."""
 import json
 import numpy as np
+from core.side_coverage import inspection_masks, PREFERRED_PERCENT
 import pyvista as pv
 from pyvistaqt import QtInteractor
 from PySide6.QtWidgets import (QDialog,QVBoxLayout,QLabel,QPushButton,QFileDialog,
@@ -86,14 +87,15 @@ class SideScope(QDialog):
         selected=float(data["weights_mm2"].sum())
         reached=auto["reached"]
         area=auto["area"]
-        status="90% met" if auto["passed"] else "Below 90%"
-        title=(f"{auto['percent']:.3f}% of target · {status}" if area else "No applicable side area")
-        headline=QLabel("Stage 2 · "+title+f"    |    {100*reached/selected:.3f}% of original selection")
+        status="90% goal met" if auto["percent"]>=PREFERRED_PERCENT else "70% minimum met" if auto["passed"] else "Below 70%"
+        title=(f"{auto['percent']:.3f}% of original selection · {status}" if area else "No applicable side area")
+        headline=QLabel("Stage 2 · "+title)
+        rear=float(data["weights_mm2"][auto["excluded"]].sum())
         headline.setStyleSheet("font-size: 19px; font-weight: bold")
         layout.addWidget(headline)
-        layout.addWidget(QLabel(f"Selected {selected:,.1f} mm²    −    Rear excluded {selected-area:,.1f} mm²"
-                                f"    =    Target {area:,.1f} mm²    ·    In range {reached:,.1f} mm²"
-                                f"    ·    Unresolved {area-reached:,.1f} mm²"))
+        layout.addWidget(QLabel(f"Selected {selected:,.1f} mm²    ·    Rear excluded {rear:,.1f} mm²"
+                                f"    ·    In range {reached:,.1f} mm²"
+                                f"    ·    Unresolved {max(0.,selected-rear-reached):,.1f} mm²"))
         primary=auto["primary"]
         if primary:
             dx,dy,dz=primary["spray"]
@@ -104,7 +106,7 @@ class SideScope(QDialog):
         if vertical:
             green=vertical["mask"]
             where=f"TCP World X {vertical['x']:.1f} mm" if vertical["rows"] else "No passing station"
-            label=QLabel(f"Stage 3 · {vertical['percent']:.3f}% of target · {where} · "
+            label=QLabel(f"Stage 3 · {vertical['percent']:.3f}% of original selection · {where} · "
                          f"{len(vertical['rows'])}/{vertical['total']} independent settings · "
                          f"{vertical['scanned']} X positions screened")
             label.setStyleSheet("font-size: 17px; font-weight: bold")
@@ -129,7 +131,8 @@ class SideScope(QDialog):
         path=data.get("trajectory")
         six=data.get("six")
         if path:
-            verdict="90% sampled target met" if path["met"] else "Below 90% · partial candidate"
+            verdict=("90% goal met" if cycle["percent"]>=PREFERRED_PERCENT else
+                     "70% minimum met · partial" if path["met"] else "Below 70% minimum")
             if path["bad_spray"].any():verdict="REJECTED · missing spray hit or outside 80–150 mm"
             if path["too_far"].any():verdict="REJECTED · CAD beyond 150 mm"
             if path["too_close"].any():
@@ -236,7 +239,7 @@ class SideScope(QDialog):
                 message+=f" · side allowance {cycle['side_budget_s']:.2f} s (primary reach estimate)"
             if timed:
                 green=cycle["mask"]
-                message+=f" · timed hits {cycle['percent']:.2f}% / 90% in {cycle['seconds']:.2f} s"
+                message+=f" · timed hits {cycle['percent']:.2f}% of selection (70% minimum, 90% goal) in {cycle['seconds']:.2f} s"
             label=QLabel(message)
             label.setWordWrap(True)
             layout.addWidget(label)
@@ -247,7 +250,7 @@ class SideScope(QDialog):
                                else "Green = distance and angle met")+
                                (" · Grey = excluded rear" if timed else " · Red = unresolved geometry · Grey = excluded rear")))
         note=QLabel("80–150 mm, incidence ≤60°. Only rear-facing samples beyond the CAD midpoint with no clear same-side "
-                    "direction found at 80 mm are excluded. Sampled rays only. No swept-volume, dynamics or coating certification. Execution disabled.")
+                    "direction found at 80 mm are grey. They count toward the original selected area. Sampled rays only. No swept-volume, dynamics or coating certification. Execution disabled.")
         note.setWordWrap(True)
         layout.addWidget(note)
         tabs=QTabWidget()
@@ -261,7 +264,7 @@ class SideScope(QDialog):
                    f"Conveyor {passage['speed_mm_s']:.2f} mm/s · global window {vertical['window_s']:.2f} s",
                    f"All settings {len(vertical['rows'])} · {passage['original_s']:.2f} s · axial span {passage['all_span_s']:.2f} s",
                    f"Reduced set {len(passage['settings'])} · {passage['seconds']:.2f} s · axial span {passage['span_s']:.2f} s",
-                   f"Geometry only {passage['percent']:.3f}% · 90% search · "+("minimum time within solver tolerance" if passage["optimal"] else "best found")]
+                   f"Geometry only {passage['percent']:.3f}% · 70% minimum, 90% goal · "+("minimum time within solver tolerance" if passage["optimal"] else "best found")]
             if passage["upper_percent"] is not None:
                 lines.append(f"Full-stroke area upper bound within all-settings axial span: {passage['upper_percent']:.3f}%")
             lines.extend(["One full pass per setting. No transitions, spray width, synchronized hits or collision checks.",
@@ -429,7 +432,8 @@ class SideScope(QDialog):
                             cycle_json=json.dumps(self.data.get("cycle"),default=lambda a:a.tolist()),
                             passage_json=json.dumps(self.data.get("passage"),default=lambda a:a.tolist()),
                             vertical_json=json.dumps(self.data.get("vertical"),default=lambda a:a.tolist()),
-                            excluded=auto["excluded"],settings_json=json.dumps(auto["settings"]),side_sign=self.data["side_sign"],
+                            excluded=auto["excluded"],**inspection_masks(self.data),
+                            settings_json=json.dumps(auto["settings"]),side_sign=self.data["side_sign"],
                             **{k:self.data[k] for k in ("points_mm","face_ids","visible","classes","weights_mm2","eligible")})
                     break
                 except FileExistsError:

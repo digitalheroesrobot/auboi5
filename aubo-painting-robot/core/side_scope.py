@@ -1,8 +1,18 @@
 """F stages 1–6-9. Simulation only."""
 import numpy as np
+from core.side_coverage import MIN_PERCENT, PREFERRED_PERCENT, accepted, inspection_masks
 
 INSPECTION_ONLY=True
 LOCKED="F AUTO SIDE is limited to Stage 1 through Stage 6-9. Preview only. Execution disabled."
+
+
+def validation_rank(plan, candidate, six):
+    """A failed attempt can improve diagnostics, never displace a validated pass."""
+    valid = bool(accepted(plan["percent"]) and candidate["met"] and six["passed"]
+                 and six["stages"].get("6-9") and "_at4" in six)
+    return (valid, plan["percent"] if valid else 0., six["scene"]=="UNAVAILABLE",
+            bool(six.get("at2_passed")), bool(six.get("at3_samples")), bool(six.get("continuous")),
+            bool(candidate["met"]), plan["percent"])
 
 
 def require_planning():
@@ -75,7 +85,7 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,view,event,pr
     progress(f"[F 2] Automatic same-side coverage {result['auto']['percent']:.3f}%")
     if vertical_config is not None:
         if not result["auto"]["passed"]:
-            result["vertical_error"]="Stage 2 below 90% of target. Vertical screening paused."
+            result["vertical_error"]="Stage 2 below 70% of selection. Vertical screening paused."
         else:
             from core.side_vertical_screen import installed
             try:
@@ -85,8 +95,8 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,view,event,pr
                 result["vertical_error"]=str(exc)
                 progress("[F 3] Unavailable · "+str(exc))
     if "vertical" in result:
-        if result["vertical"]["percent"]<90:
-            result["passage_error"]="Stage 3 below 90% of target. Combination paused."
+        if not accepted(result["vertical"]["percent"]):
+            result["passage_error"]="Stage 3 below 70% of selection. Combination paused."
         else:
             from core.side_passage import passage
             try:
@@ -164,10 +174,18 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,view,event,pr
                                     stop()
                                     progress(f"[F6] Roll proposal unavailable · {exc}")
                     options=with_roll_retries(options)
+                    # Reordering, rolling and retiming preserve the same witnesses.
+                    # Once the best available coverage passes, no additional
+                    # search can improve the area on this set of plans.
+                    goal=min(PREFERRED_PERCENT,max((p.get("percent",0) for p in plans),default=0.))
                     history=[]
                     best=None
                     for index,(plan,candidate) in enumerate(options):
                         stop()
+                        if not accepted(plan.get("percent",0)):
+                            continue
+                        if best and best[0] and plan["percent"] <= best[1]:
+                            continue
                         if not meter.unique(candidate):continue
                         clearance(candidate,frame,camera.surface,stop)
                         progress(f"[F 6] Schedule {index+1}, {plan['seconds']:.3f} s")
@@ -184,29 +202,28 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,view,event,pr
                         reason=six["scene"]
                         if (reason in ("COLLISION","BLOCKED_BY_SPLINE","INCOMPLETE_IK",
                                        "BLOCKED_NO_CONTINUOUS_IK","BLOCKED_BEFORE_AT3")
-                                and not candidate.get("roll_search") and plan.get("percent",0)>=90
+                                and not candidate.get("roll_search")
                                 and reason not in tried_local and len(tried_local)<2):
                             tried_local.add(reason)
                             local_queue.append((plan,candidate,six))
                         if (six["scene"]=="COLLISION" and six.get("at2_passed")
                                 and meter.cause in ("self","wall","peer","product")
                                 and not candidate.get("roll_search") and candidate.get("rescheduled")
-                                and plan.get("percent",0)>=90 and len(tried_roll)<4):
+                                and len(tried_roll)<4):
                             key=(meter.cause,len(plan["schedule"]))
                             if key not in tried_roll:
                                 tried_roll.add(key)
                                 roll_queue.append((plan,candidate,six))
                         history.append(dict(schedule=index+1,seconds=float(plan["seconds"]),
-                            strokes=len(plan["schedule"]),roll=plan.get("roll_offset_deg"),
+                            coverage_percent=float(plan["percent"]),strokes=len(plan["schedule"]),roll=plan.get("roll_offset_deg"),
                             order=plan.get("order_change","original"),roll_family=candidate.get("roll_family"),
                             branch_retimed=plan.get("branch_retimed",False),
                             local_roll_deg=plan.get("local_roll_deg",0),
                             start_x_mm=float(candidate["origin_x_mm"][0]),
                             branches=six.get("branch_history",[]),passed=six["passed"]))
                         six["schedule_history"]=history
-                        score=(bool("_at4" in six),six["scene"]=="UNAVAILABLE",
-                               bool(six.get("at2_passed")),bool(six.get("at3_samples")),bool(six.get("continuous")),
-                               bool(candidate["met"]),plan.get("percent",0))
+                        score=validation_rank(plan,candidate,six)
+                        valid=score[0]
                         if best is not None and score<=best:
                             continue
                         best=score
@@ -214,9 +231,11 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,view,event,pr
                         result.pop("replay_error",None)
                         if "replay_error" in six:
                             result["replay_error"]=six["replay_error"]
-                        if "_at4" in six:
+                        if valid:
                             result["at4"]=six.pop("_at4")
                             if six.get("saved_side_joints") and (not candidate.get("auto_side") or "seed_schedule" in plan):
+                                if plan["percent"] < goal:
+                                    continue
                                 progress("[F6] Side joints passed AT4 · keeping validated conveyor clock")
                                 break
                             from core.side_speed import refinements,improve
@@ -243,7 +262,10 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,view,event,pr
                             except (ValueError,RuntimeError,ImportError,OSError,KeyError) as exc:
                                 stop()
                                 progress(f"[F6] Keeping validated pass · {exc}")
-                            break
+                            if plan["percent"] >= goal:
+                                break
+                            progress(f"[F6] Retained validated {plan['percent']:.3f}% · searching for higher coverage")
+                            continue
                         if six["scene"]=="UNAVAILABLE":
                             break
                 except ValueError as exc:
@@ -252,6 +274,7 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,view,event,pr
                 stop()
                 result["passage_error"]=str(exc)
                 progress("[F 4] Unavailable · "+str(exc))
+    result.update(inspection_masks(result))
     return result
 
 
@@ -342,7 +365,7 @@ def multi_plane(points,normals,y,w,sign,frame,surface,stop,progress,rear,compare
         while rays:
             stop()
             pending=np.flatnonzero(owner<0)
-            if w[pending].sum()<=.10*total and (tilt>90 or not excluded.any()):break
+            if w[pending].sum()<=(100-PREFERRED_PERCENT)/100*total and (tilt>90 or not excluded.any()):break
             # Estimate priority only. Every accepted sample gets an exact ray.
             sample=pending[::max(1,len(pending)//1024)]
             scores=(normals[sample]@rotation.T@np.asarray(rays).T>=.5-1e-9).T@w[sample]
@@ -374,10 +397,10 @@ def multi_plane(points,normals,y,w,sign,frame,surface,stop,progress,rear,compare
         area=float(w[owner>=0].sum())
         if tilt<90:same_area=area
         progress(f"[F 2] {len(settings)} plane/direction settings · {100*area/total:.3f}% selected area")
-        if area>=.90*total and (tilt>90 or not excluded.any()):break
+        if area>=PREFERRED_PERCENT/100*total and (tilt>90 or not excluded.any()):break
     return dict(owner=owner,excluded=excluded,settings=settings,area_mm2=area,percent=100*area/total,
-                passed=bool(area>=.90*total),same_percent=100*same_area/total,
-                same_passed=bool(same_area>=.90*total))
+                passed=bool(area>=MIN_PERCENT/100*total),same_percent=100*same_area/total,
+                same_passed=bool(same_area>=MIN_PERCENT/100*total))
 
 
 def automatic_report(multi,w):
@@ -386,14 +409,13 @@ def automatic_report(multi,w):
     same=[i for i,s in enumerate(settings) if not s["reverse"]]
     covered=np.isin(owner,same)
     excluded=multi["excluded"]
-    target=~excluded
     assert not np.any(covered & excluded)
-    area=float(w[target].sum())
+    area=float(w.sum())
     reached=float(w[covered].sum())
     # Prefer the fixed, straight pass. If absent, use the largest gain.
     straight=[i for i in same if abs(settings[i]["spray"][1])>.999999]
     best=max(straight or same,key=lambda i:settings[i]["area_mm2"],default=None)
     return dict(covered=covered,excluded=excluded,area=area,reached=reached,
-                percent=100*reached/area if area else 0.,passed=bool(area and reached>=.90*area),
+                percent=100*reached/area if area else 0.,passed=bool(area and accepted(100*reached/area)),
                 primary=settings[best] if best is not None else None,
                 settings=[settings[i] for i in same])

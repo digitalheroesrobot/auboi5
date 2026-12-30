@@ -11,6 +11,7 @@ import numpy as np
 from core import f6_station as station
 from core import integrated_f6 as checks
 from core.f6_parallel import capacity
+from core.side_coverage import preference
 
 
 def schedules(bank, speed, vmax, tried, *, side_last=False):
@@ -60,7 +61,7 @@ def schedules(bank, speed, vmax, tried, *, side_last=False):
 
     for i, c in enumerate(nodes):
         visit([i], {c["method"]}, 0., 0.)
-    results.sort(key=lambda entry: entry[0])
+    results.sort(key=lambda entry: (preference(entry[1]), entry[0]))
     return results
 
 

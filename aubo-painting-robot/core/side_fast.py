@@ -1,5 +1,6 @@
 """Bounded rigid adjustments for Side F6. Proposals always need AT2 through AT4."""
 import numpy as np
+from core.side_coverage import accepted
 from scipy.spatial.transform import Rotation
 from core.side_wall import sampled_gap, wall_cost, wall_screen
 
@@ -200,7 +201,7 @@ def early_sweeps(vertical,plans,speed,frame,base,model,bounds,stop,progress,surf
     """Compare independent plans before the original late-sweep fallback."""
     from core.side_reschedule import _orders,_search
     attempts=0
-    eligible=[c for c in plans if c.get("relative_speed")==0 and c.get("percent",0)>=90
+    eligible=[c for c in plans if c.get("relative_speed")==0 and accepted(c.get("percent",0))
               and speed>0 and c.get("schedule") and all("section" in r and "offset_x" in r
               for r in c["schedule"]) and np.ptp(c["reference_s"])>c["seconds"]]
     if "base_rotation" in vertical and vertical.get("rows") and speed<vertical["max_speed"]:
