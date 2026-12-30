@@ -63,13 +63,37 @@ def trajectory_speed_statistics(path):
 
 
 def _spray_on_waypoint_count(path):
-    """Count only validated Spray-ON waypoint samples in the final trajectory."""
-    spray = np.asarray(path.get("spray_on", path.get("paint", [])))
-    clock = np.asarray(path.get("time_s", []))
-    if (spray.size == 0 or spray.dtype != np.bool_ or spray.ndim != 1
-            or clock.ndim != 1 or spray.shape != clock.shape):
+    """Count Spray-ON waypoint samples, accepting bool and binary numeric flags."""
+    if not isinstance(path, dict):
         return None
-    return int(np.count_nonzero(spray))
+    for key in ("spray_on", "paint"):
+        if key not in path:
+            continue
+        raw = np.asarray(path[key])
+        if raw.ndim != 1 or raw.size == 0:
+            continue
+        if np.issubdtype(raw.dtype, np.bool_):
+            state = raw
+        elif np.issubdtype(raw.dtype, np.number):
+            if not np.isfinite(raw).all() or not np.isin(raw, (0, 1)).all():
+                continue
+            state = raw.astype(bool)
+        elif raw.dtype.kind in ("U", "S") and np.isin(raw, ("0", "1", "False", "True")).all():
+            state = np.isin(raw, ("1", "True"))
+        else:
+            continue
+
+        clock = np.asarray(path.get("time_s", []))
+        if clock.size and (clock.ndim != 1 or clock.shape != state.shape):
+            continue
+        for position_key in ("display_mm", "world_mm", "origin_x_mm"):
+            if position_key in path:
+                positions = np.asarray(path[position_key])
+                if positions.ndim == 0 or len(positions) != len(state):
+                    break
+        else:
+            return int(np.count_nonzero(state))
+    return None
 
 
 def _dashboard_coverage(data):
@@ -401,6 +425,7 @@ class TrajectoryResultDashboard(QWidget):
          self.selected_area_mm2, self.represented_area_mm2,
          self.coverage_label, self.coverage_available) = _dashboard_coverage(data)
         self.path = data.get("trajectory") or {}
+        self.spray_on_waypoints = _spray_on_waypoint_count(self.path)
         self.report = data.get("six") or {}
         self.stages = self.report.get("stages", {})
         self.speed_x_positions, self.speeds, self.segment_indices = _indexed_profile(self.path)
@@ -408,6 +433,11 @@ class TrajectoryResultDashboard(QWidget):
                                and self.stages.get("6-9"))
         if self.at4_passed:
             self.path=data["at4"].get("at4_display",self.path)
+            displayed_count = _spray_on_waypoint_count(self.path)
+            if displayed_count is not None:
+                self.spray_on_waypoints = displayed_count
+            elif self.spray_on_waypoints is None:
+                self.spray_on_waypoints = _spray_on_waypoint_count(data.get("trajectory") or {})
             self.speed_x_positions,self.speeds,self.segment_indices=_indexed_profile(self.path)
         self.plot = None
         self.replay_stage_label = None
@@ -641,7 +671,7 @@ class TrajectoryResultDashboard(QWidget):
         start_x = float(x_values[0]) / 1000.0 if len(x_values) else None
         end_x = float(x_values[-1]) / 1000.0 if len(x_values) else None
         duration = max(0.0, float(time_values[-1] - time_values[0])) if len(time_values) > 1 else None
-        spray_on_waypoints = _spray_on_waypoint_count(self.path)
+        spray_on_waypoints = self.spray_on_waypoints
         metrics = QHBoxLayout()
         metrics.setSpacing(8)
         metrics.addWidget(self._metric_card("⛓", "CONVEYOR SPEED", f"{conveyor:.2f} mm/s", "#25d6e7"), 1)
