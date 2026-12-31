@@ -12502,7 +12502,7 @@ class ProductViewer(QWidget):
                 or self._hook_pick_active or not self.isVisible()):
             self._last_surface_click=None
             return
-        from ui.standard_surface_picker import framebuffer_position
+        from ui.standard_surface_picker import framebuffer_position,same_vtk_object
         from core.painting_geometry import surface_click_patch
         try:
             widget=self.plotter.interactor
@@ -12517,7 +12517,7 @@ class ProductViewer(QWidget):
                 return
             hit_product = bool(
                 picker.Pick(pixel[0],pixel[1],0,self.plotter.renderer)
-                and picker.GetActor() == self._pose_actor
+                and same_vtk_object(picker.GetActor(),self._pose_actor)
             )
             if not hit_product:
                 self._last_surface_click=None
