@@ -136,9 +136,9 @@ def build_surface_selection_layout(dialog, plot, methods, *, f6=False, atxx=Fals
         patch_method.addItem(title,method)
     # Automatic is the UI default; an explicit per-surface override still wins.
     default_method.setCurrentIndex(0 if f6 else default_method.findData("auto"))
+    default_method_label=QLabel("F6 · Default surface type" if f6 else "Default spray method")
     highlighted_label=QLabel("Highlighted surface type" if f6 else "Highlighted surface method")
-    fields=[(QLabel("F6 · Default surface type" if f6 else "Default spray method"),default_method),
-            (highlighted_label,patch_method)]
+    fields=[(default_method_label,default_method),(highlighted_label,patch_method)]
     for label,combo in fields:
         column=QVBoxLayout(); column.setSpacing(2)
         column.addWidget(label); column.addWidget(combo)
@@ -159,4 +159,4 @@ def build_surface_selection_layout(dialog, plot, methods, *, f6=False, atxx=Fals
     return SimpleNamespace(splitter=splitter,view_summary=view_summary,show_all=show_all,
         surface_list=surface_list,summary=summary,visible_button=visible_button,
         select_all=select_all,clear=clear,default_method=default_method,patch_method=patch_method,
-        highlighted_label=highlighted_label,connected=connected,view_row=view_row,world_label=world_label,buttons=buttons,group_id=group_id,group_hint=group_hint)
+        highlighted_label=highlighted_label,default_method_label=default_method_label,connected=connected,view_row=view_row,world_label=world_label,buttons=buttons,group_id=group_id,group_hint=group_hint)
