@@ -2,6 +2,25 @@
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer
 
 
+def same_vtk_object(left, right):
+    """Compare VTK Python wrappers by their underlying C++ object address."""
+    if left is right:
+        return left is not None
+    if left is None or right is None:
+        return False
+    try:
+        left_address = left.GetAddressAsString("")
+        right_address = right.GetAddressAsString("")
+        if left_address and right_address:
+            return left_address == right_address
+    except Exception:
+        pass
+    try:
+        return bool(left == right)
+    except Exception:
+        return False
+
+
 def framebuffer_position(position, widget_size, render_size):
     """Convert top-left logical Qt pixels to bottom-left VTK framebuffer pixels."""
     x, y = position

@@ -16,7 +16,7 @@ from core.standard_waypoints import (patch_neighbors,connected_patches,preview_w
 from core.standard_spray_patterns import METHOD_LABELS, PREVIEW_METHOD_LABELS
 from core.f6_surfaces import SURFACES, HINTS, scope_options
 from ui.standard_selection_layout import build_surface_selection_layout,focus_surface_row,apply_surface_click
-from ui.standard_surface_picker import SurfaceClickObserver,framebuffer_position
+from ui.standard_surface_picker import SurfaceClickObserver,framebuffer_position,same_vtk_object
 
 
 def _apply_camera(plot, camera):
@@ -199,7 +199,8 @@ class StandardWaypointDialog(QDialog):
             self.unresolved_patches.clear()
         self.method_overrides={int(p):method for p,method in (recommended_methods or {}).items()
                                if method in self.method_labels and (allow_side_surface or method!="side_surface")}
-        self._initial_geometry_methods=dict(self.method_overrides)
+        self._initial_geometry_methods={}
+        self._locked_surface_type_patches=set()
         self.visible_patches=None
         self._visibility_key=None
         self._picked_visibility=None
@@ -211,7 +212,7 @@ class StandardWaypointDialog(QDialog):
         self.opening_views={}
         self._allow_special_patterns=allow_special_patterns
         self.plot=QtInteractor(self)
-        layout=build_surface_selection_layout(self,self.plot,{k:v for k,v in self.method_labels.items() if allow_side_surface or k!="side_surface"},f6=self.f6)
+        layout=build_surface_selection_layout(self,self.plot,{k:v for k,v in self.method_labels.items() if allow_side_surface or k!="side_surface"},f6=self.f6,atxx=self.atxx)
         self.group_id=layout.group_id
         self.group_hint=layout.group_hint
         self.hole_entry_button=QPushButton("Set Circular Bore entry from view")
@@ -261,21 +262,34 @@ class StandardWaypointDialog(QDialog):
         if self.f6:
             self.inspected_types = {}
             if hasattr(parent, "_effective_geometry_groups"):
-                self.inspected_types = {r["patch_id"]:r["surface_type"]
-                    for r in parent._effective_geometry_groups()["patches"] if r.get("surface_type")}
+                catalogue=parent._effective_geometry_groups()
+                self.inspected_types = {int(r["patch_id"]):r["surface_type"]
+                    for r in catalogue["patches"] if r.get("surface_type") in SURFACES}
+                self._locked_surface_type_patches = {
+                    int(r["patch_id"]) for r in catalogue["patches"]
+                    if r.get("type")=="invalid" or r.get("attached_to") is not None
+                }
+            # Existing geometry-inspection types are the per-surface starting
+            # values. The highlighted-surface editor can override them for this
+            # pass; ATXX also persists deliberate edits back to the catalogue.
+            for patch,kind in self.inspected_types.items():
+                self.method_overrides.setdefault(patch,kind)
             if self.atxx:
-                self.method_overrides.update({p:k for p,k in self.inspected_types.items() if k in SURFACES})
                 self.default_method.hide()
-            self.default_method.setAccessibleName("F6 Surface Type")
+                layout.default_method_label.hide()
+            self.default_method.setAccessibleName("F6 Default Surface Type")
             for index,kind in enumerate(SURFACES):
                 self.default_method.setItemData(index,HINTS[kind],Qt.ToolTipRole)
         else:
             self.default_method.setToolTip("Choose the default spray method for surfaces without an override.")
+        self._initial_geometry_methods=dict(self.method_overrides)
         self.patch_method=layout.patch_method
         self.highlighted_label=layout.highlighted_label
-        if not self.f6:
-            self.patch_method.currentIndexChanged.connect(self.change_patch_method)
-            self.patch_method.setToolTip("Override the spray method for the highlighted surface only.")
+        self.patch_method.currentIndexChanged.connect(self.change_patch_method)
+        self.patch_method.setToolTip(
+            "Override the F6 surface type for the highlighted surface only."
+            if self.f6 else
+            "Override the spray method for the highlighted surface only.")
         self.default_method.currentIndexChanged.connect(self.refresh)
         self.connected=layout.connected
         if self.geometry_group_mode:
@@ -295,7 +309,7 @@ class StandardWaypointDialog(QDialog):
         buttons.accepted.connect(self.accept); buttons.rejected.connect(self.reject)
         iren=self.plot.iren.interactor
         self.picker=vtkCellPicker(); self.picker.SetTolerance(.0005); self.picker.InitializePickList(); self.picker.AddPickList(self.actor); self.picker.PickFromListOn()
-        self.click_observer=SurfaceClickObserver(self.plot,self.on_surface_click)
+        self.click_observer=SurfaceClickObserver(self.plot.interactor,self.on_surface_click)
         self.refresh()
         layout.world_label.setText(f"World X = {world_product[0,3]:.3f} m · {robot.upper()}")
         _view_controls(layout.view_row,self.plot,vertices,camera,robot_bases,lambda:robot)
@@ -562,7 +576,15 @@ class StandardWaypointDialog(QDialog):
         if current is None or current.isHidden():
             return
         method=self.patch_method.currentData()
-        if method is None and self.geometry_group_mode:
+        if method is None and self.atxx:
+            # Restore the geometry-inspection recommendation, not the hidden
+            # global default. This keeps ATXX edits reversible per surface.
+            detected=self.inspected_types.get(current.patch)
+            if detected in SURFACES:
+                self.method_overrides[current.patch]=detected
+            else:
+                self.method_overrides.pop(current.patch,None)
+        elif method is None and self.geometry_group_mode:
             # "Use default" is an explicit method choice in the production list.
             self.method_overrides[current.patch]=self.default_method.currentData()
         elif method is None:
@@ -591,23 +613,26 @@ class StandardWaypointDialog(QDialog):
             self.group_assignments=sync_surface_groups(selected,self.group_assignments)
         inspected = set()
         if self.f6:
-            inspected = {self.inspected_types[p] for p in selected if p in self.inspected_types}
-            if len(inspected) == 1:
-                blocked = self.default_method.blockSignals(True)
-                self.default_method.setCurrentIndex(self.default_method.findData(next(iter(inspected))))
-                self.default_method.blockSignals(blocked)
-            self.default_method.setEnabled(not inspected)
+            inspected = set(self.selected_methods().values())
+            # The global default remains available for surfaces without an
+            # explicit per-surface type. Selected surfaces are edited below.
+            self.default_method.setEnabled(not self.atxx)
         self.update_surface_list(selected)
         colors=np.where(self.allowed,np.where(np.isin(self.labels,list(selected)),1,2),0).astype(np.uint8)
         current=self.list.currentItem()
         highlighted=current is not None and not current.isHidden()
-        if not self.f6:
-            blocked=self.patch_method.blockSignals(True)
-            self.highlighted_label.setText(f"Surface {current.patch} — spray method" if highlighted else "Highlighted surface method")
-            self.patch_method.setEnabled(highlighted)
-            method=self.method_overrides.get(current.patch) if current is not None else None
-            self.patch_method.setCurrentIndex(max(0,self.patch_method.findData(method)))
-            self.patch_method.blockSignals(blocked)
+        blocked=self.patch_method.blockSignals(True)
+        self.highlighted_label.setText(
+            (f"Surface {current.patch} — "+("surface type" if self.f6 else "spray method"))
+            if highlighted else
+            ("Highlighted surface type" if self.f6 else "Highlighted surface method"))
+        method=self.method_overrides.get(current.patch) if current is not None else None
+        if self.atxx and current is not None and method is None:
+            method=self.inspected_types.get(current.patch)
+        editable=highlighted and current.patch not in self._locked_surface_type_patches
+        self.patch_method.setEnabled(editable)
+        self.patch_method.setCurrentIndex(max(0,self.patch_method.findData(method)))
+        self.patch_method.blockSignals(blocked)
         kind=self.default_method.currentData()
         hole_selected=highlighted and current.patch in selected and self.method_overrides.get(current.patch,kind)=="hole"
         self.hole_entry_button.setVisible(self._allow_special_patterns and hole_selected)
@@ -642,17 +667,20 @@ class StandardWaypointDialog(QDialog):
             self.group_hint.setText("One continuous group per surface type")
             missing=selected-set(self.method_overrides)
             valid=valid and not missing
-            message=f"{len(selected)} surfaces · "+", ".join(sorted(inspected))
+            type_names=sorted({SURFACES[k] for k in inspected if k in SURFACES})
+            message=f"{len(selected)} surfaces · "+", ".join(type_names)
             if missing:
-                message+=f" · Set Geometry Inspection types for {sorted(missing)}"
+                message+=f" · Set a surface type for {sorted(missing)}"
             self.ok.setText("Generate ATXX")
         elif self.f6:
-            self.seed_button.setVisible(kind=="visible_side")
-            message+=" · "+HINTS[kind]
+            selected_kind=next(iter(inspected)) if len(inspected)==1 else kind
+            self.seed_button.setVisible("visible_side" in inspected or
+                                        (not selected and kind=="visible_side"))
+            message+=" · "+HINTS[selected_kind]
             if len(inspected)>1:
                 message+=" · select one Geometry Inspection surface type per pass"
                 valid=False
-            if kind=="large_opening":
+            if "large_opening" in inspected:
                 valid=valid and len(selected)==1
             self.ok.setText("Analyse F6")
         elif self.geometry_group_mode:
@@ -677,10 +705,11 @@ class StandardWaypointDialog(QDialog):
     def on_surface_click(self,position):
         if self._closing or not self.isVisible():
             return
+        widget=self.plot.interactor
         render_size=self.plot.iren.interactor.GetRenderWindow().GetSize()
-        pixel=framebuffer_position(position,(self.plot.width(),self.plot.height()),render_size)
+        pixel=framebuffer_position(position,(widget.width(),widget.height()),render_size)
         if (pixel is None or not self.picker.Pick(pixel[0],pixel[1],0,self.plot.renderer)
-                or self.picker.GetActor()!=self.actor):
+                or not same_vtk_object(self.picker.GetActor(),self.actor)):
             self._last_viewer_item=None
             return
         face=int(self.picker.GetCellId())

@@ -4429,8 +4429,9 @@ class ProductViewer(QWidget):
             self.pose_status_label.setText("Invalid picked point. Click directly on the product surface.")
             return
         if picker is not None and hasattr(picker, "GetActor"):
+            from ui.standard_surface_picker import same_vtk_object
             picked_actor = picker.GetActor()
-            if picked_actor is not None and picked_actor != self._pose_actor:
+            if picked_actor is not None and not same_vtk_object(picked_actor,self._pose_actor):
                 self.pose_status_label.setText("The selected point is not on the product. Please click the product surface.")
                 return
 
@@ -4479,23 +4480,6 @@ class ProductViewer(QWidget):
         self.workspace_dimensions = dimensions
         self._render_product(reset_camera=False)
         self.pose_status_label.setText("World display box updated; extents are configurable visualization bounds.")
-
-    @staticmethod
-    def _same_vtk_object(left, right):
-        """Compare VTK objects by their underlying C++ address, not wrapper identity."""
-        if left is None or right is None:
-            return False
-        try:
-            left_address = left.GetAddressAsString("")
-            right_address = right.GetAddressAsString("")
-            if left_address and right_address:
-                return left_address == right_address
-        except Exception:
-            pass
-        try:
-            return bool(left == right)
-        except Exception:
-            return False
 
     def _sync_world_position_inputs(self):
         if self._pose_actor is None:
@@ -5942,7 +5926,8 @@ class ProductViewer(QWidget):
         picker.PickFromListOn()
         if not picker.Pick(int(x), int(y), 0, self.plotter.renderer):
             return None
-        if picker.GetActor() != self._pose_actor:
+        from ui.standard_surface_picker import same_vtk_object
+        if not same_vtk_object(picker.GetActor(),self._pose_actor):
             return None
 
         cell_id = int(picker.GetCellId())
@@ -12502,7 +12487,7 @@ class ProductViewer(QWidget):
                 or self._hook_pick_active or not self.isVisible()):
             self._last_surface_click=None
             return
-        from ui.standard_surface_picker import framebuffer_position
+        from ui.standard_surface_picker import framebuffer_position,same_vtk_object
         from core.painting_geometry import surface_click_patch
         try:
             widget=self.plotter.interactor
@@ -12517,7 +12502,7 @@ class ProductViewer(QWidget):
                 return
             hit_product = bool(
                 picker.Pick(pixel[0],pixel[1],0,self.plotter.renderer)
-                and picker.GetActor() == self._pose_actor
+                and same_vtk_object(picker.GetActor(),self._pose_actor)
             )
             if not hit_product:
                 self._last_surface_click=None
