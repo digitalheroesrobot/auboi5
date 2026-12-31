@@ -2790,6 +2790,18 @@ class ProductViewer(QWidget):
             self._transfer_sprayer_profile = profile
             self._schedule_automatic_transfers()
 
+    def _set_transfer_preview_status(self, text):
+        # The right-panel status row was removed; keep automatic preview work
+        # independent of optional presentation widgets.
+        label = getattr(self, "transfer_preview_status_label", None)
+        if label is not None:
+            label.setText(str(text))
+
+    def _set_transfer_preview_tooltip(self, text):
+        label = getattr(self, "transfer_preview_status_label", None)
+        if label is not None:
+            label.setToolTip(str(text))
+
     def clear_transfer_previews(self, _checked=False, *, render=True):
         job=getattr(self,"_transfer_job",None)
         if job is not None:
@@ -2808,10 +2820,9 @@ class ProductViewer(QWidget):
         timer = getattr(self, "_automatic_transfer_timer", None)
         if timer is not None:
             timer.stop()
-        if hasattr(self, "transfer_preview_status_label"):
-            self.transfer_preview_status_label.setText(
-                "SPRAY-OFF TRANSFERS: generated automatically after FINISH SPRAY PATH.")
-            self.transfer_preview_status_label.setToolTip("")
+        self._set_transfer_preview_status(
+            "SPRAY-OFF TRANSFERS: generated automatically after FINISH SPRAY PATH.")
+        self._set_transfer_preview_tooltip("")
         if render and hasattr(self, "plotter"):
             self.plotter.render()
 
@@ -2898,8 +2909,8 @@ class ProductViewer(QWidget):
                 job.cancel.set()
             if context != self._transfer_preview_context:
                 timer.start(150)
-                self.transfer_preview_status_label.setText("SPRAY-OFF TRANSFERS: calculating…")
-                self.transfer_preview_status_label.setToolTip("")
+                self._set_transfer_preview_status("SPRAY-OFF TRANSFERS: calculating…")
+                self._set_transfer_preview_tooltip("")
         except (ValueError, TypeError, RuntimeError, AttributeError, KeyError):
             pass
 
@@ -2929,7 +2940,7 @@ class ProductViewer(QWidget):
                     kind,value=message
                     if kind=="error":
                         self._transfer_preview_context=context
-                        self.transfer_preview_status_label.setText(f"SPRAY-OFF TRANSFERS FAILED: {value}")
+                        self._set_transfer_preview_status(f"SPRAY-OFF TRANSFERS FAILED: {value}")
                         return
                     previews,failures,pairs,details=value
                     self._transfer_preview_context=context
@@ -2947,12 +2958,12 @@ class ProductViewer(QWidget):
                         print(f"[AUTO TRANSFER] {line}",flush=True)
                     open_count=sum(p.collision_mode=="SURFACE_ONLY" for p in previews.values())
                     hole_count=sum(p.method=="HOLE_AXIS_TRANSFER" for p in previews.values())
-                    self.transfer_preview_status_label.setText(
+                    self._set_transfer_preview_status(
                         f"SPRAY-OFF CAD PREVIEWS: {len(previews)}/{len(pairs)} · "
                         f"{hole_count} hole-axis · {len(failures)} unplanned"
                         +(f" · {open_count} surface-only (interior unchecked)" if open_count else "")
                         +" · Robot motion not validated")
-                    self.transfer_preview_status_label.setToolTip("\n".join(details))
+                    self._set_transfer_preview_tooltip("\n".join(details))
                     return
             context=self._transfer_context()
             if context==self._transfer_preview_context:
@@ -2961,7 +2972,7 @@ class ProductViewer(QWidget):
             from core.transfer_preview import TransferPreviewJob,ordered_group_connections
             if not ordered_group_connections(records):
                 self._transfer_preview_context=context
-                self.transfer_preview_status_label.setText("SPRAY-OFF CAD PREVIEWS: no group boundaries")
+                self._set_transfer_preview_status("SPRAY-OFF CAD PREVIEWS: no group boundaries")
                 return
             profile=getattr(self,"_transfer_sprayer_profile",None)
             if not profile:
@@ -2976,10 +2987,10 @@ class ProductViewer(QWidget):
                 faces=np.array(self.current_mesh.faces,copy=True),records=snapshot,
                 profile=dict(profile),mm_per_unit=float(self._get_source_mm_factor()),
                 spacing_mm=float(self._robot_motion_settings["waypoint_spacing_mm"]),context=context)
-            self.transfer_preview_status_label.setText("SPRAY-OFF TRANSFERS: calculating in background…")
+            self._set_transfer_preview_status("SPRAY-OFF TRANSFERS: calculating in background…")
             self._automatic_transfer_timer.start(150)
         except (ValueError,TypeError,RuntimeError,TimeoutError,KeyError,AttributeError,ImportError) as exc:
-            self.transfer_preview_status_label.setText(f"SPRAY-OFF TRANSFERS FAILED: {exc}")
+            self._set_transfer_preview_status(f"SPRAY-OFF TRANSFERS FAILED: {exc}")
             print(f"[AUTO TRANSFER] {exc}",flush=True)
 
     def apply_reachability_analysis(self, analysis):
@@ -9456,49 +9467,6 @@ class ProductViewer(QWidget):
         row.addWidget(self.interactive_waypoint_index_spin)
         row.addStretch(1)
 
-        # Precise angle editing is independent of mouse/VTK button delivery.
-        angle_controls = QWidget(panel)
-        angle_layout = QVBoxLayout(angle_controls)
-        angle_layout.setContentsMargins(0, 2, 0, 0)
-        angle_layout.setSpacing(5)
-        step_row = QHBoxLayout()
-        step_row.addWidget(QLabel("NOZZLE ANGLE STEP"))
-        self.interactive_waypoint_angle_step = QDoubleSpinBox()
-        self.interactive_waypoint_angle_step.setRange(0.1, 45.0)
-        self.interactive_waypoint_angle_step.setDecimals(1)
-        self.interactive_waypoint_angle_step.setSingleStep(0.5)
-        self.interactive_waypoint_angle_step.setValue(5.0)
-        self.interactive_waypoint_angle_step.setSuffix("°")
-        step_row.addWidget(self.interactive_waypoint_angle_step)
-        angle_layout.addLayout(step_row)
-        for axis, commands in (
-            ("Yaw", ((-1, 0), (1, 0))),
-            ("Pitch", ((0, -1), (0, 1))),
-        ):
-            buttons = QHBoxLayout()
-            for (yaw, pitch), sign in zip(commands, ("−", "+")):
-                button = QPushButton(f"{axis} {sign}")
-                button.setToolTip(
-                    "Rotate only the selected waypoint nozzle about its fixed position. "
-                    "Re-analyse the edited route before execution."
-                )
-                button.clicked.connect(
-                    lambda checked=False, y=yaw, p=pitch:
-                    self._interactive_step_waypoint_angle(y, p)
-                )
-                buttons.addWidget(button)
-            angle_layout.addLayout(buttons)
-        angle_controls.setToolTip(
-            "Select one finalized spray waypoint to adjust its yaw or pitch."
-        )
-        angle_controls.setEnabled(False)
-        self._interactive_waypoint_angle_controls = angle_controls
-        layout.addWidget(angle_controls)
-
-        self.transfer_preview_status_label = QLabel(
-            "SPRAY-OFF TRANSFERS: generated automatically after FINISH SPRAY PATH.")
-        self.transfer_preview_status_label.setWordWrap(True)
-        layout.addWidget(self.transfer_preview_status_label)
         return panel
 
     def _sync_interactive_waypoint_index_input(self):

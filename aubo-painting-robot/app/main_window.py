@@ -1548,6 +1548,7 @@ class MainWindow(QMainWindow):
             "Import compensated AT4 pairs, plan fixed-time transfers and validate against the moving product.")
         self.analyse_trajectory_5_button.clicked.connect(self._analyse_trajectory_5)
         csv_layout.addWidget(self.analyse_trajectory_5_button)
+        self.analyse_trajectory_5_button.hide()
 
 
         self.stop_analyse_trajectory_button = QPushButton("STOP ANALYSIS")
@@ -4818,12 +4819,6 @@ class MainWindow(QMainWindow):
         self.side_compensated_preview_button.setEnabled(not self._operation_running and has_side)
         self.side_virtual_preview_button.setVisible(route_page and self.selected_robot in ("robot1","robot2","robot3") and has_side)
         self.side_virtual_preview_button.setEnabled(not self._operation_running and has_side)
-        self.merge_at4_button.setVisible(route_page and self.selected_robot in ("robot1","robot2","robot3"))
-        self.merge_at4_button.setEnabled(route_page and self.selected_robot in ("robot1","robot2","robot3")
-            and not self._operation_running)
-        self.at5_import_button.setVisible(route_page and self.selected_robot in ("robot1","robot2","robot3"))
-        self.at5_import_button.setEnabled(route_page and self.current_mesh is not None
-            and self.selected_robot in ("robot1","robot2","robot3") and not self._operation_running)
         self.atxxx_button.setVisible(route_page)
         self.atxxx_button.setEnabled(route_page and not self._operation_running
                                      and self.current_mesh is not None and self.current_stage2_result is not None)
