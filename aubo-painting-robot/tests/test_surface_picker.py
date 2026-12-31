@@ -59,6 +59,16 @@ class SurfacePickerRegressionTests(unittest.TestCase):
             source,
         )
 
+    def test_linked_surface_editor_updates_parent_instead_of_being_disabled(self):
+        source = (Path(__file__).resolve().parents[1] / "app" /
+                  "main_window.py").read_text(encoding="utf-8")
+        self.assertIn('method_editor.setEnabled(suggested["type"]!="invalid")', source)
+        self.assertIn(
+            'target_patch_id=int(suggested["attached_to"]) if attached else int(patch_id)',
+            source,
+        )
+        self.assertIn('"This control edits the parent surface', source)
+
 
 if __name__ == "__main__":
     unittest.main()
