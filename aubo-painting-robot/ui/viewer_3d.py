@@ -4480,23 +4480,6 @@ class ProductViewer(QWidget):
         self._render_product(reset_camera=False)
         self.pose_status_label.setText("World display box updated; extents are configurable visualization bounds.")
 
-    @staticmethod
-    def _same_vtk_object(left, right):
-        """Compare VTK objects by their underlying C++ address, not wrapper identity."""
-        if left is None or right is None:
-            return False
-        try:
-            left_address = left.GetAddressAsString("")
-            right_address = right.GetAddressAsString("")
-            if left_address and right_address:
-                return left_address == right_address
-        except Exception:
-            pass
-        try:
-            return bool(left == right)
-        except Exception:
-            return False
-
     def _sync_world_position_inputs(self):
         if self._pose_actor is None:
             return
