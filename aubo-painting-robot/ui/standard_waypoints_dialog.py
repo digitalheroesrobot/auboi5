@@ -279,9 +279,9 @@ class StandardWaypointDialog(QDialog):
             self.default_method.setAccessibleName("F6 Default Surface Type")
             for index,kind in enumerate(SURFACES):
                 self.default_method.setItemData(index,HINTS[kind],Qt.ToolTipRole)
-        self._initial_geometry_methods=dict(self.method_overrides)
         else:
             self.default_method.setToolTip("Choose the default spray method for surfaces without an override.")
+        self._initial_geometry_methods=dict(self.method_overrides)
         self.patch_method=layout.patch_method
         self.highlighted_label=layout.highlighted_label
         self.patch_method.currentIndexChanged.connect(self.change_patch_method)
