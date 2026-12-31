@@ -2869,24 +2869,27 @@ class MainWindow(QMainWindow):
                 method_editor.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Fixed)
                 method_editor.setFixedHeight(30)
                 attached=suggested.get("attached_to") is not None
-                method_editor.setEnabled(suggested["type"]!="invalid" and not attached)
+                method_editor.setEnabled(suggested["type"]!="invalid")
+                target_patch_id=int(suggested["attached_to"]) if attached else int(patch_id)
                 if suggested["type"]=="invalid":
                     method_editor.setAccessibleName("Invalid geometry")
                     method_editor.setToolTip(
                         "This CAD patch contains invalid geometry and cannot be assigned "
                         "an F6 surface type. Repair or re-import the source CAD.")
                 elif attached:
-                    parent_id=int(suggested["attached_to"])
-                    method_editor.setAccessibleName("Surface type linked to parent")
+                    parent_id=target_patch_id
+                    method_editor.setAccessibleName("Linked surface type · parent editable")
                     method_editor.setToolTip(
-                        f"This undersized bore inherits Surface {parent_id}'s type because "
-                        "it is linked to the parent flange. Edit the parent surface instead. "
+                        f"This undersized bore inherits Surface {parent_id}'s type. "
+                        "This control edits the parent surface and updates all linked "
+                        "surfaces together; the bore does not receive an independent path. "
                         + suggested["reason"])
                 edit_row.addWidget(QLabel("Surface Type"),0,0)
                 edit_row.addWidget(method_editor,1,0)
                 edit_row.setColumnStretch(0,5)
                 edit_row.setColumnStretch(1,4)
-                method_editor.currentIndexChanged.connect(lambda _,pid=patch_id,combo=method_editor:
+                method_editor.currentIndexChanged.connect(
+                    lambda _,pid=target_patch_id,combo=method_editor:
                     self._edit_geometry_group(pid,surface_type=combo.currentData()))
             decision_column=1 if suggested else 0
             edit_row.addWidget(QLabel("Paintable"),0,decision_column)
