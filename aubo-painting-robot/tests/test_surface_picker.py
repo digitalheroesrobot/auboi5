@@ -51,6 +51,14 @@ class SurfacePickerRegressionTests(unittest.TestCase):
         self.assertIn("self.patch_method.setEnabled(editable)", source)
         self.assertIn("atxx=self.atxx", source)
 
+    def test_main_viewer_uses_native_actor_identity_for_face_picking(self):
+        source = (Path(__file__).resolve().parents[1] / "ui" /
+                  "viewer_3d.py").read_text(encoding="utf-8")
+        self.assertIn(
+            "same_vtk_object(picker.GetActor(),self._pose_actor)",
+            source,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
