@@ -161,7 +161,70 @@ def _sweep(rows,rate):
     return out,duration
 
 
-def _solve(station, rows, tools, stop, admit=None):
+def _tcp_peak(track, station, model, stop):
+    """Sample the same natural joint spline and product-relative speed as AT4."""
+    from AT4_Planner import sample_times
+    from Compute_Backend import batch_fk_cpu
+    from Painting_Timing import PlanRejected
+    from scipy.interpolate import BPoly, CubicSpline
+
+    clock=track["time"]-track["time"][0]
+    joints=track["joints_rad"]
+    spline=BPoly.from_power_basis(CubicSpline(clock,joints,bc_type="natural"))
+    conveyor=station["motion"]["workspace_conveyor_speed_mm_s"]/1000.
+    velocity=station["base"][0,:3]*conveyor
+    length=np.linalg.norm(np.diff(track["points"],axis=0),axis=1).sum()
+    plan=dict(times=clock,positions=joints,spline=spline,duration=clock[-1],paint=True,
+              cruise_speed=length/clock[-1]/1000.,_at4_source_times=clock)
+    try:
+        samples=sample_times(plan,conveyor)
+    except PlanRejected:
+        # A slower clock cannot fix an exhausted dense sample budget.
+        return np.inf
+    peak=0.
+    for offset in range(0,len(samples),512):
+        stop()
+        t=samples[offset:offset+512]
+        _,_,jac,_=batch_fk_cpu(model,spline(t),stop)
+        relative=np.einsum("ijk,ik->ij",jac,spline(t,1))-velocity
+        speeds=np.linalg.norm(relative,axis=1)
+        if not np.isfinite(speeds).all():
+            return np.inf
+        peak=max(peak,float(speeds.max()))
+    return 1000.*peak
+
+
+def _solve(station, rows, tools, stop, admit=None, progress=None):
+    """Retime only this proposed pass. Leave all reserved windows immutable."""
+    from Painting_Timing import SIDE_MAX_SPEED_M_S
+    cap=min(station["maximum"],1000.*SIDE_MAX_SPEED_M_S)
+    start=.99*cap
+    requested=min(station["rate"],start)
+    rate=start if admit is not None else requested
+    for trial in range(5):
+        stop()
+        # Rebuild the sweep, X windows, moving IK, spline and clearance checks.
+        track=_solve_at_rate(dict(station,rate=rate),rows,tools,stop,admit)
+        if track is None:
+            if rate<=requested:
+                return None
+            rate=requested
+            continue
+        peak=_tcp_peak(track,station,tools[0],stop)
+        if not np.isfinite(peak):
+            return None
+        if peak<=cap:
+            track.update(planned_rate_mm_s=rate,peak_tcp_mm_s=peak)
+            return track
+        if trial==4:
+            return None
+        rate*=start/peak
+        if progress:
+            progress(f"Touch-up TCP {peak:.3f} > {cap:.3f} mm/s · retry at {rate:.3f} mm/s")
+    return None
+
+
+def _solve_at_rate(station, rows, tools, stop, admit):
     from Trajectory_Search import branches
     from core.side_validation import clearance, gun_test
     model,spec,wall = tools
@@ -314,14 +377,10 @@ def preview(vertices, faces, runs, triangles, labels, points, normals, area,
             for i,station in stations.items():
                 stop()
                 if planned:
-                    track=None
-                    for rate in dict.fromkeys((station["maximum"],station["rate"])):
-                        track=_solve(dict(station,rate=rate),rows,tools,stop,
-                                     lambda tr: admit(ROBOTS[i],region["patch"],tr))
-                        if track is not None:
-                            break
+                    track=_solve(station,rows,tools,stop,
+                                 lambda tr: admit(ROBOTS[i],region["patch"],tr),progress)
                 else:
-                    track=_solve(station,rows,tools,stop)
+                    track=_solve(station,rows,tools,stop,progress=progress)
                 if track is None:
                     continue
                 attempt["accessible"].append(ROBOTS[i])
