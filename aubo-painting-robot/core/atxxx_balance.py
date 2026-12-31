@@ -29,6 +29,7 @@ class Block:
     depth: float
     changed: bool = False
     locked: bool = False
+    touchup: bool = False
 
     def part(self, sl):
         return replace(self, x=self.x[sl], points=self.points[sl], quat=self.quat[sl],
@@ -60,7 +61,7 @@ def _blocks(robot, station, z, speed):
             raise ValueError(f"{robot} · AT4 and replay paint intervals differ")
         depth=150. if method in ("visible_side","rear_flange") else station["profile"]["standoff_mm"]
         blocks.append(Block(robot,i,method,tuple(plan[i]["patches"]),x[sl],z["ml_product_mm"][sl],
-                            z["ml_product_quat_xyzw"][sl],q[sl],depth,
+                            z["ml_product_quat_xyzw"][sl],q[sl],float(plan[i].get("depth_mm",depth)),touchup=plan[i].get("touchup",False),
                             locked=bool(plan[i].get("unverified_openings") or
                                         not plan[i].get("coverage_verified",True))))
     measured=float(np.diff(t)[on[:-1]].sum())
@@ -157,7 +158,7 @@ def _transfer_possible(blocks,x,q,speed,vmax):
     return True
 
 
-def _place(piece,receiver,bank,stations,model,spec,guard,bases,stop):
+def _place(piece,receiver,bank,stations,model,spec,guard,bases,stop,early=False):
     from Trajectory_Search import branches
     st=stations[receiver]
     motion=st["motion"]
@@ -182,7 +183,7 @@ def _place(piece,receiver,bank,stations,model,spec,guard,bases,stop):
         gap=min(min(abs(start-b),abs(start+speed*duration-a)) for a,b in windows)/speed
         return abs(preferred-start)/speed+max(0.,2.-gap)*3
     best=None
-    for start in sorted(set(starts),key=penalty):
+    for start in sorted(set(starts),key=None if early else penalty):
         stop()
         x=start+(piece.x-piece.x[0])
         t=(x-lo)/speed
@@ -203,12 +204,16 @@ def _place(piece,receiver,bank,stations,model,spec,guard,bases,stop):
             moved=replace(piece,x=x,q=q,changed=True)
             if _screen(guard,bases,bank,receiver,moved,stop):
                 best=(margin,moved)
-        if best and best[0]>=10.:
+        if best and (early or best[0]>=10.):
             break
     return best
 
 
-def distribute(bank, speed, place, stop, progress):
+def _finish(bank):
+    return max(b.x[-1] for passes in bank.values() for b in passes)
+
+
+def distribute(bank, speed, place, stop, progress, early=False):
     moves=[]
     examined={r:0 for r in ROBOTS}
     feasible={r:0 for r in ROBOTS}
@@ -216,7 +221,7 @@ def distribute(bank, speed, place, stop, progress):
         options=[]
         for rank,donor,receiver,block,piece,kept in sorted(_choices(bank,speed),key=lambda c:c[0]):
             stop()
-            if options and rank[0]>options[0][0][0]+1e-6:
+            if not early and options and rank[0]>options[0][0][0]+1e-6:
                 break
             examined[receiver]+=1
             progress(f"{donor} → {receiver} · {piece.seconds(speed):.3f} s · checking reach and joint reserve")
@@ -235,6 +240,11 @@ def distribute(bank, speed, place, stop, progress):
             move=dict(donor=donor,receiver=receiver,method=block.method,patches=block.patches,
                       seconds=piece.seconds(speed),source_mm=piece.x[[0,-1]].tolist(),
                       destination_mm=moved.x[[0,-1]].tolist(),margin_deg=margin)
+            if early:
+                finish=_finish(candidate)
+                if finish>_finish(bank)+1e-6:
+                    continue
+                rank=(finish,*rank)
             options.append(((*rank,-margin),candidate,move))
         if not options:
             break
@@ -255,7 +265,36 @@ def _track(passes,station,speed):
                 depth=np.concatenate([np.full(len(b.x),b.depth) for b in order]))
 
 
-def plan(runs,vertices,faces,scene,bits,stop,progress):
+def _fill(bank,stations,runs,vertices,faces,scene,labels,bits,speed,spec,guard,bases,stop,progress):
+    from scipy.spatial import cKDTree
+    from core.atxxx_compensation import preview
+    from core.atxxx import _replay
+    index,normals,area,triangles,*_=scene
+    planned={r:dict(stations[r],windows=[(b.x[0],b.x[-1]) for b in blocks],
+                    tree=cKDTree(np.vstack([b.points for b in blocks]))) for r,blocks in bank.items()}
+    vmax=np.array([spec["limits"][name]["max_velocity"] for name in spec["joints"]])
+    def block(r,patch,tr):
+        frame=Rotation.from_matrix(stations[r]["frame"][:3,:3])
+        local=frame.inv()*Rotation.from_quat(tr["world_quat_xyzw"])
+        return Block(r,-1,"visible_side",(patch,),tr["origin_x_mm"],tr["points"],local.as_quat(),
+                     tr["joints_rad"],float(tr["depth"][0]),changed=True,touchup=True)
+    def admit(r,patch,tr):
+        b=block(r,patch,tr)
+        return (_transfer_possible(bank[r],b.x,b.q,speed,vmax)
+                and _screen(guard,bases,bank,r,b,stop))
+    def commit(r,patch,tr):
+        bank[r].append(block(r,patch,tr))
+        bank[r].sort(key=lambda b:b.x[0])
+    def evaluate(i,tr,dt):
+        mask=np.zeros_like(bits)
+        _replay(tr,dt,tr["depth"]+.25,i,scene,mask,None,None,stop,lambda _:None,None,1)
+        return mask,None
+    result=preview(vertices,faces,runs,triangles,labels,index.data,normals,area,bits.copy(),
+                   None,evaluate,stop,progress,planned=planned,admit=admit,commit=commit)
+    return len(result["passes"]),float(result["after_deficit"])
+
+
+def plan(runs,vertices,faces,scene,bits,stop,progress,labels=None):
     from core.aubo_preview import load_model
     from core.aubo_cell_collision import CellGuard
     from auboi5_painting_moveit.tcp import model_identity
@@ -286,18 +325,36 @@ def plan(runs,vertices,faces,scene,bits,stop,progress):
         spans[robot]=float(np.ptp(z["ml_time_s"]))
         margins[robot]=_margin(z["ml_joints_rad"],model).tolist()
     bases={r:s["base"] for r,s in stations.items()}
+    early=labels is not None
+    original_end=float(_finish(bank))
+    original={r:list(v) for r,v in bank.items()}
     def place(piece,receiver,candidate):
-        return _place(piece,receiver,candidate,stations,model,spec,guard,bases,stop)
-    bank,moves,examined,feasible=distribute(bank,speed,place,stop,progress)
+        return _place(piece,receiver,candidate,stations,model,spec,guard,bases,stop,early)
+    bank,moves,examined,feasible=distribute(bank,speed,place,stop,progress,early)
     after=dict(zip(ROBOTS,_loads(bank,speed).tolist()))
     if not np.isclose(sum(before.values()),sum(after.values()),atol=.001,rtol=0):
         raise ValueError("Lost spray duration")
+    added=0
+    if early and np.any(bits==0):
+        def fill(candidate):
+            count,missed=_fill(candidate,stations,runs,vertices,faces,scene,labels,bits,
+                               speed,spec,guard,bases,stop,progress)
+            return (missed,_finish(candidate),np.ptp(_loads(candidate,speed))),count
+        rank,added=fill(bank)
+        # A balanced assignment can consume the only reachable slot for a gap.
+        if moves and (rank[0]>0 or rank[1]>original_end):
+            progress("Checking remaining windows on the original assignment")
+            other,count=fill(original)
+            if other<rank:
+                bank,moves,added=original,[],count
+        after=dict(zip(ROBOTS,_loads(bank,speed).tolist()))
     projected_span={r:float((bank[r][-1].x[-1]-bank[r][0].x[0])/speed) for r in ROBOTS}
-    report=dict(before=before,after=after,moves=moves,examined=examined,feasible=feasible,
+    report=dict(added_passes=added,original_end_mm=original_end,projected_end_mm=float(_finish(bank)),
+                before=before,after=after,moves=moves,examined=examined,feasible=feasible,
                 original_elapsed_s=spans,projected_elapsed_s=projected_span,
                 recorded_margins_deg=margins,speed_mm_s=speed)
     result=dict(report=report,bank=bank,stations=stations,sources=sources,before_bits=bits.copy())
-    if moves:
+    if moves or added:
         projected=np.zeros_like(bits)
         for i,r in enumerate(ROBOTS):
             tr=_track(bank[r],stations[r],speed)
@@ -305,7 +362,7 @@ def plan(runs,vertices,faces,scene,bits,stop,progress):
             _replay(tr,(np.r_[d,0.]+np.r_[0.,d])/2,tr["depth"]+.25,i,scene,projected,
                     None,None,stop,progress,None,1)
             runs[r]=(tr,*runs[r][1:])
-        if not np.array_equal(bits!=0,projected!=0):
+        if np.any((bits!=0)&(projected==0)) or (not added and not np.array_equal(bits!=0,projected!=0)):
             raise ValueError("Reassignment changed the sampled spray footprint")
         bits[:]=projected
     return result
@@ -322,6 +379,8 @@ def _validate(block,robot,station,source,vertices,faces,cancel,stop,progress):
               world_mm=world,world_quat_xyzw=rotation.as_quat(),origin_x_mm=block.x,
               spray_on=np.ones(len(t),bool),met=True,rescheduled=True,executable=False,
               _side_joints=block.q)
+    if block.touchup and block.depth<80:
+        path["flange_standoff_mm"]=block.depth
     ownership=(source["labels"],source["assigned"],block.patches)
     config=motion,st["rate"],st["maximum"]
     result=validate_side(path,vertices,faces,st["profile"],frame,st["base"],config,
@@ -370,6 +429,8 @@ def _station_replay(job,r,vertices,faces,folder,out,cancel,stop,progress):
         if not np.allclose(g.world_x[[0,-1]]*1000,b.x[[0,-1]],atol=.01,rtol=0):
             raise ValueError(f"{r} · Conveyor window changed during validation")
         local.append(_local_track(g,base,frame,st["cone"],b.depth))
+    from core.atxxx_archive import write_station
+    write_station(job,r,vertices,faces,paths,final,track)
     return track,local
 
 
@@ -391,6 +452,16 @@ def check_cell(tracks,bases,guard,stop,progress):
                 scope="Sampled arm/tool envelopes, endpoint holds and AT5 transfers. No approach or departure.")
 
 
+def exit_margin(track,motion):
+    speed=motion["workspace_conveyor_speed_mm_s"]/1000
+    gap=motion["workspace_x_max_m"]-track.end
+    if (not np.isfinite([track.start,track.end,track.speed,gap,speed]).all() or speed<=0
+            or abs(track.speed-speed)>1e-8 or track.start<motion["workspace_x_min_m"]-1e-8
+            or gap < -1e-8 or track.end<=track.start):
+        raise ValueError("Replay exceeds conveyor window or clock differs")
+    return float(max(0.,gap)/speed)
+
+
 def publish(data,vertices,faces,parent,cancel,progress):
     from core.aubo_motion import enabled
     from core.aubo_preview import load_model
@@ -400,8 +471,7 @@ def publish(data,vertices,faces,parent,cancel,progress):
     if not enabled():
         raise ValueError("Validation requires AUBO simulation mode")
     job=data["balance"]
-    if not job["report"]["moves"]:
-        raise ValueError("No reassignment to export")
+
     def stop():
         if cancel.is_set():
             raise RuntimeError("Validation cancelled")
@@ -435,6 +505,15 @@ def publish(data,vertices,faces,parent,cancel,progress):
         with np.load(out/"combined_coverage.npz",allow_pickle=False) as z:
             if np.any((job["before_bits"]!=0)&(z["bits"]==0)):
                 raise ValueError("Newly missed CAD samples after validation. No export.")
+            missing=int(np.count_nonzero(z["bits"]==0))
+        total=float(data["area"].sum())
+        stats=report["coverage"]
+        stats.update(missed_samples=missing,covered_percent=100*(1-stats["missed_mm2"]/total),
+                     target_mm2=total,original_missed_mm2=float(data["area"][job["before_bits"]==0].sum()))
+        report["status"]="partial" if missing else ("unverified" if data["warnings"] else "sampled_complete")
+        report["exit_margin_s"]={r:exit_margin(tr,job["stations"][r]["motion"]) for r,tr in final.items()}
+        report["finish_mm"]=1000*max(tr.end for tr in final.values())
+        dest=dest.with_name(dest.name+"_"+report["status"])
         (out/"simulation.json").write_text(json.dumps(report,indent=2,allow_nan=False))
         stop()
         out.rename(dest)

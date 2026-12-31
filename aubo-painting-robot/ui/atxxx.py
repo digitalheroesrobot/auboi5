@@ -44,7 +44,18 @@ class Analysis(QThread):
     def run(self):
         try:
             self.result = analyse(*self.args, self.stop, self.progress.emit, process=self.process,
-                                  compensate=self.compensate,optimize_spray=self.optimize_spray,balance=self.balance)
+                                  compensate=self.compensate,optimize_spray=self.optimize_spray,balance=self.balance,
+                                  auto_finish=self.balance)
+            if self.balance and not self.stop.is_set():
+                from core.atxxx_balance import publish
+                try:
+                    parent=final_directory("robot1").parents[1]/"ATXXX"/"final"
+                    parent.mkdir(parents=True,exist_ok=True)
+                    folder=publish(self.result,*self.args[1:3],parent,self.stop,self.progress.emit)
+                    self.result["export_folder"]=str(folder)
+                    self.result["export_report"]=json.loads((folder/"simulation.json").read_text())
+                except Exception as exc:
+                    self.result["export_error"]=str(exc) or type(exc).__name__
         except Exception as exc:
             self.error = str(exc) or type(exc).__name__
 
@@ -109,9 +120,9 @@ class Comparison(QDialog):
         self.optimize.setToolTip("Recheck all three paths with dry film enabled. Uses original ATXX paths only.")
         self.optimize.toggled.connect(self.change_mode)
         grid.addWidget(self.optimize,5,0,1,3)
-        self.balance=QCheckBox("Balance 3 robots · spray time only")
+        self.balance=QCheckBox("Balance 3 robots · fill gaps && auto-export")
         self.balance.setStyleSheet(CHECK_STYLE)
-        self.balance.setToolTip("Compare recorded spray times and move feasible intervals. No film calculation.")
+        self.balance.setToolTip("Check conveyor deadlines, rebuild transfers and save NPZ, CSV and joint JSON under trajectories/ATXXX/final.")
         self.balance.toggled.connect(self.change_balance)
         grid.addWidget(self.balance,6,0,1,3)
         layout.addWidget(self.inputs)
@@ -284,11 +295,22 @@ class Results(QDialog):
                 a,b=move["destination_mm"]
                 label(f"{move['donor']} → {move['receiver']} · {move['method']} {move['patches']} · "
                       f"{move['seconds']:.3f} s · X {a:.1f}–{b:.1f} mm · reserve {move['margin_deg']:.1f}°")
-            if report["moves"]:
+            label(f"Added passes · {report.get('added_passes',0)}")
+            saved=data.get("export_report")
+            if saved:
+                stats=saved["coverage"]
+                label(f"<b>Simulation · {saved['status']} · {stats['covered_percent']:.4f}%</b>")
+                label(f"Missed {stats['original_missed_mm2']:,.2f} → {stats['missed_mm2']:,.2f} mm²"
+                      f" · {stats['missed_samples']} samples")
+                label(f"Last spray X {saved['finish_mm']:.2f} mm · Time to exit")
+                for r,gap in saved["exit_margin_s"].items():
+                    label(f"{r} · {gap:.3f} s")
+                label("NPZ / CSV / joint JSON · "+data["export_folder"])
+            elif report["moves"] or data.get("export_error") or report.get("added_passes"):
                 self.merge=QPushButton("Validate transfers && cell · Save")
                 self.merge.clicked.connect(self.validate_merge)
                 box.addWidget(self.merge)
-                self.merge_note=label("Preview only. Transfers and synchronized collision checks pending.")
+                self.merge_note=label("Preview only · "+data.get("export_error","Validation pending."))
             else:
                 label("No feasible improvement found in the tested windows. Original assignment retained.")
 

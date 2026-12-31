@@ -105,6 +105,11 @@ def _load(path, vertices, faces, *, compensate=False, optimize_spray=False, bala
         axes = Rotation.from_quat(q[use]).as_matrix()[:,:,2]
         # Match integrated_f6.coverage, including historical rear-flange passes.
         depths = np.where(np.isin(method[use],[4,5]),150.,reach) + .25
+        if "ml_depth_mm" in z:
+            depth=z["ml_depth_mm"]
+            if depth.shape!=t.shape or not np.all(np.isfinite(depth[use]) & (depth[use]>0)):
+                raise ValueError("Invalid recorded spray reach")
+            depths=depth[use]+.25
         track = dict(points=xyz[use], axes=axes, time=t[use], on=active[use],
                      method=method[use], depth=depths-.25, cone=cone, segments=[],
                      uncertain=bool(warning))
@@ -286,7 +291,7 @@ def _replay(track, dt, depths, i, scene, bits, film, support, stop, progress, po
                 support[i,found] += deposit
 
 
-def analyse(paths, vertices, faces, target, patch_labels, cancel, progress, *, process=None, step=5., compensate=False, optimize_spray=False, balance=False):
+def analyse(paths, vertices, faces, target, patch_labels, cancel, progress, *, process=None, step=5., compensate=False, optimize_spray=False, balance=False, auto_finish=False):
     """All three paths see every approved target, including unassigned targets."""
     def stop():
         if cancel.is_set():
@@ -379,8 +384,8 @@ def analyse(paths, vertices, faces, target, patch_labels, cancel, progress, *, p
     balancing=None
     if balance:
         from core.atxxx_balance import plan
-        balancing=plan(runs,vertices,faces,scene,bits,stop,progress)
-        if balancing["report"]["moves"]:
+        balancing=plan(runs,vertices,faces,scene,bits,stop,progress,labels if auto_finish else None)
+        if balancing["report"]["moves"] or balancing["report"].get("added_passes"):
             _classify(tracks,balancing["before_bits"],area,None,None,stop)
         balancing["original_tracks"]=tracks
         tracks=[runs[r][0] for r in ROBOTS]

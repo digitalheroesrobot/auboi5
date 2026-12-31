@@ -161,7 +161,7 @@ def _sweep(rows,rate):
     return out,duration
 
 
-def _solve(station, rows, tools, stop):
+def _solve(station, rows, tools, stop, admit=None):
     from Trajectory_Search import branches
     from core.side_validation import clearance, gun_test
     model,spec,wall = tools
@@ -200,7 +200,7 @@ def _solve(station, rows, tools, stop):
             if not path["met"] or gun_test(path,frame,surface,stop).any():
                 continue
             distance=float(np.mean(station["tree"].query(local[::max(1,count//12)])[0]))
-            for start in starts:
+            for start in (sorted(starts) if admit else starts):
                 stop()
                 x = start+speed*np.linspace(0,duration,count)
                 if start<lo or x[-1]>hi:
@@ -226,11 +226,13 @@ def _solve(station, rows, tools, stop):
                             continue
                         if any(wall.conflict(base,row) for row in np.vstack((q,mid["joints_rad"]))):
                             continue
-                        return dict(distance=distance,points=local,axes=np.tile(axis,(count,1)),
+                        candidate=dict(distance=distance,points=local,axes=np.tile(axis,(count,1)),
                             time=t,origin_x_mm=x,joints_rad=q,world_mm=world,
                             world_quat_xyzw=np.tile(Rotation.from_matrix(r).as_quat(),(count,1)),
                             on=np.arange(count)<count-1,depth=np.full(count,depth),
                             cone=station["cone"],segments=[],motion_validated=False)
+                        if admit is None or admit(candidate):
+                            return candidate
     return None
 
 
@@ -260,7 +262,7 @@ def _stroke(cells, points, normals, area):
 
 
 def preview(vertices, faces, runs, triangles, labels, points, normals, area,
-            bits, film, evaluate, stop, progress, goal=None):
+            bits, film, evaluate, stop, progress, goal=None, *, planned=None, admit=None, commit=None):
     def deficient():
         return (bits==0) if goal is None else ((bits==0)|(film < goal))
     before = deficient()
@@ -271,7 +273,7 @@ def preview(vertices, faces, runs, triangles, labels, points, normals, area,
     for i,robot in enumerate(ROBOTS):
         stop()
         try:
-            stations[i] = _station(runs[robot][0],runs[robot][-1],vertices,faces)
+            stations[i] = planned[robot] if planned else _station(runs[robot][0],runs[robot][-1],vertices,faces)
         except (KeyError,ValueError) as exc:
             result["unavailable"][robot] = str(exc)
     tools = _tools() if stations else None
@@ -311,7 +313,15 @@ def preview(vertices, faces, runs, triangles, labels, points, normals, area,
             options=[]
             for i,station in stations.items():
                 stop()
-                track=_solve(station,rows,tools,stop)
+                if planned:
+                    track=None
+                    for rate in dict.fromkeys((station["maximum"],station["rate"])):
+                        track=_solve(dict(station,rate=rate),rows,tools,stop,
+                                     lambda tr: admit(ROBOTS[i],region["patch"],tr))
+                        if track is not None:
+                            break
+                else:
+                    track=_solve(station,rows,tools,stop)
                 if track is None:
                     continue
                 attempt["accessible"].append(ROBOTS[i])
@@ -334,6 +344,12 @@ def preview(vertices, faces, runs, triangles, labels, points, normals, area,
                 if gain<=1e-8:
                     continue
                 score=(gain+.25*fresh)/(1.+(.55*shared+excess)/gain+track["distance"]/500.)
+                if planned:
+                    # Prefer newly painted area per second, including any extension
+                    # of the shared conveyor schedule.
+                    end=max(b for st in stations.values() for _,b in st["windows"])
+                    delay=max(0.,track["origin_x_mm"][-1]-end)/station["motion"]["workspace_conveyor_speed_mm_s"]
+                    score=fresh/(dt.sum()+delay)
                 track.update(gain_mm2=gain,overlap_mm2=shared,score=score)
                 options.append((-score,track["distance"],i,track,mask,extra))
             if not options:
@@ -343,6 +359,8 @@ def preview(vertices, faces, runs, triangles, labels, points, normals, area,
             _,_,i,track,mask,extra=min(options,key=lambda item:item[:3])
             attempt["selected"]=ROBOTS[i]
             x=track["origin_x_mm"]
+            if commit:
+                commit(ROBOTS[i],region["patch"],track)
             stations[i]["windows"].append((x[0],x[-1]))
             bits |= mask
             if film is not None:
