@@ -46,7 +46,7 @@ class SurfaceGroupSpinBox(QSpinBox):
         super().keyPressEvent(event)
 
 
-def build_surface_selection_layout(dialog, plot, methods, *, f6=False):
+def build_surface_selection_layout(dialog, plot, methods, *, f6=False, atxx=False):
     """Keep the checklist tall regardless of the number of settings controls."""
     dialog.setWindowFlag(Qt.WindowMaximizeButtonHint, True)
     dialog.setSizeGripEnabled(True)
@@ -129,17 +129,16 @@ def build_surface_selection_layout(dialog, plot, methods, *, f6=False):
     world_label=QLabel(); settings.addWidget(world_label)
     method_row=QHBoxLayout()
     default_method=QComboBox()
-    patch_method=None if f6 else QComboBox()
-    if not f6:patch_method.addItem("Use default",None)
+    patch_method=QComboBox()
+    patch_method.addItem("Use detected" if atxx else "Use default",None)
     for method,title in methods.items():
         default_method.addItem(title,method)
-        if not f6:patch_method.addItem(title,method)
+        patch_method.addItem(title,method)
     # Automatic is the UI default; an explicit per-surface override still wins.
     default_method.setCurrentIndex(0 if f6 else default_method.findData("auto"))
-    highlighted_label=None if f6 else QLabel("Highlighted surface method")
-    fields=[(QLabel("F6 · Surface Type" if f6 else "Default spray method"),default_method)]
-    if not f6:
-        fields.append((highlighted_label,patch_method))
+    highlighted_label=QLabel("Highlighted surface type" if f6 else "Highlighted surface method")
+    fields=[(QLabel("F6 · Default surface type" if f6 else "Default spray method"),default_method),
+            (highlighted_label,patch_method)]
     for label,combo in fields:
         column=QVBoxLayout(); column.setSpacing(2)
         column.addWidget(label); column.addWidget(combo)
