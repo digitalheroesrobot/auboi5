@@ -31,10 +31,11 @@ QCheckBox::indicator:checked { background: #35d6df; border: 2px solid #caefff; }
 class Analysis(QThread):
     progress = Signal(str)
 
-    def __init__(self, parent, args, process, compensate=False, optimize_spray=False):
+    def __init__(self, parent, args, process, compensate=False, optimize_spray=False, balance=False):
         super().__init__(parent)
         self.compensate = compensate
         self.optimize_spray = optimize_spray
+        self.balance = balance
         self.args = args
         self.process = process
         self.stop = Event()
@@ -43,7 +44,7 @@ class Analysis(QThread):
     def run(self):
         try:
             self.result = analyse(*self.args, self.stop, self.progress.emit, process=self.process,
-                                  compensate=self.compensate,optimize_spray=self.optimize_spray)
+                                  compensate=self.compensate,optimize_spray=self.optimize_spray,balance=self.balance)
         except Exception as exc:
             self.error = str(exc) or type(exc).__name__
 
@@ -59,7 +60,10 @@ class MergeJob(QThread):
 
     def run(self):
         try:
-            from core.atxxx_merge import publish
+            if self.args[0].get("balance"):
+                from core.atxxx_balance import publish
+            else:
+                from core.atxxx_merge import publish
             self.result=publish(*self.args,self.stop,self.progress.emit)
         except Exception as exc:
             self.error=str(exc) or type(exc).__name__
@@ -105,6 +109,11 @@ class Comparison(QDialog):
         self.optimize.setToolTip("Recheck all three paths with dry film enabled. Uses original ATXX paths only.")
         self.optimize.toggled.connect(self.change_mode)
         grid.addWidget(self.optimize,5,0,1,3)
+        self.balance=QCheckBox("Balance 3 robots · spray time only")
+        self.balance.setStyleSheet(CHECK_STYLE)
+        self.balance.setToolTip("Compare recorded spray times and move feasible intervals. No film calculation.")
+        self.balance.toggled.connect(self.change_balance)
+        grid.addWidget(self.balance,6,0,1,3)
         layout.addWidget(self.inputs)
         self.status = QLabel("Product-local simulation · Read only")
         self.status.setWordWrap(True)
@@ -118,6 +127,22 @@ class Comparison(QDialog):
         actions.addWidget(self.cancel)
         actions.addWidget(self.start)
         layout.addLayout(actions)
+
+    def change_balance(self,enabled):
+        if enabled:
+            self.previous_balance=(self.optimize.isChecked(),self.film.isChecked(),self.compensate.isChecked())
+            self.optimize.setChecked(False)
+            self.film.setChecked(False)
+            self.compensate.setChecked(False)
+        else:
+            optimize,film,compensate=self.previous_balance
+            if not optimize:
+                self.film.setChecked(film)
+                self.compensate.setChecked(compensate)
+            self.optimize.setChecked(optimize)
+        self.optimize.setEnabled(not enabled)
+        self.film.setEnabled(not enabled and not self.optimize.isChecked())
+        self.compensate.setEnabled(not enabled and not self.optimize.isChecked())
 
     def change_mode(self,enabled):
         if enabled:
@@ -154,7 +179,7 @@ class Comparison(QDialog):
         self.cancel.setText("Cancel")
         self.job=Analysis(self,([self.paths[k] for k in ROBOTS],*self.geometry_data),
                           self.process if self.film.isChecked() else None,
-                          self.compensate.isChecked(),self.optimize.isChecked())
+                          self.compensate.isChecked(),self.optimize.isChecked(),self.balance.isChecked())
         self.job.progress.connect(self.status.setText)
         self.job.finished.connect(self.finished_job)
         self.job.start()
@@ -238,6 +263,35 @@ class Results(QDialog):
         label(f"<b>Target area · {total:,.1f} mm²</b>")
         opt=data.get("optimization")
         self.colors=dict(STATUS)
+        balance=data.get("balance")
+        if balance:
+            report=balance["report"]
+            label("<b>Spray ON · recorded → proposed</b>")
+            for robot in ROBOTS:
+                before=report["before"][robot]
+                after=report["after"][robot]
+                reserve=report["recorded_margins_deg"][robot]
+                line=label(f"{robot} · {before:.3f} → {after:.3f} s · min {min(reserve):.1f}°")
+                line.setToolTip("Recorded joint reserve · "+" / ".join(f"J{i+1} {v:.1f}°" for i,v in enumerate(reserve)))
+                label(f"With transfers · {report['original_elapsed_s'][robot]:.2f} → "
+                      f"{report['projected_elapsed_s'][robot]:.2f} s")
+                label(f"Reachable trials {report['feasible'][robot]} / {report['examined'][robot]} tested")
+            old=np.ptp(list(report["before"].values()))
+            new=np.ptp(list(report["after"].values()))
+            label(f"<b>Spray time spread · {old:.2f} → {new:.2f} s</b>")
+            label(f"Conveyor {report['speed_mm_s']:g} mm/s · Recorded reserve includes transfers.")
+            for move in report["moves"]:
+                a,b=move["destination_mm"]
+                label(f"{move['donor']} → {move['receiver']} · {move['method']} {move['patches']} · "
+                      f"{move['seconds']:.3f} s · X {a:.1f}–{b:.1f} mm · reserve {move['margin_deg']:.1f}°")
+            if report["moves"]:
+                self.merge=QPushButton("Validate transfers && cell · Save")
+                self.merge.clicked.connect(self.validate_merge)
+                box.addWidget(self.merge)
+                self.merge_note=label("Preview only. Transfers and synchronized collision checks pending.")
+            else:
+                label("No feasible improvement found in the tested windows. Original assignment retained.")
+
         if opt:
             self.colors.update({"Spray OFF":"#ff5277","Restored":"#70ddff"})
             old=opt["before_bits"]
@@ -311,7 +365,11 @@ class Results(QDialog):
             self.filter.setItemText(3,"Spray OFF only")
             self.filter.setItemText(6,"Restored only")
             self.filter.setItemText(4,"Keep only")
-        self.filter.setCurrentIndex(1)
+        if balance:
+            self.filter.removeItem(6)
+            self.filter.removeItem(3)
+            self.filter.setItemText(2,"Overlap only")
+        self.filter.setCurrentIndex(0 if balance else 1)
         box.addWidget(self.filter)
         self.totals=label("")
         self.segment=QComboBox()
@@ -322,6 +380,8 @@ class Results(QDialog):
         label("Arrows and cones sample the spray axis and full reach. Filters affect paths only.")
         if opt:
             label("Pink lines mark motion with spray disabled. Estimates use the sampled CAD and current settings.")
+        elif balance:
+            label("Path colors show the proposed robot assignment. Film estimation is off.")
         elif data["film"] is None:
             label("Enable dry film estimation to detect omission candidates.")
         else:
@@ -345,6 +405,8 @@ class Results(QDialog):
               "Dark grey surfaces are outside the target.")
         if preview:
             self.mode.addItems(["Before compensation","Newly covered only"])
+        if balance:
+            self.mode.addItems(["Original assignment","Reassigned areas"])
         if opt:
             self.mode.addItems(["Before optimization","Before dry film","Changed coverage only"])
         self.legend=label("")
@@ -376,7 +438,7 @@ class Results(QDialog):
             button.toggled.connect(self.list_segments)
         self.filter.currentIndexChanged.connect(self.list_segments)
         self.list_segments()
-        if preview or opt:
+        if preview or opt or balance:
             self.mode.currentIndexChanged.connect(self.list_segments)
         self.mode.currentIndexChanged.connect(self.redraw)
         self.redraw(0)
@@ -409,11 +471,15 @@ class Results(QDialog):
 
     def merge_finished(self):
         job,self.merge_job=self.merge_job,None
-        self.merge.setText("Validate && merge · AT2–AT5")
+        self.merge.setText("Validate transfers && cell · Save" if self.data.get("balance")
+                           else "Validate && merge · AT2–AT5")
         if job.result:
-            message=f"AT5 per-station simulation saved · {job.result}"
+            message=f"Simulation saved · {job.result}"
             try:
-                stats=json.loads((job.result/"simulation.json").read_text())["coverage"]
+                saved=json.loads((job.result/"simulation.json").read_text())
+                if "cell" in saved:
+                    message+=f" · {saved['cell']['samples']:,} synchronized samples checked"
+                stats=saved["coverage"]
                 message+=f" · Replay missed {stats['missed_mm2']:,.1f} mm²"
                 if "below_target_mm2" in stats:
                     message+=f" · Below target {stats['below_target_mm2']:,.1f} mm²"
@@ -437,6 +503,11 @@ class Results(QDialog):
         else:
             super().closeEvent(event)
 
+    def display_tracks(self):
+        if self.mode.currentText()=="Original assignment":
+            return self.data["balance"]["original_tracks"]
+        return self.data["overlays"]
+
     def list_segments(self, *_):
         self.segment.blockSignals(True)
         self.segment.clear()
@@ -448,7 +519,9 @@ class Results(QDialog):
         if self.data.get("optimization"):
             allowed=(self.colors,self.colors,("Overlap",),("Spray OFF",),("Keep",),
                      ("No hit",),("Restored",))[mode]
-        for i,track in enumerate(self.data["overlays"]):
+        if self.data.get("balance"):
+            allowed=(STATUS,STATUS,("Overlap",),("Keep",),("No hit",))[mode]
+        for i,track in enumerate(self.display_tracks()):
             if not self.robots[i].isChecked():
                 continue
             for seg in track["segments"]:
@@ -493,7 +566,7 @@ class Results(QDialog):
                 self.info.setText(f"Spray OFF · Original footprint {seg['area']:,.1f} mm²")
             else:
                 self.info.setText(f"Footprint {seg['area']:,.1f} mm² · Shared {shared:,.1f} mm²")
-        for i,track in enumerate(self.data["overlays"]):
+        for i,track in enumerate(self.display_tracks()):
             lines={}
             samples=[]
             points=track["points"]
@@ -552,6 +625,8 @@ class Results(QDialog):
         if self.mode.currentText() in ("Before optimization","Before dry film"):
             opt=self.data["optimization"]
             bits,film=opt["before_bits"],opt["before_film"]
+        if self.mode.currentText()=="Original assignment":
+            bits=self.data["balance"]["before_bits"]
         text=f"Surface {self.data['labels'][i]} · {NAMES[bits[i]]}"
         if film is not None:
             text+=f" · Estimated {film[i]:.2f} µm"
@@ -561,7 +636,12 @@ class Results(QDialog):
         self.detail.setText("Right-click a visible target to inspect its coverage.")
         bits=self.data["bits"]
         self.legend.setText("")
-        if self.mode.itemText(index) in ("Before compensation","Newly covered only"):
+        if self.mode.itemText(index) in ("Original assignment","Reassigned areas"):
+            original=self.data["balance"]["before_bits"]
+            before=self.mode.itemText(index)=="Original assignment"
+            rgb=COLORS[original if before else bits]
+            mask=np.ones(len(bits),bool) if before else original!=bits
+        elif self.mode.itemText(index) in ("Before compensation","Newly covered only"):
             before=self.data["compensation"]["before_bits"]
             if self.mode.itemText(index)=="Before compensation":
                 rgb=COLORS[before]

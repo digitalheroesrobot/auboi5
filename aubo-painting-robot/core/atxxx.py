@@ -50,7 +50,7 @@ def _hits(p, axis, tangent, depth, index, normals, covered, surface, stop, backe
     return ids[visible]
 
 
-def _load(path, vertices, faces, *, compensate=False, optimize_spray=False):
+def _load(path, vertices, faces, *, compensate=False, optimize_spray=False, balance=False):
     with np.load(path, allow_pickle=False) as z:
         if str(z.get("ml_source", "")) != "ATXX":
             raise ValueError("Select a final ATXX NPZ with product-local replay data.")
@@ -111,7 +111,7 @@ def _load(path, vertices, faces, *, compensate=False, optimize_spray=False):
         if optimize_spray:
             from core.atxxx_optimization import snapshot
             track["_original"]=snapshot(z,use)
-        if compensate:
+        if compensate or balance:
             # Snapshot the station in the same read as its validated poses.
             track["_station"] = {k:z[k] for k in ("product","ml_robot_base","ml_conditions",
                 "ml_condition_names","ml_condition_known","ml_origin_x_mm","ml_robot_model","world_x_m","group_id") if k in z}
@@ -126,6 +126,10 @@ def _load(path, vertices, faces, *, compensate=False, optimize_spray=False):
                     break
                 selected.append((item["method"],z[key].tobytes(),z[key+"_joints_json"].tobytes()))
             track["_station"]["pairs"]=selected
+            if balance:
+                for key in ("ml_interval_spray_on","ml_product_mm","ml_product_quat_xyzw",
+                            "ml_method","ml_joints_rad","schedule_json","labels","assigned"):
+                    track["_station"][key]=z[key]
         return robot, (track, duration[use], depths, profile), warning
 
 
@@ -282,12 +286,14 @@ def _replay(track, dt, depths, i, scene, bits, film, support, stop, progress, po
                 support[i,found] += deposit
 
 
-def analyse(paths, vertices, faces, target, patch_labels, cancel, progress, *, process=None, step=5., compensate=False, optimize_spray=False):
+def analyse(paths, vertices, faces, target, patch_labels, cancel, progress, *, process=None, step=5., compensate=False, optimize_spray=False, balance=False):
     """All three paths see every approved target, including unassigned targets."""
     def stop():
         if cancel.is_set():
             raise CoverageCancelled("Analysis cancelled")
 
+    if balance and (compensate or optimize_spray or process is not None):
+        raise ValueError("Balance uses recorded spray time only")
     if optimize_spray and (process is None or compensate):
         raise ValueError("Optimize recorded spray with dry film enabled and touch-ups disabled")
     if len(paths)!=3 or not np.isfinite(step) or step<=0:
@@ -303,7 +309,7 @@ def analyse(paths, vertices, faces, target, patch_labels, cancel, progress, *, p
         stop()
         progress("Reading " + Path(path).name)
         try:
-            robot, run, warning = _load(path,vertices,faces,compensate=compensate,optimize_spray=optimize_spray)
+            robot, run, warning = _load(path,vertices,faces,compensate=compensate,optimize_spray=optimize_spray,balance=balance)
             if warning:
                 warnings.append(warning)
                 progress(warning)
@@ -370,6 +376,14 @@ def analyse(paths, vertices, faces, target, patch_labels, cancel, progress, *, p
             event.set()
             pool.shutdown(wait=True,cancel_futures=True)
 
+    balancing=None
+    if balance:
+        from core.atxxx_balance import plan
+        balancing=plan(runs,vertices,faces,scene,bits,stop,progress)
+        if balancing["report"]["moves"]:
+            _classify(tracks,balancing["before_bits"],area,None,None,stop)
+        balancing["original_tracks"]=tracks
+        tracks=[runs[r][0] for r in ROBOTS]
     compensation = None
     if compensate and (np.any(bits==0) or (film is not None and np.any(film<goal))):
         from core.atxxx_compensation import preview
@@ -410,6 +424,6 @@ def analyse(paths, vertices, faces, target, patch_labels, cancel, progress, *, p
                     region=proposal["region"],
                     x_mm=proposal["origin_x_mm"][[seg["start"],seg["end"]]]))
     stop()
-    return dict(optimization=optimization,compensation=compensation,overlays=overlays,tracks=tracks,triangles=triangles,labels=labels,area=area,bits=bits,film=film,files=files,warnings=warnings,
+    return dict(balance=balancing,optimization=optimization,compensation=compensation,overlays=overlays,tracks=tracks,triangles=triangles,labels=labels,area=area,bits=bits,film=film,files=files,warnings=warnings,
                 by_mask=np.bincount(bits,weights=area,minlength=8),
                 target_um=None if film is None else cfg["target_dry_film_thickness_um"])
