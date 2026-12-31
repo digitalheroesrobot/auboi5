@@ -50,7 +50,7 @@ def _hits(p, axis, tangent, depth, index, normals, covered, surface, stop, backe
     return ids[visible]
 
 
-def _load(path, vertices, faces, *, compensate=False):
+def _load(path, vertices, faces, *, compensate=False, optimize_spray=False):
     with np.load(path, allow_pickle=False) as z:
         if str(z.get("ml_source", "")) != "ATXX":
             raise ValueError("Select a final ATXX NPZ with product-local replay data.")
@@ -108,6 +108,9 @@ def _load(path, vertices, faces, *, compensate=False):
         track = dict(points=xyz[use], axes=axes, time=t[use], on=active[use],
                      method=method[use], depth=depths-.25, cone=cone, segments=[],
                      uncertain=bool(warning))
+        if optimize_spray:
+            from core.atxxx_optimization import snapshot
+            track["_original"]=snapshot(z,use)
         if compensate:
             # Snapshot the station in the same read as its validated poses.
             track["_station"] = {k:z[k] for k in ("product","ml_robot_base","ml_conditions",
@@ -188,6 +191,8 @@ def _classify(tracks, bits, area, support, goal, stop):
                 reserved[cells] = bit
             else:
                 status = "Overlap"
+            if "_original" in track:
+                segment["_footprint"]=cells
             segment["status"] = status
 
 
@@ -277,12 +282,14 @@ def _replay(track, dt, depths, i, scene, bits, film, support, stop, progress, po
                 support[i,found] += deposit
 
 
-def analyse(paths, vertices, faces, target, patch_labels, cancel, progress, *, process=None, step=5., compensate=False):
+def analyse(paths, vertices, faces, target, patch_labels, cancel, progress, *, process=None, step=5., compensate=False, optimize_spray=False):
     """All three paths see every approved target, including unassigned targets."""
     def stop():
         if cancel.is_set():
             raise CoverageCancelled("Analysis cancelled")
 
+    if optimize_spray and (process is None or compensate):
+        raise ValueError("Optimize recorded spray with dry film enabled and touch-ups disabled")
     if len(paths)!=3 or not np.isfinite(step) or step<=0:
         raise ValueError("Choose one ATXX result for each of the three robots.")
     vertices, faces = np.asarray(vertices,float), np.asarray(faces,int)
@@ -296,7 +303,7 @@ def analyse(paths, vertices, faces, target, patch_labels, cancel, progress, *, p
         stop()
         progress("Reading " + Path(path).name)
         try:
-            robot, run, warning = _load(path,vertices,faces,compensate=compensate)
+            robot, run, warning = _load(path,vertices,faces,compensate=compensate,optimize_spray=optimize_spray)
             if warning:
                 warnings.append(warning)
                 progress(warning)
@@ -336,6 +343,7 @@ def analyse(paths, vertices, faces, target, patch_labels, cancel, progress, *, p
     tracks = [runs[robot][0] for robot in ROBOTS]
     goal = None if film is None else cfg["target_dry_film_thickness_um"]
     scene = index, normals, area, triangles, surface, backend, params
+    optimization = None
     pool = None
     workers = 1
     if film is not None and sum(len(r[1]) for r in runs.values()) >= 512:
@@ -352,6 +360,11 @@ def analyse(paths, vertices, faces, target, patch_labels, cancel, progress, *, p
     try:
         for i,robot in enumerate(ROBOTS):
             _replay(*runs[robot][:3],i,scene,bits,film,support,stop,progress,pool,workers)
+        if optimize_spray:
+            from core.atxxx_optimization import optimize
+            _classify(tracks,bits,area,support,goal,stop)
+            optimization=optimize(tracks,bits,film,goal,scene,stop,progress,pool,workers)
+            optimization["settings"]=dict(params,target_dry_film_thickness_um=goal)
     finally:
         if pool:
             event.set()
@@ -375,8 +388,9 @@ def analyse(paths, vertices, faces, target, patch_labels, cancel, progress, *, p
             _station=run[0]["_station"]),run[-1]) for key,run in runs.items()}
     for track in tracks:
         track.pop("_station",None)
-    progress("Classifying spray segments")
-    _classify(tracks, bits, area, support, goal, stop)
+    if not optimize_spray:
+        progress("Classifying spray segments")
+        _classify(tracks, bits, area, support, goal, stop)
     overlays = tracks
     if compensation:
         overlays = [dict(t,segments=list(t["segments"])) for t in tracks]
@@ -396,6 +410,6 @@ def analyse(paths, vertices, faces, target, patch_labels, cancel, progress, *, p
                     region=proposal["region"],
                     x_mm=proposal["origin_x_mm"][[seg["start"],seg["end"]]]))
     stop()
-    return dict(compensation=compensation,overlays=overlays,tracks=tracks,triangles=triangles,labels=labels,area=area,bits=bits,film=film,files=files,warnings=warnings,
+    return dict(optimization=optimization,compensation=compensation,overlays=overlays,tracks=tracks,triangles=triangles,labels=labels,area=area,bits=bits,film=film,files=files,warnings=warnings,
                 by_mask=np.bincount(bits,weights=area,minlength=8),
                 target_um=None if film is None else cfg["target_dry_film_thickness_um"])

@@ -273,6 +273,59 @@ class ThreeStations(TestCase):
         for a,b in zip(serial["tracks"],parallel["tracks"]):
             self.assertEqual(a["segments"],b["segments"])
 
+    def test_optimization_saves_only_spray_changes(self):
+        from core.atxxx_optimization import save_plans
+        original=[p.read_bytes() for p in self.paths]
+        out=self.run_analysis(process={},optimize_spray=True)
+        opt=out["optimization"]
+        np.testing.assert_array_equal(opt["before_bits"],[1,7,6,0])
+        np.testing.assert_array_equal(out["bits"],[1,6,4,0])
+        self.assertEqual(opt["saved_s"],1.)
+        self.assertTrue(np.all(out["film"]>=np.minimum(out["target_um"],opt["before_film"])))
+        with TemporaryDirectory() as folder:
+            dst=save_plans(out,folder)
+            for robot,path in zip(ROBOTS,self.paths):
+                with np.load(path) as src,np.load(dst/(robot+"_spray.npz")) as plan:
+                    for key in ("joints_rad","time_s","world_mm","phase","method","origin_x_mm"):
+                        np.testing.assert_array_equal(src["ml_"+key],plan[key])
+                    off=plan["disabled"]
+                    self.assertFalse(np.any(off & ~src["ml_interval_spray_on"]))
+                    np.testing.assert_array_equal(plan["spray_on"],src["ml_spray_on"] & ~off)
+                    self.assertFalse(plan["executable"].item())
+        self.assertEqual(original,[p.read_bytes() for p in self.paths])
+
+    def test_restore_on_lost_coverage_or_thickness(self):
+        from core.atxxx_optimization import _recalculate
+        for loss in ("coverage","film"):
+            def inject(*args):
+                bits,film=_recalculate(*args)
+                if loss=="coverage":
+                    bits[1]=0
+                else:
+                    film[1]=1.
+                return bits,film
+            with patch("core.atxxx_optimization._recalculate",side_effect=inject):
+                out=self.run_analysis(process={},optimize_spray=True)
+            opt=out["optimization"]
+            self.assertEqual(opt["restored"],2)
+            self.assertEqual(opt["saved_s"],0.)
+            np.testing.assert_array_equal(out["bits"],opt["before_bits"])
+            np.testing.assert_array_equal(out["film"],opt["before_film"])
+
+    def test_off_edge_keeps_shared_endpoints(self):
+        from core.atxxx_optimization import _recalculate
+        t=dict(time=np.array([0.,.1,.4,.6]),depth=np.ones(4),points=np.zeros((4,3)),
+               axes=np.zeros((4,3)),cone=30.)
+        with patch("core.atxxx._replay") as replay:
+            _recalculate([t],[np.array([True,False,True,False])],(None,None,[1.]),
+                         lambda:None,print,None,1)
+            np.testing.assert_allclose(replay.call_args.args[1],[.05,.05,.1,.1])
+
+    def test_optimization_requires_film_and_original_motion(self):
+        for kwargs in ({},{"process":{},"compensate":True}):
+            with self.assertRaisesRegex(ValueError,"dry film"):
+                self.run_analysis(optimize_spray=True,**kwargs)
+
     def test_cancel(self):
         self.cancel.set()
         with self.assertRaises(CoverageCancelled):
@@ -313,5 +366,15 @@ class ThreeStations(TestCase):
                 dialog.mode.setCurrentText("Newly covered only")
                 self.assertTrue(dialog.matches)
                 dialog.close()
+            inputs.optimize.setChecked(True)
+            self.assertFalse(inputs.compensate.isEnabled())
+            output=self.run_analysis(process={},optimize_spray=True)
+            viewer.return_value.interactor=QWidget()
+            dialog=Results(inputs,output,self.v,self.f,self.target)
+            dialog.filter.setCurrentText("Spray OFF only")
+            self.assertEqual(len(dialog.matches),2)
+            for index in range(dialog.mode.count()):
+                dialog.mode.setCurrentIndex(index)
+            dialog.close()
         inputs.close()
         app.processEvents()

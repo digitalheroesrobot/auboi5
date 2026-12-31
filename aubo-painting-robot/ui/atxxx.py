@@ -31,9 +31,10 @@ QCheckBox::indicator:checked { background: #35d6df; border: 2px solid #caefff; }
 class Analysis(QThread):
     progress = Signal(str)
 
-    def __init__(self, parent, args, process, compensate=False):
+    def __init__(self, parent, args, process, compensate=False, optimize_spray=False):
         super().__init__(parent)
         self.compensate = compensate
+        self.optimize_spray = optimize_spray
         self.args = args
         self.process = process
         self.stop = Event()
@@ -42,7 +43,7 @@ class Analysis(QThread):
     def run(self):
         try:
             self.result = analyse(*self.args, self.stop, self.progress.emit, process=self.process,
-                                  compensate=self.compensate)
+                                  compensate=self.compensate,optimize_spray=self.optimize_spray)
         except Exception as exc:
             self.error = str(exc) or type(exc).__name__
 
@@ -99,6 +100,11 @@ class Comparison(QDialog):
         self.compensate.setStyleSheet(CHECK_STYLE)
         self.compensate.setToolTip("Dry film enabled: include below-target areas. Otherwise fill missed areas only.")
         grid.addWidget(self.compensate,4,0,1,3)
+        self.optimize=QCheckBox("Optimize spray ON/OFF · preserve motion and timing")
+        self.optimize.setStyleSheet(CHECK_STYLE)
+        self.optimize.setToolTip("Recheck all three paths with dry film enabled. Uses original ATXX paths only.")
+        self.optimize.toggled.connect(self.change_mode)
+        grid.addWidget(self.optimize,5,0,1,3)
         layout.addWidget(self.inputs)
         self.status = QLabel("Product-local simulation · Read only")
         self.status.setWordWrap(True)
@@ -112,6 +118,18 @@ class Comparison(QDialog):
         actions.addWidget(self.cancel)
         actions.addWidget(self.start)
         layout.addLayout(actions)
+
+    def change_mode(self,enabled):
+        if enabled:
+            self.previous=(self.film.isChecked(),self.compensate.isChecked())
+            self.film.setChecked(True)
+            self.compensate.setChecked(False)
+        else:
+            film,compensate=self.previous
+            self.film.setChecked(film)
+            self.compensate.setChecked(compensate)
+        self.film.setEnabled(not enabled)
+        self.compensate.setEnabled(not enabled)
 
     def choose(self, robot):
         filename,_ = QFileDialog.getOpenFileName(self,robot+" · Final ATXX result",
@@ -136,7 +154,7 @@ class Comparison(QDialog):
         self.cancel.setText("Cancel")
         self.job=Analysis(self,([self.paths[k] for k in ROBOTS],*self.geometry_data),
                           self.process if self.film.isChecked() else None,
-                          self.compensate.isChecked())
+                          self.compensate.isChecked(),self.optimize.isChecked())
         self.job.progress.connect(self.status.setText)
         self.job.finished.connect(self.finished_job)
         self.job.start()
@@ -218,6 +236,24 @@ class Results(QDialog):
             note=label(warning)
             note.setStyleSheet("color:#ffce44; background:#352b18; padding:8px;")
         label(f"<b>Target area · {total:,.1f} mm²</b>")
+        opt=data.get("optimization")
+        self.colors=dict(STATUS)
+        if opt:
+            self.colors.update({"Spray OFF":"#ff5277","Restored":"#70ddff"})
+            old=opt["before_bits"]
+            changed=opt["candidates"]-opt["restored"]
+            label(f"<b>Spray OFF · {changed} segments · {opt['saved_s']:.3f} s</b>")
+            label(f"{opt['restored']} restored · Motion time unchanged")
+            for i,plan in enumerate(opt["plans"]):
+                label(f"R{i+1} · Spray time saved {plan['saved_s']:.3f} s")
+            stat("Overlap before",area[np.isin(old,[3,5,6,7])].sum())
+            stat("Missed before",area[old==0].sum())
+            stat("Missed after",area[data["bits"]==0].sum())
+            stat("Below target before",area[opt["before_film"]<data["target_um"]].sum())
+            stat("Below target after",area[data["film"]<data["target_um"]].sum())
+            save=QPushButton("Save spray plans · simulation NPZ")
+            save.clicked.connect(self.save_plans)
+            box.addWidget(save)
         preview=data.get("compensation")
         if preview:
             stat("Covered before",area[preview["before_bits"]!=0].sum())
@@ -270,6 +306,11 @@ class Results(QDialog):
         self.filter=QComboBox()
         self.filter.addItems(["By robot","By segment status","All overlaps incl. candidates",
                               "Candidates only","Keep only","No target hit","Touch-ups only"])
+        if opt:
+            self.filter.setItemText(2,"Remaining overlaps")
+            self.filter.setItemText(3,"Spray OFF only")
+            self.filter.setItemText(6,"Restored only")
+            self.filter.setItemText(4,"Keep only")
         self.filter.setCurrentIndex(1)
         box.addWidget(self.filter)
         self.totals=label("")
@@ -279,7 +320,9 @@ class Results(QDialog):
         box.addWidget(self.segment)
         self.info=label("")
         label("Arrows and cones sample the spray axis and full reach. Filters affect paths only.")
-        if data["film"] is None:
+        if opt:
+            label("Pink lines mark motion with spray disabled. Estimates use the sampled CAD and current settings.")
+        elif data["film"] is None:
             label("Enable dry film estimation to detect omission candidates.")
         else:
             label("Red candidates rely on other robots meeting the estimated target throughout. "
@@ -302,6 +345,8 @@ class Results(QDialog):
               "Dark grey surfaces are outside the target.")
         if preview:
             self.mode.addItems(["Before compensation","Newly covered only"])
+        if opt:
+            self.mode.addItems(["Before optimization","Before dry film","Changed coverage only"])
         self.legend=label("")
         self.detail=label("")
         reset=QPushButton("Reset view")
@@ -331,12 +376,22 @@ class Results(QDialog):
             button.toggled.connect(self.list_segments)
         self.filter.currentIndexChanged.connect(self.list_segments)
         self.list_segments()
-        if preview:
+        if preview or opt:
             self.mode.currentIndexChanged.connect(self.list_segments)
         self.mode.currentIndexChanged.connect(self.redraw)
         self.redraw(0)
         self.plot.view_isometric()
         self.finished.connect(lambda _:self.plot.close())
+
+    def save_plans(self):
+        from core.atxxx_optimization import save_plans
+        parent=QFileDialog.getExistingDirectory(self,"Save spray simulation in a new folder")
+        if parent:
+            try:
+                dest=save_plans(self.data,parent)
+                QMessageBox.information(self,"Simulation plans saved",str(dest))
+            except Exception as exc:
+                QMessageBox.warning(self,"ATXXX",str(exc))
 
     def validate_merge(self):
         if self.merge_job is not None:
@@ -387,9 +442,12 @@ class Results(QDialog):
         self.segment.clear()
         self.segment.addItem("All matching segments")
         self.matches=[]
-        counts=dict.fromkeys(STATUS,0)
+        counts=dict.fromkeys(self.colors,0)
         mode=self.filter.currentIndex()
         allowed=(STATUS, STATUS, ("Overlap","Candidate"), ("Candidate",), ("Keep",), ("No hit",), ("Touch-up",))[mode]
+        if self.data.get("optimization"):
+            allowed=(self.colors,self.colors,("Overlap",),("Spray OFF",),("Keep",),
+                     ("No hit",),("Restored",))[mode]
         for i,track in enumerate(self.data["overlays"]):
             if not self.robots[i].isChecked():
                 continue
@@ -408,7 +466,7 @@ class Results(QDialog):
                 else:
                     self.segment.addItem(f"R{i+1}  {start:.3f}–{end:.3f} s  ·  {status}")
         self.totals.setText(" &nbsp; ".join(
-            f'<font color="{STATUS[k]}">● {k} {n}</font>' for k,n in counts.items()))
+            f'<font color="{self.colors[k]}">● {k} {n}</font>' for k,n in counts.items() if n))
         self.segment.blockSignals(False)
         self.draw_paths()
 
@@ -429,7 +487,12 @@ class Results(QDialog):
         self.info.setText(f"{len(rows)} segments shown" if rows else "No matching segments")
         if choice>0:
             _,seg=rows[0]
-            self.info.setText(f"Footprint {seg['area']:,.1f} mm² · Shared {seg['shared']:,.1f} mm²")
+            before=self.mode.currentText() in ("Before optimization","Before dry film")
+            shared=seg.get("before_shared",seg["shared"]) if before else seg["shared"]
+            if seg["status"]=="Spray OFF" and not before:
+                self.info.setText(f"Spray OFF · Original footprint {seg['area']:,.1f} mm²")
+            else:
+                self.info.setText(f"Footprint {seg['area']:,.1f} mm² · Shared {shared:,.1f} mm²")
         for i,track in enumerate(self.data["overlays"]):
             lines={}
             samples=[]
@@ -440,14 +503,20 @@ class Results(QDialog):
                 a,b=seg["start"],seg["end"]
                 status=seg["status"]
                 lines.setdefault(status,[]).extend([b-a+1,*range(a,b+1)])
-                samples.append((a+b)//2)
-            if not samples:
+                before=self.mode.currentText() in ("Before optimization","Before dry film")
+                if status!="Spray OFF" or before:
+                    samples.append((a+b)//2)
+            if not lines:
                 continue
             for status,cells in lines.items():
-                color=STATUS[status] if self.filter.currentIndex() else ROUTE_COLORS[i]
+                color=self.colors[status] if self.filter.currentIndex() else ROUTE_COLORS[i]
+                if status=="Spray OFF":
+                    color=STATUS["Candidate"] if before else self.colors[status]
                 mesh=pv.PolyData(points,lines=np.asarray(cells,dtype=np.int64))
                 add(mesh,color,line_width=6 if status in ("Overlap","Candidate") else 3)
             color=ROUTE_COLORS[i]
+            if not samples:
+                continue
             if self.arrows.isChecked():
                 ids=np.asarray(samples)[np.linspace(0,len(samples)-1,min(16,len(samples)),dtype=int)]
                 arrows=pv.PolyData(points[ids])
@@ -480,6 +549,9 @@ class Results(QDialog):
         if self.mode.currentText()=="Before compensation":
             preview=self.data["compensation"]
             bits,film=preview["before_bits"],preview["before_film"]
+        if self.mode.currentText() in ("Before optimization","Before dry film"):
+            opt=self.data["optimization"]
+            bits,film=opt["before_bits"],opt["before_film"]
         text=f"Surface {self.data['labels'][i]} · {NAMES[bits[i]]}"
         if film is not None:
             text+=f" · Estimated {film[i]:.2f} µm"
@@ -497,8 +569,14 @@ class Results(QDialog):
             else:
                 rgb=COLORS[bits]
                 mask=(before==0)&(bits!=0)
-        elif index==10:
-            ratio=self.data["film"]/self.data["target_um"]
+        elif self.mode.itemText(index) in ("Before optimization","Changed coverage only"):
+            old=self.data["optimization"]["before_bits"]
+            before=self.mode.itemText(index)=="Before optimization"
+            rgb=COLORS[old if before else bits]
+            mask=np.ones(len(bits),bool) if before else old!=bits
+        elif index==10 or self.mode.itemText(index)=="Before dry film":
+            film=self.data["film"] if index==10 else self.data["optimization"]["before_film"]
+            ratio=film/self.data["target_um"]
             colors=np.array([[190,201,212],[73,168,255],[50,210,150],[255,96,80]],np.uint8)
             rgb=colors[np.where(ratio==0,0,np.where(ratio<.9,1,np.where(ratio<=1.1,2,3)))]
             self.legend.setText("Grey 0 · Blue below 90% · Green 90–110% · Red above 110% of target")
