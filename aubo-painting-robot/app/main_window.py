@@ -2870,9 +2870,18 @@ class MainWindow(QMainWindow):
                 method_editor.setFixedHeight(30)
                 attached=suggested.get("attached_to") is not None
                 method_editor.setEnabled(suggested["type"]!="invalid" and not attached)
-                if attached:
+                if suggested["type"]=="invalid":
+                    method_editor.setAccessibleName("Invalid geometry")
+                    method_editor.setToolTip(
+                        "This CAD patch contains invalid geometry and cannot be assigned "
+                        "an F6 surface type. Repair or re-import the source CAD.")
+                elif attached:
+                    parent_id=int(suggested["attached_to"])
                     method_editor.setAccessibleName("Surface type linked to parent")
-                    method_editor.setToolTip(suggested["reason"])
+                    method_editor.setToolTip(
+                        f"This undersized bore inherits Surface {parent_id}'s type because "
+                        "it is linked to the parent flange. Edit the parent surface instead. "
+                        + suggested["reason"])
                 edit_row.addWidget(QLabel("Surface Type"),0,0)
                 edit_row.addWidget(method_editor,1,0)
                 edit_row.setColumnStretch(0,5)
