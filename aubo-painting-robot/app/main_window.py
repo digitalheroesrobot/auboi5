@@ -7518,6 +7518,15 @@ class MainWindow(QMainWindow):
                 if dialog.exec()!=QDialog.Accepted:
                     return
                 if atxx:
+                    # Apply deliberate per-surface type edits before ATXX
+                    # reads the geometry catalogue and builds its group plan.
+                    edits=dialog.geometry_group_edits()
+                    surface_edits={
+                        int(patch):{"surface_type":edit["method"]}
+                        for patch,edit in edits.items() if "method" in edit
+                    }
+                    if surface_edits:
+                        self._persist_geometry_group_edits(surface_edits,refresh_view=True)
                     mask=target_allowed & np.isin(labels,list(dialog.selected()))
                     return self._generate_atxx(atxx_mask=mask, bore_views=dialog.selected_hole_entry_views(),
                                                      opening_views=dialog.opening_views)
