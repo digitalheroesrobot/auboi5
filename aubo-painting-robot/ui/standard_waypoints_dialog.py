@@ -276,6 +276,7 @@ class StandardWaypointDialog(QDialog):
                 self.method_overrides.setdefault(patch,kind)
             if self.atxx:
                 self.default_method.hide()
+                layout.default_method_label.hide()
             self.default_method.setAccessibleName("F6 Default Surface Type")
             for index,kind in enumerate(SURFACES):
                 self.default_method.setItemData(index,HINTS[kind],Qt.ToolTipRole)
