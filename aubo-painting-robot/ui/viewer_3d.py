@@ -4429,8 +4429,9 @@ class ProductViewer(QWidget):
             self.pose_status_label.setText("Invalid picked point. Click directly on the product surface.")
             return
         if picker is not None and hasattr(picker, "GetActor"):
+            from ui.standard_surface_picker import same_vtk_object
             picked_actor = picker.GetActor()
-            if picked_actor is not None and picked_actor != self._pose_actor:
+            if picked_actor is not None and not same_vtk_object(picked_actor,self._pose_actor):
                 self.pose_status_label.setText("The selected point is not on the product. Please click the product surface.")
                 return
 
@@ -5925,7 +5926,8 @@ class ProductViewer(QWidget):
         picker.PickFromListOn()
         if not picker.Pick(int(x), int(y), 0, self.plotter.renderer):
             return None
-        if picker.GetActor() != self._pose_actor:
+        from ui.standard_surface_picker import same_vtk_object
+        if not same_vtk_object(picker.GetActor(),self._pose_actor):
             return None
 
         cell_id = int(picker.GetCellId())
