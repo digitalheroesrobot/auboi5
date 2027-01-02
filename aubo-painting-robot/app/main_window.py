@@ -2170,6 +2170,7 @@ class MainWindow(QMainWindow):
         from ui.reference_plane import ReferencePlane
         self.reference_plane = ReferencePlane(self.viewer)
         self.viewer.reference_plane = self.reference_plane
+        self.reference_plane.unit_scale = lambda: MM_PER_UNIT.get(self.coordinate_unit, 1.0)
         area_layout.addWidget(self.reference_plane)
         buttons=QHBoxLayout()
         self.robot_area_buttons=[]
@@ -3337,6 +3338,8 @@ class MainWindow(QMainWindow):
             updated={p:r for p,r in self.painting_area_assignments.items() if p in eligible}
             if updated!=self.painting_area_assignments:
                 self.painting_area_assignments=updated
+                from core.plane_regions import restore
+                self.reference_plane.rules = restore(self.reference_plane.rules, updated)
                 self._atx_handoff=None
                 self._save_painting_areas()
         self._refresh_patch_progress()
@@ -3385,10 +3388,23 @@ class MainWindow(QMainWindow):
         eligible=self._eligible_painting_areas()
         return painting_area_counts(eligible,self.painting_area_assignments)["assigned"]>0
 
+    def _partial_areas(self):
+        panel = getattr(self, "reference_plane", None)
+        if panel is None or not panel.rules:
+            return set()
+        from core.plane_regions import incomplete
+        key = (self.current_mesh, panel.rules, self.painting_area_assignments)
+        cache = getattr(self, "_partial_area_cache", None)
+        if cache is None or any(a is not b for a, b in zip(cache[0], key)):
+            missing = incomplete(self.current_mesh, self.current_stage1_result["patch_labels"],
+                                 panel.rules, self.painting_area_assignments)
+            self._partial_area_cache = (key, missing)
+        return self._partial_area_cache[1]
+
     def _painting_area_complete(self):
         from core.painting_geometry import painting_area_counts
         eligible=self._eligible_painting_areas()
-        return bool(eligible) and self._all_patches_inspected() and painting_area_counts(eligible,self.painting_area_assignments)["unassigned"]==0
+        return bool(eligible) and not self._partial_areas() and self._all_patches_inspected() and painting_area_counts(eligible,self.painting_area_assignments)["unassigned"]==0
 
     def _sync_painting_area_completion(self):
         # Partial assignments are ready for planning, but not completed until
@@ -3400,7 +3416,22 @@ class MainWindow(QMainWindow):
             )
         )
 
-    def _robot_paintable_mask(self, labels, allowed, *, f6=False):
+    def _planning_regions(self, *, combined=False, f6=False):
+        """All stations use identical product topology, with independent region masks."""
+        from core.plane_regions import planes, refine, restrict
+        rules = self.reference_plane.rules
+        mesh = self.current_mesh
+        vertices, faces, parent = refine(mesh.vertices, mesh.faces, planes(rules))
+        labels = np.asarray(self.current_stage1_result["patch_labels"], int)[parent]
+        allowed = np.asarray(self.current_stage2_result["face_status_labels"])[parent] == FACE_PAINTABLE_CANDIDATE
+        if combined:
+            allowed &= np.isin(labels, list(self._eligible_painting_areas()))
+        else:
+            allowed = self._robot_paintable_mask(labels, allowed & (labels >= 0), f6=f6, refined=True)
+            allowed = restrict(allowed, vertices, faces, labels, rules, self.selected_robot)
+        return vertices * MM_PER_UNIT[self.coordinate_unit], faces.copy(), labels, allowed
+
+    def _robot_paintable_mask(self, labels, allowed, *, f6=False, refined=False):
         from core.painting_geometry import robot_painting_mask
         eligible=self._eligible_painting_areas()
         owners={p:r for p,r in self.painting_area_assignments.items() if p in eligible}
@@ -3408,7 +3439,13 @@ class MainWindow(QMainWindow):
         if plan and not f6:
             # Whole-patch tools cannot represent shared subregions.
             allowed = np.asarray(allowed,bool) & ~np.isin(labels,plan["patches"])
-        return robot_painting_mask(labels,allowed,owners,self.selected_robot)
+        mask = robot_painting_mask(labels,allowed,owners,self.selected_robot)
+        rules = getattr(getattr(self, "reference_plane", None), "rules", {})
+        if rules and not refined:
+            from core.plane_regions import restrict
+            mask = restrict(mask, np.asarray(self.current_mesh.vertices), np.asarray(self.current_mesh.faces),
+                            np.asarray(labels), rules, self.selected_robot, whole_cells=True)
+        return mask
 
     def _toggle_selected_surface(self, patch_id):
         if self._operation_running or self.active_stage!=STAGE_SURFACE_IDENTIFICATION:
@@ -3442,15 +3479,30 @@ class MainWindow(QMainWindow):
         selected={patch_id} if patch_id is not None else self._visible_area_selection()
         updated,changed=assign_robot_area(self.painting_area_assignments,selected,
             self._eligible_painting_areas(),self._effective_geometry_groups(),robot,remove=remove)
+        panel = getattr(self, "reference_plane", None)
+        rules = getattr(panel, "rules", {})
+        plane = panel.equation() if panel is not None else None
+        if changed and (plane is not None or rules):
+            from core.plane_regions import edit
+            updated, rules, changed = edit(
+                np.asarray(self.current_mesh.vertices), np.asarray(self.current_mesh.faces),
+                np.asarray(self.current_stage1_result["patch_labels"]), self.painting_area_assignments,
+                rules, changed, robot, remove, plane)
         if not changed:
-            self.status_bar.showMessage("Select reviewed paintable surfaces first.",8000)
+            self._refresh_area_display()
+            self.status_bar.showMessage("Select reviewed paintable surfaces on the chosen side." if plane
+                                        else "Select reviewed paintable surfaces first.",8000)
             return
-        if updated==self.painting_area_assignments:
+        if updated==self.painting_area_assignments and rules == getattr(panel, "rules", {}):
+            self._refresh_area_display()
             self.status_bar.showMessage("The selected surfaces already have this assignment.",8000)
             return
         if self._f6_plan and set(self._f6_plan["patches"]).intersection(changed):
             from core.cell_plan import manual_override
             self._f6_plan = manual_override(self._f6_plan,changed)
+        if panel is not None:
+            panel.rules = rules
+        self._side_seeds = {}
         self.painting_area_assignments=updated
         self.stage_completed[STAGE_SURFACE_IDENTIFICATION]=False
         self._atx_handoff=None
@@ -3461,6 +3513,8 @@ class MainWindow(QMainWindow):
         self._show_surface_identification_summary()
         action=f"ADDED TO {robot.upper()}" if robot else "ALL ROBOT ASSIGNMENTS CLEARED"
         if remove:action=f"REMOVED FROM {robot.upper()}"
+        if plane:
+            action += f" · {panel.side.currentText()} · {panel.overlap.value():g} mm overlap"
         self.status_bar.showMessage(f"{len(changed)} SURFACES · {action}",8000)
 
     def _painting_area_storage(self):
@@ -3488,6 +3542,7 @@ class MainWindow(QMainWindow):
                 "schema_version":4,
                 "mesh_sha256":fingerprint,
                 "assignments":self.painting_area_assignments,
+                "plane_regions":self.reference_plane.rules,
                 "patch_inspection":patch_inspection,
                 "f6_plan":getattr(self,"_f6_plan",None),
                 "f6_history":getattr(self,"_f6_history",[]),
@@ -3552,6 +3607,8 @@ class MainWindow(QMainWindow):
                     robots=assigned_robots(members)
                     if pid in self.patch_inspection and robots:
                         restored_assignments[pid]=robots
+            from core.plane_regions import restore
+            self.reference_plane.rules = restore(data.get("plane_regions", {}), restored_assignments)
             self.painting_area_assignments=restored_assignments
             # A saved F6 plan references the old complete target set. Preserve
             # operator review and robot ownership, but force a fresh F6 plan.
@@ -3587,11 +3644,13 @@ class MainWindow(QMainWindow):
     def _filter_area_rows(self):
         active=self.current_stage2_result is not None and self.active_stage==STAGE_SURFACE_IDENTIFICATION
         visible_ids=set()
+        pending = self._partial_areas() if hasattr(self, "_partial_areas") else set()
         for pid,widgets in self.patch_row_widgets.items():
             owner=widgets["owner"]
             method=widgets["method"]
             label=method.currentText() if method is not None else widgets["type_marker"].text()
-            visible=not active or self.area_overview.accepts(pid,label,owner.eligible,owner.robots)
+            robots = () if pid in pending and self.area_overview.scope.currentData()=="unassigned" else owner.robots
+            visible=not active or self.area_overview.accepts(pid,label,owner.eligible,robots)
             widgets["row"].setVisible(visible)
             if visible:
                 visible_ids.add(pid)
@@ -3601,6 +3660,8 @@ class MainWindow(QMainWindow):
                       bool(self.area_overview.search.text().strip()))
             owners={pid:w["owner"].robots for pid,w in self.patch_row_widgets.items()
                     if w["owner"].eligible and w["owner"].robots}
+            if hasattr(self, "reference_plane"):
+                self.reference_plane.scope = self.area_overview.scope.currentData()
             self.viewer.set_surface_robot_assignments(owners,visible_ids if filtered else None)
         total=len(self.patch_row_widgets)
         self.area_overview.matches.setText(f"Showing {shown} of {total} surfaces" if shown
@@ -3624,7 +3685,8 @@ class MainWindow(QMainWindow):
         active=self.current_stage2_result is not None and self.active_stage==STAGE_SURFACE_IDENTIFICATION
         editable=active and self._painting_area_editable()
         self.robot_area_controls.setVisible(active)
-        self.reference_plane.set_active(active)
+        if hasattr(self, "reference_plane"):
+            self.reference_plane.set_active(active)
         if getattr(self,"_area_controls_state",None)!=(active,editable):
             self._area_controls_state=(active,editable)
             for widgets in self.patch_row_widgets.values():
@@ -3642,7 +3704,9 @@ class MainWindow(QMainWindow):
         from core.painting_geometry import painting_area_counts
         selected=painting_area_counts(eligible,self.painting_area_assignments)["assigned"]
         pending=sum(not r.get("inspected") for r in self.patch_inspection.values())
-        self.patch_progress_label.setText(f"PAINTING AREAS ASSIGNED: {selected} / {len(eligible)} · {pending} to review")
+        partial = len(self._partial_areas() & eligible)
+        self.patch_progress_label.setText(
+            f"PAINTING AREAS ASSIGNED: {selected-partial} / {len(eligible)} · {partial} partial · {pending} to review")
         self._sync_painting_area_completion()
         self._refresh_area_display()
         self._refresh_stage2_action_visibility()
@@ -4028,6 +4092,7 @@ class MainWindow(QMainWindow):
     def _reset_downstream_results(self):
         if hasattr(self, "reference_plane"):
             self.reference_plane.clear()
+        self._partial_area_cache = None
         self._manual_atx_mesh=None
         self._atx_handoff=None
         self._conveyor_export_requested = False
@@ -7512,10 +7577,16 @@ class MainWindow(QMainWindow):
                 raise ValueError("Confirm the product World pose in World Robot Settings first.")
             motion=workspace_motion_settings(self.world_robot_settings)
             factor=float(MM_PER_UNIT[self.coordinate_unit])
-            vertices=np.asarray(self.current_mesh.vertices,float).copy()*factor
-            faces=np.asarray(self.current_mesh.faces,int).copy()
-            labels=np.asarray(self.current_stage1_result["patch_labels"],int).copy()
-            allowed=self._robot_paintable_mask(labels,(np.asarray(self.current_stage2_result["face_status_labels"])==FACE_PAINTABLE_CANDIDATE)&(labels>=0))
+            if manual_records is None:
+                vertices, faces, labels, allowed = self._planning_regions()
+            else:
+                # Recorded picks and their signatures refer to original CAD triangle IDs.
+                vertices = np.asarray(self.current_mesh.vertices, float) * factor
+                faces = np.asarray(self.current_mesh.faces, int).copy()
+                labels = np.asarray(self.current_stage1_result["patch_labels"], int).copy()
+                allowed = self._robot_paintable_mask(labels,
+                    (np.asarray(self.current_stage2_result["face_status_labels"]) == FACE_PAINTABLE_CANDIDATE)
+                    & (labels >= 0))
             actor=self.viewer.get_product_transform().copy()
             product=self._product_world_transform_m(actor)
             robot=_pose_matrix(self.world_robot_settings["robots"][self.selected_robot])
@@ -7749,13 +7820,10 @@ class MainWindow(QMainWindow):
             return
         try:
             from ui.atxxx import Comparison
-            labels=np.asarray(self.current_stage1_result["patch_labels"],int)
-            target=np.isin(labels, list(self._eligible_painting_areas()))
-            target &= np.asarray(self.current_stage2_result["face_status_labels"])==FACE_PAINTABLE_CANDIDATE
+            vertices, faces, labels, target = self._planning_regions(combined=True)
             if not target.any():
                 raise ValueError("No reviewed paintable surfaces on the current product.")
-            dialog=Comparison(self,np.asarray(self.current_mesh.vertices,float)*MM_PER_UNIT[self.coordinate_unit],
-                              np.asarray(self.current_mesh.faces,int),target,labels,copy.deepcopy(self.coating_process))
+            dialog=Comparison(self,vertices,faces,target,labels,copy.deepcopy(self.coating_process))
             dialog.exec()
             dialog.deleteLater()
         except Exception as exc:
@@ -7996,17 +8064,14 @@ class MainWindow(QMainWindow):
                 raise ValueError("Select a robot first.")
             if not self.world_robot_settings.get("product_world_configured"):
                 raise ValueError("Confirm the product World pose first.")
-            labels = np.array(self.current_stage1_result["patch_labels"],int)
-            allowed = np.asarray(self.current_stage2_result["face_status_labels"]) == FACE_PAINTABLE_CANDIDATE
-            mask = self._robot_paintable_mask(labels, allowed & (labels>=0), f6=True)
+            vertices, faces, labels, mask = self._planning_regions(f6=True)
             mask = mask & atxx_mask
             if not mask.any():
                 raise ValueError(f"No paintable surfaces assigned to {robot}.")
             profile = dict(self._get_current_spray_parameters()["sprayer_profile"])
             profile["spray_cone_angle_deg"] = float(_calculate_spray_footprint(
                 profile,float(profile["standoff_mm"]))["included_angle_deg"])
-            ctx = dict(vertices=np.asarray(self.current_mesh.vertices,float)*MM_PER_UNIT[self.coordinate_unit],
-                faces=np.array(self.current_mesh.faces,int), labels=labels, profile=profile,
+            ctx = dict(vertices=vertices, faces=faces, labels=labels, profile=profile,
                 methods=self._geometry_surface_method_map(), plan=copy.deepcopy(self._f6_plan),
                 bases={robot:_pose_matrix(self.world_robot_settings["robots"][robot])},
                 product=self._product_world_transform_m(self.viewer.get_product_transform().copy()),
@@ -8104,10 +8169,7 @@ class MainWindow(QMainWindow):
             from ui.standard_waypoints_dialog import StandardWaypointDialog
             from core.standard_waypoints import preview_world_camera
             from ui.world_robot_settings import _pose_matrix
-            labels=np.asarray(self.current_stage1_result["patch_labels"],int)
-            allowed=self._robot_paintable_mask(labels,(np.asarray(self.current_stage2_result["face_status_labels"])==FACE_PAINTABLE_CANDIDATE)&(labels>=0),f6=True)
-            vertices=np.asarray(self.current_mesh.vertices,float).copy()
-            faces=np.asarray(self.current_mesh.faces,int).copy()
+            vertices, faces, labels, allowed = self._planning_regions(f6=True)
             if not np.any(allowed):
                 raise ValueError("No approved paintable surfaces. Complete Surface Identification first.")
             factor=float(MM_PER_UNIT[self.coordinate_unit])
@@ -8121,11 +8183,11 @@ class MainWindow(QMainWindow):
                 focal=main_camera.GetFocalPoint(),up=main_camera.GetViewUp(),
                 parallel=main_camera.GetParallelProjection(),parallel_scale=main_camera.GetParallelScale(),
                 angle=main_camera.GetViewAngle()),actor,factor,product)
-            dialog=StandardWaypointDialog(vertices*factor,faces,labels,allowed,self,
+            dialog=StandardWaypointDialog(vertices,faces,labels,allowed,self,
                 world_product=product,camera=camera,robot_bases=robots,robot=self.selected_robot,allow_side_surface=True,allow_special_patterns=True)
             if dialog.exec()!=QDialog.Accepted:
                 return
-            return self._start_side_scope(vertices*factor,faces,labels,allowed,dialog.selected(),
+            return self._start_side_scope(vertices,faces,labels,allowed,dialog.selected(),
                 dialog.selected_methods(),product,robots[self.selected_robot],**dialog.f6_options)
         except Exception as exc:
             self._standard_waypoints_failed(str(exc))

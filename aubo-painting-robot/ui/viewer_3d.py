@@ -4968,18 +4968,37 @@ class ProductViewer(QWidget):
         from vtkmodules.vtkRenderingCore import vtkActor, vtkPolyDataMapper
 
         # The opaque subset can change even when the robot filter is unchanged.
-        mask = colors[:, 3] == 255
-        if mask.all() or not mask.any():
+        panel = getattr(self, "reference_plane", None)
+        focus = getattr(self, "_selected_surface_group", None) or self.selected_patch_id
+        region = (panel is not None and panel.active and self._surface_robot_assignments is not None
+                  and (panel.rules or (focus is not None and panel.equation() is not None)))
+        source = self.current_mesh
+        rgb = colors[:, :3]
+        if region:
+            from types import SimpleNamespace
+            from core.plane_regions import display_regions
+            v, f, parents, mask, rgb = display_regions(
+                source, self.patch_labels, self._surface_robot_assignments, panel.rules,
+                focus, panel.equation(), self._surface_filter_ids, panel.scope, self._surface_excluded_ids)
+            source = SimpleNamespace(vertices=v, faces=f)
+            # The original CAD remains the only pickable actor, even across split cells.
+            colors[:] = (117, 134, 149, 0)
+            colors[parents[~mask], 3] = 20
+        else:
+            mask = colors[:, 3] == 255
+        if (mask.all() and not region) or not mask.any():
             mask = None
         actor = getattr(self, "_filtered_surface_actor", None)
-        if not np.array_equal(mask, getattr(self, "_filtered_surface_mask", None)):
+        if region or getattr(self, "_region_overlay", False) or not np.array_equal(
+                mask, getattr(self, "_filtered_surface_mask", None)):
+            self._region_overlay = bool(region)
             if actor is not None:
                 self.plotter.renderer.RemoveActor(actor)
             self._filtered_surface_actor = actor = None
             self._filtered_surface_mask = mask
             if mask is not None:
-                subset = self._to_polydata(self.current_mesh, mask)
-                subset.cell_data["Assignment RGB"] = colors[mask, :3]
+                subset = self._to_polydata(source, mask)
+                subset.cell_data["Assignment RGB"] = rgb[mask]
                 mapper = vtkPolyDataMapper()
                 mapper.SetInputData(subset)
                 mapper.SetScalarModeToUseCellFieldData()
@@ -4998,11 +5017,12 @@ class ProductViewer(QWidget):
                 self._filtered_surface_actor = actor
         if actor is not None:
             subset = actor.GetMapper().GetInput()
-            pv.wrap(subset).cell_data["Assignment RGB"][:] = colors[mask, :3]
+            pv.wrap(subset).cell_data["Assignment RGB"][:] = rgb[mask]
             subset.GetCellData().GetArray("Assignment RGB").Modified()
             subset.Modified()
             # Do not draw the opaque triangles a second time in the translucent pass.
-            colors[mask, 3] = 0
+            if not region:
+                colors[mask, 3] = 0
 
     def _refresh_surface_picker_colors(self):
         mesh=self._surface_selection_mesh
@@ -12510,6 +12530,12 @@ class ProductViewer(QWidget):
                         or getattr(self, "_selected_surface_group", None) is not None):
                     self.surface_background_clicked.emit()
                 return
+            panel = getattr(self, "reference_plane", None)
+            if panel is not None and not panel.accepts(picker.GetMapperPosition()):
+                self._last_surface_click = None
+                if not shift:
+                    self.surface_background_clicked.emit()
+                return
             patch_id=surface_click_patch(self.patch_labels,picker.GetCellId())
             if patch_id is None:
                 self._last_surface_click=None
@@ -15135,6 +15161,8 @@ class ProductViewer(QWidget):
         self._add_pose_coordinate_frames()
         if getattr(self, "reference_plane", None) is not None:
             self.reference_plane.sync()
+            if self.display_mode == "patches" and self.reference_plane.active:
+                self._refresh_surface_picker_colors()
 
         self._add_hole_candidate_overlay()
 

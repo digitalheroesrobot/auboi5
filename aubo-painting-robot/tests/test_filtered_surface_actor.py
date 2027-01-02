@@ -72,3 +72,24 @@ class FilteredActorTest(unittest.TestCase):
         self.assertIsNone(view._filtered_surface_actor)
         np.testing.assert_array_equal(mesh.cell_data[key][:,3],255)
         np.testing.assert_array_equal(mesh.faces,original)
+
+        # A single CAD patch crosses the YZ plane. Keep the source picker intact.
+        from types import SimpleNamespace
+        view.reference_plane = SimpleNamespace(active=True, rules={}, scope="all",
+                                               equation=lambda: (1.,0.,0.,.1))
+        view.set_selected_patch(2)
+        overlay = view._filtered_surface_actor
+        self.assertFalse(overlay.GetPickable())
+        part = pv.wrap(overlay.GetMapper().GetInput())
+        self.assertAlmostEqual(part.points[part.regular_faces,0].min(), -.1)
+        self.assertAlmostEqual(part.area, .6)
+        np.testing.assert_array_equal(mesh.faces, original)
+        view.reference_plane.rules = {2: {"robot2": [(True,1.,0.,0.,.1)]}}
+        view.reference_plane.scope = "robot2"
+        view.set_selected_patch(None)
+        view.set_surface_robot_assignments(owners, {2})
+        assigned = pv.wrap(view._filtered_surface_actor.GetMapper().GetInput())
+        self.assertAlmostEqual(assigned.area, .6)
+        view.reference_plane.active = False
+        view.set_surface_robot_assignments(owners)
+        self.assertIsNone(view._filtered_surface_actor)

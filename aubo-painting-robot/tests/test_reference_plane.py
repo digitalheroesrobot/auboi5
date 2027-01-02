@@ -84,3 +84,18 @@ class PlaneTests(unittest.TestCase):
         self.panel.set_active(True)
         self.panel.clear()
         self.assertIsNone(self.panel.actor)
+
+    def test_side_and_overlap_stay_fixed_after_camera_rotation(self):
+        self.viewer.plotter.camera.SetPosition(-10,0,0)
+        self.panel.auto_button.click()
+        self.assertEqual(self.panel.side.currentText(), "-X")
+        self.panel.overlap.setValue(20)
+        self.assertTrue(self.panel.accepts([10,0,0]))
+        self.assertFalse(self.panel.accepts([11,0,0]))
+        self.viewer.plotter.camera.SetPosition(10,0,0)
+        self.assertFalse(self.panel.accepts([11,0,0]))
+        self.panel.side.setCurrentIndex(0)
+        self.assertTrue(self.panel.accepts([11,0,0]))
+        self.assertFalse(self.panel.accepts([-11,0,0]))
+        self.panel.clear()
+        self.assertTrue(self.panel.accepts([-11,0,0]))
