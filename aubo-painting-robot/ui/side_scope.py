@@ -489,7 +489,11 @@ class FlangeScope(QDialog):
                     a,b=data["opening_size_mm"]
                     label(f"Opening {a:.1f} × {b:.1f} mm")
                 inset=data["contour_insets_mm"][0]
-                label(f"{inset:.1f} mm entrance inset · {len(data['contour_insets_mm'])} passes · continuous spray · up to {data.get('tilt_deg',5.):g}° tilt")
+                if "face_length_mm" in data:
+                    label(f"Face pass at {data['standoff_mm']:.1f} mm standoff → interior orbit · continuous spray")
+                    label(f"{inset:.1f} mm entrance inset · up to {data.get('tilt_deg',10.):g}° tilt")
+                else:
+                    label(f"{inset:.1f} mm entrance inset · {len(data['contour_insets_mm'])} passes · continuous spray · up to {data.get('tilt_deg',5.):g}° tilt")
             if "inset_mm" in data:
                 label(f"30 mm inward · {len(data['guides'])} strokes · {sum(data['centerlines'])} narrow centerlines"
                       f" · {len(data['missing_guide_faces'])} triangles without direct guides · coverage required")

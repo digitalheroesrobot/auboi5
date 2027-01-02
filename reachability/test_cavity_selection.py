@@ -16,6 +16,13 @@ def pocket():
 
 
 class EntranceTests(unittest.TestCase):
+    def inner_guide(self,report):
+        guide, = report["guides"]
+        self.assertAlmostEqual(guide[0,2],PROFILE["standoff_mm"])
+        self.assertGreater(report["interior_start_mm"],report["face_length_mm"])
+        return guide[np.isclose(guide[:,2],-20,atol=1e-9,rtol=0)]
+
+
     def detect(self,v,f,labels,view=VIEW,allowed=None):
         if allowed is None:
             allowed=np.ones(len(f),bool)
@@ -32,7 +39,7 @@ class EntranceTests(unittest.TestCase):
         self.assertTrue(report["preview_only"])
         self.assertIsNone(report["depth_mm"])
         self.assertFalse(report["coverage_face_ids"].size)
-        np.testing.assert_allclose(report["guides"][0][:,2],-20)
+        np.testing.assert_allclose(self.inner_guide(report)[:,2],-20)
 
     def test_duplicate_vertices(self):
         v,f,labels=pocket()
@@ -90,7 +97,7 @@ class EntranceTests(unittest.TestCase):
                 self.assertFalse(report["executable"])
                 self.assertNotIn("at4",report)
                 self.assertEqual(len(report["coverage_face_ids"]),0)
-                guide,=report["guides"]
+                guide=self.inner_guide(report)
                 np.testing.assert_allclose(guide[0],guide[-1])
                 np.testing.assert_allclose(guide.min(0),[30,30,-20],atol=.01)
                 np.testing.assert_allclose(guide.max(0),[210,150,-20],atol=.01)
@@ -115,9 +122,63 @@ class EntranceTests(unittest.TestCase):
                     self.assertEqual(report["entrance_label"],10)
                     self.assertAlmostEqual(report["corner_radius_mm"],radius)
                     self.assertAlmostEqual(report["contour_insets_mm"][0],inset)
-                    guide,=report["guides"]
+                    guide=self.inner_guide(report)
                     np.testing.assert_allclose(guide[:,2],-20)
                     np.testing.assert_allclose(guide[0],guide[-1])
                     self.assertAlmostEqual(guide[:,1].min(),inset,places=5)
                     if inset<30:
                         self.assertTrue(report["preview_only"])
+
+
+class FaceFirstTests(unittest.TestCase):
+    def setUp(self):
+        from core.cavity_selection import opening
+        from core.cavity_contour import build, fit_rectangle
+        from core.cavity_face import face_first
+        from scipy.spatial.transform import Rotation
+        v, f, labels = pocket()
+        self.rotation = Rotation.from_euler("xyz",[.3,.5,-.8]).as_matrix()
+        self.shift = np.array([500.,70.,-120.])
+        axis = -self.rotation[:,2]
+        mouth = opening(v@self.rotation.T+self.shift,f,labels==10,dict(direction=axis))
+        fit = fit_rectangle(mouth,mouth["ring"]-mouth["center"])
+        self.original = build(mouth,fit,5.,{10},lambda:None,tilt_deg=10.)
+        self.route = face_first(mouth,fit,5.,10,80.,lambda:None)
+
+    def test_face_hits_and_exact_inserted_suffix(self):
+        route = self.route
+        n = len(self.original["nozzle_mm"])
+        for key in ("nozzle_mm","quat_xyzw","direction","spray_on"):
+            np.testing.assert_array_equal(route[key][-n:],self.original[key])
+        self.assertTrue(route["spray_on"].all())
+        self.assertEqual(len(route["phases"]),len(route["nozzle_mm"]))
+        self.assertTrue(np.all(np.linalg.norm(np.diff(route["nozzle_mm"],axis=0),axis=1)>0))
+        length, evaluate = route["planar_orbit"]
+        p,r = evaluate(np.linspace(0,route["face_length_mm"],1200))
+        local = (p-self.shift)@self.rotation
+        np.testing.assert_allclose(local[:,2],80.,atol=1e-8)
+        np.testing.assert_allclose(r.as_matrix()[:,:,2]@self.rotation,
+                                   np.tile([0.,0.,-1.],(len(p),1)),atol=1e-8)
+        x,y = local[:,:2].T
+        self.assertTrue(np.all((x>=-40)&(x<=280)&(y>=-40)&(y<=220)))
+        self.assertFalse(np.any((x>0)&(x<240)&(y>0)&(y<180)))
+        size, inner = self.original["planar_orbit"]
+        s = np.linspace(0.,size,501)
+        p,r = evaluate(route["interior_start_mm"]+s)
+        np.testing.assert_allclose(p,inner(s)[0],atol=1e-8)
+        np.testing.assert_allclose(r.as_matrix(),inner(s)[1].as_matrix(),atol=1e-8)
+
+    def test_continuous_insertion_and_multi_opening_exit(self):
+        from core.f6_openings import combine
+        route = self.route
+        length,evaluate = route["planar_orbit"]
+        for join in (route["face_length_mm"],route["interior_start_mm"]):
+            p,r = evaluate(join+np.array([-.001,0.,.001]))
+            left,right = np.diff(p,axis=0)/.001
+            np.testing.assert_allclose(left,right,atol=1e-3)
+            self.assertLess(np.max(abs(np.diff(r.as_matrix(),axis=0))),1e-5)
+        job = route,-self.rotation[:,2]
+        merged = combine([job,job],2.)
+        self.assertTrue(merged["spray_on"].all())
+        pts,_ = merged["planar_orbit"][1](1.875*length+np.array([-.01,0.,.01]))
+        np.testing.assert_allclose(pts,np.tile(route["nozzle_mm"][-1],(3,1)),atol=1e-6)

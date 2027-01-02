@@ -67,8 +67,9 @@ def opening(v,f,mask,view):
         axis *= -1
     if axis@view["direction"]<1e-6:
         raise ValueError("Look into the cavity from its entrance")
-    ring = choose(boundary(v,f[mask]),axis,view.get("entrance_pick_mm"))
-    return dict(axis=axis,center=center,basis=basis,ring=ring)
+    loops = boundary(v,f[mask])
+    ring = choose(loops,axis,view.get("entrance_pick_mm"))
+    return dict(axis=axis,center=center,basis=basis,ring=ring,loops=loops)
 
 
 def interior(v,f,mask,allowed,view,stop,*,mouth=None):

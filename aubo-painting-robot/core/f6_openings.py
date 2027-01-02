@@ -8,6 +8,8 @@ def combine(routes, spacing):
     from core.cavity_contour import INSERTION
     from core.side_validation import MIN_MM
     from core.standard_special_patterns import MAX_KNOTS
+    if len(routes) == 1:
+        return routes[0][0]
     parts = []
     previous = None
 
@@ -24,14 +26,16 @@ def combine(routes, spacing):
         length,orbit = route["planar_orbit"]
         p = route["nozzle_mm"][0]
         q = Rotation.from_quat(route["quat_xyzw"][0])
-        outside = p - (INSERTION + MIN_MM + 2.)*axis
+        retract = (INSERTION + MIN_MM + 2.)*axis
+        outside = p if "face_length_mm" in route else p-retract
         if previous is not None:
             last,exit_point,last_q = previous
             line(last,exit_point,last_q,last_q)
             line(exit_point,outside,last_q,q)
             line(outside,p,q,q)
         parts.append((length,lambda t,fn=orbit,size=length:fn(t*size)))
-        previous = p,outside,q
+        end = route["nozzle_mm"][-1]
+        previous = end,end-retract,Rotation.from_quat(route["quat_xyzw"][-1])
 
     # Quintic easing keeps velocity and acceleration continuous at every join.
     # Scale the clock by the peak slope so that no segment is undersampled.
@@ -58,7 +62,8 @@ def combine(routes, spacing):
 
 def inspect(v,f,labels,allowed,views,profile,spacing,event,progress,product,base,config,robot,stop):
     from core.cavity_selection import opening
-    from core.cavity_contour import fit_rectangle,build,INSET
+    from core.cavity_contour import fit_rectangle,INSET
+    from core.cavity_face import face_first
     from core.cavity_motion import check_open_orbit
     from core.f6_parallel import ordered_map
 
@@ -69,7 +74,7 @@ def inspect(v,f,labels,allowed,views,profile,spacing,event,progress,product,base
         fit = fit_rectangle(mouth,mouth["ring"]-mouth["center"],preview=True)
         if fit[4]<INSET:
             raise ValueError(f"Surface {i}: insufficient contour inset")
-        return build(mouth,fit,spacing,{i},stop,tilt_deg=10.),mouth["axis"]
+        return face_first(mouth,fit,spacing,i,profile["standoff_mm"],stop),mouth["axis"]
 
     jobs = list(ordered_map(guide,sorted(views),min(len(views),event.guide_workers),stop))
     # Deterministic nearest endpoint ordering; full CAD checks include connectors.

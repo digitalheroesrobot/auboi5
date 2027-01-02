@@ -522,13 +522,15 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,spacing,event
                 entrance_label=int(next(iter(selected)))
                 def preview(reason,geometry):
                     tilt_deg=10.
-                    route=contour.build(mouth,geometry,spacing,{entrance_label},stop,tilt_deg=tilt_deg)
+                    from core.cavity_face import face_first
+                    route=face_first(mouth,geometry,spacing,entrance_label,d,stop)
                     result=dict(status="CAVITY_INSPECTION",classification="Entrance preview",tilt_deg=tilt_deg,
                                 preview_only=True,executable=False,attempts=[],motion=vertical_config[0],
                                 robot_base=robot_base,robot_name=robot_name,entry_view=view,profile=profile,
                                 entrance_label=entrance_label,entrance_center_mm=geometry[0],
                                 entrance_ring_mm=mouth["ring"],corner_radius_mm=geometry[3],
                                 insertion_mm=contour.INSERTION,contour_insets_mm=[geometry[4]],opening_size_mm=geometry[5],
+                                face_length_mm=route["face_length_mm"],interior_start_mm=route["interior_start_mm"],
                                 orbit_length_mm=route["planar_orbit"][0],guides=[route["nozzle_mm"]],
                                 guide_axes=route["direction"],standoff_mm=d,depth_mm=None,
                                 selected_face_ids=np.empty(0,int),coverage_surface_mm=np.empty((0,3)),
@@ -539,7 +541,7 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,spacing,event
                         from core.cavity_motion import check_open_orbit
                         return check_open_orbit(result,route,vertices,faces,profile,product,
                                                 robot_base,vertical_config,robot_name,event,stop,progress)
-                    progress(f"[F6] {reason} · showing entrance guide only")
+                    progress(f"[F6] {reason} · showing face pass and interior orbit · continuous spray")
                     return result
                 fit=contour.fit_rectangle(mouth,mouth["ring"]-mouth["center"],preview=True)
                 return preview("Entrance contour",fit)
