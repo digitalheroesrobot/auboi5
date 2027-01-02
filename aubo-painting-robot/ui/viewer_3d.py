@@ -447,6 +447,7 @@ class ProductViewer(QWidget):
         self._surface_selection_mesh = None
         self._surface_selection_base_rgb = None
         self._surface_excluded_ids = set()
+        self._isolated_patch_id = None
         self._surface_robot_assignments = None
         self._surface_filter_ids = None
         self._last_surface_click = None
@@ -1135,6 +1136,10 @@ class ProductViewer(QWidget):
             shape_color="#35152F", shape_opacity=0.94,
             always_visible=True, show_points=False, margin=4, pickable=False,
         )
+        if self.display_mode == "patches" and self._isolated_patch_id is not None:
+            for overlay in (marker_actor, label_actor):
+                if overlay is not None:
+                    overlay.VisibilityOff()
         self._hole_overlay_actors.extend(
             actor for actor in (marker_actor, label_actor) if actor is not None
         )
@@ -4929,6 +4934,7 @@ class ProductViewer(QWidget):
         self._selected_surface_group = None
         self._last_surface_click = None
         self._surface_excluded_ids = set()
+        self._isolated_patch_id = None
         self._surface_robot_assignments = None
         self._surface_filter_ids = None
 
@@ -4967,6 +4973,9 @@ class ProductViewer(QWidget):
         """Draw matches in the opaque depth pass. Keep all original cells for picking."""
         from vtkmodules.vtkRenderingCore import vtkActor, vtkPolyDataMapper
 
+        from types import SimpleNamespace
+        from core.plane_regions import display_regions
+
         # The opaque subset can change even when the robot filter is unchanged.
         panel = getattr(self, "reference_plane", None)
         focus = getattr(self, "_selected_surface_group", None) or self.selected_patch_id
@@ -4974,9 +4983,25 @@ class ProductViewer(QWidget):
                   and (panel.rules or (focus is not None and panel.equation() is not None)))
         source = self.current_mesh
         rgb = colors[:, :3]
-        if region:
-            from types import SimpleNamespace
-            from core.plane_regions import display_regions
+        isolated = getattr(self, "_isolated_patch_id", None)
+        if isolated is not None:
+            # Render only the selected CAD triangles. Saved cuts determine colors,
+            # but the editing plane must not crop the surface being inspected.
+            ids = np.asarray(self.patch_labels) == isolated
+            indices, local = np.unique(np.asarray(source.faces)[ids], return_inverse=True)
+            source = SimpleNamespace(vertices=np.asarray(source.vertices)[indices], faces=local.reshape(-1,3))
+            if self._surface_robot_assignments is None:
+                mask = np.ones(len(source.faces), bool)
+                rgb = rgb[ids]
+            else:
+                rules = getattr(panel, "rules", {})
+                v, f, _, mask, rgb = display_regions(
+                    source, np.asarray(self.patch_labels)[ids], self._surface_robot_assignments,
+                    {isolated: rules[isolated]} if isolated in rules else {},
+                    None, None, None, "all", self._surface_excluded_ids)
+                source = SimpleNamespace(vertices=v, faces=f)
+            region = True
+        elif region:
             v, f, parents, mask, rgb = display_regions(
                 source, self.patch_labels, self._surface_robot_assignments, panel.rules,
                 focus, panel.equation(), self._surface_filter_ids, panel.scope, self._surface_excluded_ids,
@@ -5008,14 +5033,23 @@ class ProductViewer(QWidget):
                 actor = vtkActor()
                 actor.SetMapper(mapper)
                 actor.SetUserMatrix(self._pose_actor.GetMatrix())
-                actor.PickableOff()
+                actor.SetPickable(isolated is not None)
                 actor.ForceOpaqueOn()
                 prop = actor.GetProperty()
+                if isolated is not None:
+                    prop.LightingOff()
                 prop.SetAmbient(.48)
                 prop.SetDiffuse(.52)
                 prop.SetSpecular(0.)
                 self.plotter.renderer.AddActor(actor)
                 self._filtered_surface_actor = actor
+        # Transparent CAD can still capture clicks. Hide the original actor and
+        # pick the isolated subset instead, without replacing the planning mesh.
+        self._pose_actor.SetVisibility(isolated is None)
+        for decoration in (getattr(self, "_product_edge_actor", None), getattr(panel, "actor", None),
+                           *getattr(self, "_hole_overlay_actors", ())):
+            if decoration is not None:
+                decoration.SetVisibility(isolated is None)
         if actor is not None:
             subset = actor.GetMapper().GetInput()
             pv.wrap(subset).cell_data["Assignment RGB"][:] = rgb[mask]
@@ -5055,7 +5089,7 @@ class ProductViewer(QWidget):
             edge.GetProperty().SetOpacity(edge_opacity)
         self.plotter.render()
 
-    def set_selected_patch(self, patch_id):
+    def set_selected_patch(self, patch_id, *, isolate=False):
         """Focus one original CAD surface, preserving camera and product pose."""
         if self.display_mode!="patches" or self.patch_labels is None:
             raise RuntimeError("Surfaces have not been loaded.")
@@ -5065,7 +5099,10 @@ class ProductViewer(QWidget):
                 raise ValueError("Excluded small CAD fragments are not selectable painting surfaces.")
             if not np.any(self.patch_labels==patch_id):
                 raise ValueError(f"Surface {patch_id} does not exist.")
-        changed=self.selected_patch_id!=patch_id or getattr(self,"_selected_surface_group",None) is not None
+        isolated = patch_id if isolate else None
+        changed = (self.selected_patch_id != patch_id or self._selected_surface_group is not None
+                   or self._isolated_patch_id != isolated)
+        self._isolated_patch_id = isolated
         self.selected_patch_id=patch_id
         self._selected_surface_group=None
         self._last_surface_click=None
@@ -5080,6 +5117,7 @@ class ProductViewer(QWidget):
         if primary not in ids or not np.isin(ids,self.patch_labels).all():
             raise ValueError("Group selection contains an unknown surface.")
         changed=(getattr(self,"_selected_surface_group",None)!=ids or self.selected_patch_id!=primary)
+        self._isolated_patch_id = None
         self.selected_patch_id=primary
         self._selected_surface_group=ids
         self._last_surface_click=None
@@ -12524,14 +12562,16 @@ class ProductViewer(QWidget):
             pixel=framebuffer_position(position,(widget.width(),widget.height()),render_size)
             picker=self._patch_cell_picker
             picker.InitializePickList()
-            picker.AddPickList(self._pose_actor)
+            isolated = self._isolated_patch_id
+            target = self._filtered_surface_actor if isolated is not None else self._pose_actor
+            picker.AddPickList(target)
             picker.PickFromListOn()
             if pixel is None:
                 self._last_surface_click=None
                 return
             hit_product = bool(
                 picker.Pick(pixel[0],pixel[1],0,self.plotter.renderer)
-                and same_vtk_object(picker.GetActor(),self._pose_actor)
+                and same_vtk_object(picker.GetActor(),target)
             )
             if not hit_product:
                 self._last_surface_click=None
@@ -12540,7 +12580,7 @@ class ProductViewer(QWidget):
                     self.surface_background_clicked.emit()
                 return
             panel = getattr(self, "reference_plane", None)
-            patch_id=surface_click_patch(self.patch_labels,picker.GetCellId())
+            patch_id = isolated if isolated is not None else surface_click_patch(self.patch_labels,picker.GetCellId())
             if patch_id is None:
                 self._last_surface_click=None
                 return
@@ -12564,7 +12604,7 @@ class ProductViewer(QWidget):
                 self._last_surface_click=None
                 self.surface_reclicked.emit(patch_id)
             else:
-                self.set_selected_patch(patch_id)
+                self.set_selected_patch(patch_id, isolate=isolated is not None)
                 self._last_surface_click=(patch_id,now,position)
                 self.patch_selected.emit(patch_id)
         except Exception as exc:
@@ -12573,12 +12613,9 @@ class ProductViewer(QWidget):
 
     def select_surface_patch(self, patch_id):
         """
-        Compatibility interface for MainWindow.
-
-        Select and highlight a surface patch while
-        preserving the current 3D camera position.
+        Isolate the list selection without changing the camera or CAD mesh.
         """
-        self.set_selected_patch(patch_id)
+        self.set_selected_patch(patch_id, isolate=True)
 
     def get_surface_patch_ids(self):
         """Return all available surface patch IDs."""
@@ -15170,8 +15207,9 @@ class ProductViewer(QWidget):
         self._add_pose_coordinate_frames()
         if getattr(self, "reference_plane", None) is not None:
             self.reference_plane.sync()
-            if self.display_mode == "patches" and self.reference_plane.active:
-                self._refresh_surface_picker_colors()
+        if self.display_mode == "patches" and (self._isolated_patch_id is not None
+                or getattr(getattr(self, "reference_plane", None), "active", False)):
+            self._refresh_surface_picker_colors()
 
         self._add_hole_candidate_overlay()
 

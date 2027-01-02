@@ -118,7 +118,7 @@ class RobotAssignment(TestCase):
         self.assertEqual(changed,{7,8,9})
         self.assertEqual(updated,{10:("robot3",)})
 
-    def _build_surface_18_row(self):
+    def _build_surface_18_row(self, adjacent=False):
         from PySide6.QtWidgets import QWidget
         w = self.w
         import trimesh
@@ -131,10 +131,24 @@ class RobotAssignment(TestCase):
         w.reference_plane.rules = {18:{"robot3":[(True,1.,0.,0.,0.)]}}
         w._effective_geometry_groups = lambda:dict(patches=[dict(
             patch_id=18,type="side_surface",surface_type="visible_side",group_id=4,reason="test")])
+        if adjacent:
+            w.current_mesh = trimesh.util.concatenate([w.current_mesh, w.current_mesh.copy().apply_translation([3,0,0])])
+            w.current_stage1_result["patch_labels"] = np.array([18,19])
+            w.current_stage2_result["face_status_labels"] = [1,1]
+            w.patch_inspection[19] = dict(w.patch_inspection[18])
+            w.painting_area_assignments[19] = ("robot1","robot3")
+            w._effective_geometry_groups = lambda:dict(patches=[dict(
+                patch_id=i,type="side_surface",surface_type="visible_side",group_id=4,reason="test")
+                for i in (18,19)])
         w.patch_inspection_panel = QWidget()
         self.addCleanup(w.patch_inspection_panel.close)
         w.patch_rows_layout = QVBoxLayout(w.patch_inspection_panel)
         w._select_patch_in_viewer = w._on_viewer_surface_reclicked = w._toggle_selected_surface = Mock()
+        if adjacent:
+            for name in ("_select_patch_in_viewer","_highlight_patch_row","_highlight_patch_rows",
+                         "_show_full_product_view","_on_viewer_background_clicked"):
+                setattr(w,name,getattr(MainWindow,name).__get__(w))
+        w._on_surface_owner_toggled = MainWindow._on_surface_owner_toggled.__get__(w)
         w._clear_patch_rows = MainWindow._clear_patch_rows.__get__(w)
         MainWindow._build_patch_rows(w)
         owner = w.patch_row_widgets[18]["owner"]
@@ -151,19 +165,20 @@ class RobotAssignment(TestCase):
         v.reference_plane = w.reference_plane
         v.patch_labels = w.current_stage1_result["patch_labels"]
         v.selected_patch_id = 18
+        v._selected_surface_group = v._isolated_patch_id = None
         v._surface_excluded_ids = set()
         v.current_mesh = w.current_mesh
         v.plotter = SimpleNamespace(renderer=vtkRenderer(), render=Mock())
         v._to_polydata = ProductViewer._to_polydata
         v._surface_selection_mesh = v._to_polydata(w.current_mesh)
-        v._surface_selection_mesh.cell_data["Surface Selection RGBA"] = np.zeros((1,4),np.uint8)
-        v._surface_selection_base_rgb = np.zeros((1,3),np.uint8)
+        v._surface_selection_mesh.cell_data["Surface Selection RGBA"] = np.zeros((len(v.patch_labels),4),np.uint8)
+        v._surface_selection_base_rgb = np.zeros((len(v.patch_labels),3),np.uint8)
         v._pose_actor = vtkActor()
         mapper = vtkPolyDataMapper()
         mapper.SetInputData(v._surface_selection_mesh)
         v._pose_actor.SetMapper(mapper)
         for name in ("_refresh_surface_picker_colors","_split_filtered_surface_colors",
-                     "set_surface_robot_assignments"):
+                     "select_surface_patch","set_selected_patch","set_surface_robot_assignments"):
             setattr(v,name,getattr(ProductViewer,name).__get__(v))
         w._refresh_area_display()
         self.app.processEvents()
@@ -232,3 +247,37 @@ class RobotAssignment(TestCase):
             rgb = ProductViewer._interactive_paint_rgb(v)
             np.testing.assert_array_equal(rgb,[[255,48,48]] if excluded else [[168,168,168]])
         v.finish_interactive_spray_path.assert_called_once()
+
+    def test_adjacent_rows_isolate_and_recolor_the_clicked_surface(self):
+        from vtkmodules.vtkRenderingCore import vtkActor
+        self._build_surface_18_row(adjacent=True)
+        self._configure_surface_viewer()
+        w, v = self.w, self.w.viewer
+        v._product_edge_actor = vtkActor()
+        v.reference_plane.actor = vtkActor()
+        rows = w.patch_row_widgets
+        for row in rows.values():
+            row["owner"].show()
+        self.app.processEvents()
+        rows[18]["select_button"].click()
+        self.assertEqual(v._isolated_patch_id,18)
+        box = rows[19]["owner"].boxes["robot3"]
+        QTest.mouseClick(box,Qt.LeftButton,pos=QPoint(7,box.height()//2))
+        self.assertEqual(v._isolated_patch_id,19)
+        self.assertEqual(w._highlighted_patch_row_ids,{19})
+        self.assertEqual(w.painting_area_assignments[19],("robot1",))
+        self.assertEqual(w.painting_area_assignments[18],("robot1","robot3"))
+        for actor in (v._pose_actor,v._product_edge_actor,v.reference_plane.actor):
+            self.assertFalse(actor.GetVisibility())
+        def colors():
+            data = v._filtered_surface_actor.GetMapper().GetInput()
+            self.assertEqual(data.GetNumberOfCells(),1)
+            self.assertGreaterEqual(data.GetBounds()[0],2.)
+            return data.cell_data["Assignment RGB"]
+        np.testing.assert_array_equal(colors(),[[75,168,255]])
+        rows[19]["owner"].boxes["robot1"].click()
+        np.testing.assert_array_equal(colors(),[[132,143,155]])
+        w._on_viewer_background_clicked()
+        self.assertIsNone(v._isolated_patch_id)
+        for actor in (v._pose_actor,v._product_edge_actor,v.reference_plane.actor):
+            self.assertTrue(actor.GetVisibility())

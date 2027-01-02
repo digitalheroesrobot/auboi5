@@ -2773,8 +2773,7 @@ class MainWindow(QMainWindow):
                 marker.setStyleSheet(f"color: {color}; font-size: 13px; font-weight: 600;")
             outer.addWidget(marker)
             owner_badge=SurfaceOwners(patch_id)
-            owner_badge.changed.connect(lambda pid,r,checked:
-                self._assign_selected_painting_area(r,remove=not checked,patch_id=pid))
+            owner_badge.changed.connect(self._on_surface_owner_toggled)
             owner_badge.hide()
             outer.addWidget(owner_badge)
 
@@ -3281,6 +3280,12 @@ class MainWindow(QMainWindow):
                   if state.get("inspected") and state.get("decision")==DECISION_NO_PAINT}
         self.viewer.set_surface_exclusions(excluded)
 
+    def _on_surface_owner_toggled(self, patch_id, robot, checked):
+        # Wait for the checkbox release before changing row focus or layout.
+        self._assign_selected_painting_area(robot, remove=not checked, patch_id=patch_id)
+        if self._painting_area_editable() and self.active_stage == STAGE_SURFACE_IDENTIFICATION:
+            self._select_patch_in_viewer(patch_id)
+
     def _select_patch_in_viewer(self, patch_id):
         if patch_id not in self.patch_inspection:
             return
@@ -3305,7 +3310,7 @@ class MainWindow(QMainWindow):
 
         self.status_bar.showMessage(
             f"SELECTED SURFACE {patch_id}  |  "
-            "INSPECT THE HIGHLIGHTED SURFACE"
+            "CLICK THE BACKGROUND TO SHOW ALL SURFACES"
         )
 
     def _on_patch_inspected_changed(self, patch_id, checked):
