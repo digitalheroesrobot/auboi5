@@ -15133,6 +15133,8 @@ class ProductViewer(QWidget):
         # -------------------------------------------------
         # Fixed World XYZ box and moving Product CAD frame.
         self._add_pose_coordinate_frames()
+        if getattr(self, "reference_plane", None) is not None:
+            self.reference_plane.sync()
 
         self._add_hole_candidate_overlay()
 

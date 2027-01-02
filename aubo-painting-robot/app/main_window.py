@@ -2167,6 +2167,10 @@ class MainWindow(QMainWindow):
         area_layout=QVBoxLayout(self.robot_area_controls)
         area_layout.setContentsMargins(0,0,0,0)
         area_layout.setSpacing(5)
+        from ui.reference_plane import ReferencePlane
+        self.reference_plane = ReferencePlane(self.viewer)
+        self.viewer.reference_plane = self.reference_plane
+        area_layout.addWidget(self.reference_plane)
         buttons=QHBoxLayout()
         self.robot_area_buttons=[]
         for i,(robot,color) in enumerate(ROBOT_AREA_COLORS.items(),1):
@@ -3620,6 +3624,7 @@ class MainWindow(QMainWindow):
         active=self.current_stage2_result is not None and self.active_stage==STAGE_SURFACE_IDENTIFICATION
         editable=active and self._painting_area_editable()
         self.robot_area_controls.setVisible(active)
+        self.reference_plane.set_active(active)
         if getattr(self,"_area_controls_state",None)!=(active,editable):
             self._area_controls_state=(active,editable)
             for widgets in self.patch_row_widgets.values():
@@ -4021,6 +4026,8 @@ class MainWindow(QMainWindow):
         )
 
     def _reset_downstream_results(self):
+        if hasattr(self, "reference_plane"):
+            self.reference_plane.clear()
         self._manual_atx_mesh=None
         self._atx_handoff=None
         self._conveyor_export_requested = False
