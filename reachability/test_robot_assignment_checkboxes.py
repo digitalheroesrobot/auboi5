@@ -281,3 +281,66 @@ class RobotAssignment(TestCase):
         self.assertIsNone(v._isolated_patch_id)
         for actor in (v._pose_actor,v._product_edge_actor,v.reference_plane.actor):
             self.assertTrue(actor.GetVisibility())
+
+    def test_first_viewer_pick_isolates_row_and_tracks_owner_changes(self):
+        from PySide6.QtWidgets import QPushButton, QWidget
+        from ui.standard_surface_picker import SurfaceClickObserver
+
+        self._build_surface_18_row(adjacent=True)
+        self._configure_surface_viewer()
+        w, v = self.w, self.w.viewer
+        w.patch_scroll = Mock()
+        w._expand_patch_inspection_section = Mock()
+        w.show_all_surfaces_button = QPushButton()
+        self.addCleanup(w.show_all_surfaces_button.close)
+        w.show_all_surfaces_button.clicked.connect(lambda: MainWindow._reset_surface_view(w))
+        w.area_overview.filter_changed.connect(lambda: MainWindow._on_area_filter_changed(w))
+        rows = w.patch_row_widgets
+        for row in rows.values():
+            row["owner"].show()
+        v.set_selected_patch(None)
+        v.isVisible = lambda: True
+        v._interactive_spray_active = v._hook_pick_active = False
+        v._patch_cell_picker = Mock()
+        v._patch_cell_picker.GetActor.return_value = v._pose_actor
+        v._patch_cell_picker.GetCellId.return_value = 1
+        v.plotter.iren = Mock()
+        v.plotter.iren.interactor.GetRenderWindow.return_value.GetSize.return_value = (320,240)
+        v.patch_selected = SimpleNamespace(emit=MainWindow._on_viewer_patch_selected.__get__(w))
+        v.surface_background_clicked = SimpleNamespace(emit=w._on_viewer_background_clicked)
+        widget = v.plotter.interactor = QWidget()
+        widget.resize(320,240)
+        widget.show()
+        self.addCleanup(widget.close)
+        observer = SurfaceClickObserver(widget,ProductViewer._on_surface_picker_click.__get__(v),
+                                        with_modifiers=True)
+        self.addCleanup(observer.close)
+
+        def click(hit):
+            v._patch_cell_picker.Pick.return_value = hit
+            QTest.mouseClick(widget,Qt.LeftButton,pos=QPoint(50,70))
+            self.app.processEvents()
+
+        click(True)
+        self.assertEqual(v._isolated_patch_id,19)
+        self.assertFalse(v._pose_actor.GetVisibility())
+        self.assertTrue(rows[18]["row"].isHidden())
+        self.assertFalse(rows[19]["row"].isHidden())
+        self.assertIn("1 of 2",w.area_overview.matches.text())
+        rows[19]["owner"].boxes["robot3"].click()
+        self.assertTrue(rows[18]["row"].isHidden())
+        self.assertTrue(w.show_all_surfaces_button.isVisible())
+        rgb = v._filtered_surface_actor.GetMapper().GetInput().cell_data["Assignment RGB"]
+        np.testing.assert_array_equal(rgb,[[75,168,255]])
+        self.assertEqual(w.painting_area_assignments[18],("robot1","robot3"))
+        click(False)
+        self.assertTrue(all(not item["row"].isHidden() for item in rows.values()))
+        self.assertIsNone(v._isolated_patch_id)
+        self.assertTrue(v._pose_actor.GetVisibility())
+        w.area_overview.search.setText("19")
+        click(True)
+        self.assertEqual(v._isolated_patch_id,19)
+        w.show_all_surfaces_button.click()
+        self.assertTrue(all(not item["row"].isHidden() for item in rows.values()))
+        self.assertIsNone(v._isolated_patch_id)
+        self.assertEqual(w.area_overview.search.text(),"")

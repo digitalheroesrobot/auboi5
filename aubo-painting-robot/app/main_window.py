@@ -624,6 +624,7 @@ class MainWindow(QMainWindow):
         self.painting_area_assignments = {}
         self._f6_plan = None
         self._f6_history = []
+        self._picked_surface_id = None
         self.patch_row_widgets = {}
         self.selected_patch_id = None
 
@@ -2191,7 +2192,7 @@ class MainWindow(QMainWindow):
         self.robot_area_buttons.append(clear_button)
         from ui.robot_assignments import AssignmentOverview
         self.area_overview=AssignmentOverview()
-        self.area_overview.filter_changed.connect(self._filter_area_rows)
+        self.area_overview.filter_changed.connect(self._on_area_filter_changed)
         area_layout.addWidget(self.area_overview)
         patch_layout.addWidget(self.robot_area_controls)
         self.robot_area_controls.hide()
@@ -2226,6 +2227,10 @@ class MainWindow(QMainWindow):
         # ----------------------------------------------------
         # PATCH LIST
         # ----------------------------------------------------
+        self.show_all_surfaces_button = QPushButton("Show all surfaces")
+        self.show_all_surfaces_button.clicked.connect(self._reset_surface_view)
+        self.show_all_surfaces_button.hide()
+        patch_layout.addWidget(self.show_all_surfaces_button)
         self.patch_scroll = QScrollArea()
         self.patch_scroll.setWidgetResizable(True)
         self.patch_scroll.setMinimumHeight(320)
@@ -3184,6 +3189,12 @@ class MainWindow(QMainWindow):
 
         self._highlighted_patch_row_ids=selected_ids
         self._highlighted_patch_row_id=primary if primary in selected_ids else None
+        picked = getattr(self, "_picked_surface_id", None)
+        if picked is not None and selected_ids != {picked}:
+            self._picked_surface_id = None
+            self._filter_area_rows()
+        if hasattr(self, "show_all_surfaces_button"):
+            self.show_all_surfaces_button.setVisible(bool(selected_ids))
         self._refresh_area_buttons()
         if scroll and primary in selected_ids:
             if self.patch_row_widgets[primary]["row"].isHidden():
@@ -3196,6 +3207,20 @@ class MainWindow(QMainWindow):
                 0,
                 24,
             )
+
+    def _reset_surface_view(self):
+        """Clear explicit search filters as well as the temporary pick."""
+        from PySide6.QtCore import QSignalBlocker
+        with QSignalBlocker(self.area_overview):
+            self.area_overview.scope.setCurrentIndex(0)
+            self.area_overview.search.clear()
+        self._show_full_product_view()
+
+    def _on_area_filter_changed(self):
+        if getattr(self, "_picked_surface_id", None) is not None:
+            self._show_full_product_view()
+        else:
+            self._filter_area_rows()
 
     def _on_viewer_background_clicked(self):
         """Restore the full CAD view when a click misses the product surface."""
@@ -3231,7 +3256,8 @@ class MainWindow(QMainWindow):
             return
 
         self.selected_patch_id = None
-
+        self._picked_surface_id = None
+        self._filter_area_rows()
         self._highlight_patch_rows((),scroll=False)
 
         self.status_bar.showMessage(
@@ -3244,10 +3270,12 @@ class MainWindow(QMainWindow):
             return
 
         self.selected_patch_id = int(patch_id)
+        self._picked_surface_id = self.selected_patch_id
+        self._filter_area_rows()
         self._highlight_patch_row(self.selected_patch_id, scroll=True)
         self.status_bar.showMessage(
             f"SELECTED SURFACE {self.selected_patch_id}  |  "
-            "3D SURFACE AND PATCH LIST SYNCHRONIZED"
+            "CLICK THE BACKGROUND TO RESTORE THE LIST"
         )
 
     def _on_viewer_surface_reclicked(self,patch_id):
@@ -3713,15 +3741,24 @@ class MainWindow(QMainWindow):
                 if pid in self.patch_row_widgets and not self.patch_row_widgets[pid]["row"].isHidden()}
 
     def _filter_area_rows(self):
+        from core.painting_geometry import assigned_robots
+        picked = getattr(self, "_picked_surface_id", None)
         active=self.current_stage2_result is not None and self.active_stage==STAGE_SURFACE_IDENTIFICATION
         visible_ids=set()
+        # Use the same membership snapshot as the route planner. Filtering rows
+        # must never remove other surfaces from the assignment data.
+        owners = {pid:assigned_robots(members) for pid,members in self.painting_area_assignments.items()
+                  if pid in self.patch_row_widgets and self.patch_row_widgets[pid]["owner"].eligible}
         pending = self._partial_areas() if hasattr(self, "_partial_areas") else set()
         for pid,widgets in self.patch_row_widgets.items():
             owner=widgets["owner"]
             method=widgets["method"]
             label=method.currentText() if method is not None else widgets["type_marker"].text()
-            robots = () if pid in pending and self.area_overview.scope.currentData()=="unassigned" else owner.robots
-            visible=not active or self.area_overview.accepts(pid,label,owner.eligible,robots)
+            robots = () if pid in pending and self.area_overview.scope.currentData()=="unassigned" else owners.get(pid, ())
+            if picked is not None:
+                visible = pid == picked
+            else:
+                visible = not active or self.area_overview.accepts(pid,label,owner.eligible,robots)
             widgets["row"].setVisible(visible)
             if visible:
                 visible_ids.add(pid)
@@ -3729,8 +3766,6 @@ class MainWindow(QMainWindow):
         if active:
             filtered=(self.area_overview.scope.currentData()!="all" or
                       bool(self.area_overview.search.text().strip()))
-            owners={pid:w["owner"].robots for pid,w in self.patch_row_widgets.items()
-                    if w["owner"].eligible and w["owner"].robots}
             if hasattr(self, "reference_plane"):
                 self.reference_plane.scope = self.area_overview.scope.currentData()
             self.viewer.set_surface_robot_assignments(owners,visible_ids if filtered else None)
@@ -3766,7 +3801,7 @@ class MainWindow(QMainWindow):
                 owner=widgets["owner"]
                 owner.setVisible(active)
                 owner.setEnabled(editable and owner.eligible)
-                if not active:
+                if not active and getattr(self, "_picked_surface_id", None) is None:
                     widgets["row"].show()
         enabled=editable and bool(self._visible_area_selection())
         for button in self.robot_area_buttons:
@@ -4182,6 +4217,7 @@ class MainWindow(QMainWindow):
         self.painting_area_assignments = {}
         self._f6_plan = None
         self._f6_history = []
+        self._picked_surface_id = None
         self.patch_row_widgets = {}
         self.selected_patch_id = None
 
@@ -4671,6 +4707,9 @@ class MainWindow(QMainWindow):
         if record_history and stage_index != previous_stage:
             self._workflow_stage_history.append(previous_stage)
 
+        if previous_stage != stage_index and getattr(self, "_picked_surface_id", None) is not None:
+            self._picked_surface_id = None
+            self._filter_area_rows()
         # Moving to planning must never modify or persist robot ownership.
         self.active_stage = stage_index
         if stage_index == STAGE_SURFACE_IDENTIFICATION and self.current_stage2_result is not None:

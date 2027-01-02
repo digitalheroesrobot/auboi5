@@ -12604,7 +12604,7 @@ class ProductViewer(QWidget):
                 self._last_surface_click=None
                 self.surface_reclicked.emit(patch_id)
             else:
-                self.set_selected_patch(patch_id, isolate=isolated is not None)
+                self.set_selected_patch(patch_id, isolate=True)
                 self._last_surface_click=(patch_id,now,position)
                 self.patch_selected.emit(patch_id)
         except Exception as exc:
