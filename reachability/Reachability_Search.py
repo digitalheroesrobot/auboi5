@@ -349,13 +349,13 @@ def candidate_poses(
     orientation_step_deg=15.0
 ):
     """
-    1단계:
-        위치를 고정하고 TCP local Z축 방향을 유지하면서
-        TCP local Z축 주위로 자세를 회전하여 탐색한다.
+    Stage 1
+        Keep the position and local TCP Z-axis direction fixed.
+        Search orientations by rotating about the local TCP Z axis.
 
-    2단계:
-        1단계에서 해를 찾지 못한 경우 사용할
-        기존 XYZ 위치 오프셋 + TCP local Z축 회전 후보를 생성한다.
+    Stage 2
+        If stage 1 finds no solution, use candidates that combine
+        the existing XYZ position offsets with local TCP Z rotations.
     """
 
     base_q = (
@@ -379,7 +379,7 @@ def candidate_poses(
             "orientation_step_deg must be greater than zero"
         )
 
-    # TCP local Z축 주위 회전각 생성
+    # Generate rotation angles about the local TCP Z axis.
     spin_angles = [0.0]
 
     n_angles = int(math.floor(angle_range / angle_step))
@@ -404,8 +404,8 @@ def candidate_poses(
             math.cos(phi / 2.0)
         )
 
-        # 반드시 오른쪽 곱:
-        # TCP local Z축 주위 회전
+        # Post-multiply the rotation matrix
+        # to rotate about the local TCP Z axis.
         q = quaternion_multiply(base_q, dq)
 
         q = normalize_quaternion(*q)
@@ -419,7 +419,7 @@ def candidate_poses(
         )
 
     # -------------------------------------------------
-    # 1단계 후보: 위치 고정, TCP Z축 방향 유지
+    # Stage 1 candidates preserve position and the TCP Z-axis direction.
     # -------------------------------------------------
 
     stage1 = []
@@ -438,7 +438,7 @@ def candidate_poses(
         )
 
     # -------------------------------------------------
-    # 2단계 후보: 기존 XYZ 위치 탐색 + 자세 회전
+    # Stage 2 candidates combine the existing XYZ search with orientation changes.
     # -------------------------------------------------
 
     stage2 = []
@@ -1182,7 +1182,7 @@ class SequentialPathBuilder(Node):
                 )
 
                                 # =============================================
-                # 후보점 생성: 1단계와 2단계로 분리
+                # Generate separate candidate sets for the two search stages.
                 # =============================================
 
                 stage1, stage2 = candidate_poses(
@@ -1195,8 +1195,8 @@ class SequentialPathBuilder(Node):
                 )
 
                 # =============================================
-                # 1단계: 위치 고정 + TCP local Z축 회전
-                # 2단계: 기존 위치 이동 + TCP local Z축 회전
+                # Stage 1 rotates about the local TCP Z axis at a fixed position.
+                # Stage 2 adds position offsets to the local TCP Z rotations.
                 # =============================================
 
                 search_stages = [
@@ -1208,7 +1208,7 @@ class SequentialPathBuilder(Node):
 
                 for stage_name, candidates in search_stages:
 
-                    # 1단계 성공 시 2단계 실행하지 않음
+                    # Skip stage 2 if stage 1 succeeds.
                     if accepted:
                         break
 
@@ -1232,7 +1232,7 @@ class SequentialPathBuilder(Node):
                         candidate_index += 1
 
                         # -------------------------------------
-                        # 1. IK 계산
+                        # 1. Compute inverse kinematics.
                         # -------------------------------------
 
                         solution, ik_status = self.solve_ik(
@@ -1248,7 +1248,7 @@ class SequentialPathBuilder(Node):
                             continue
 
                         # -------------------------------------
-                        # 2. IK 결과를 현재 상태에 반영
+                        # 2. Apply the IK solution to the current state.
                         # -------------------------------------
 
                         goal_state = copy.deepcopy(
@@ -1278,7 +1278,7 @@ class SequentialPathBuilder(Node):
                             continue
 
                         # -------------------------------------
-                        # 3. 목표 관절 상태 충돌검사
+                        # 3. Check the target joint state for collisions.
                         # -------------------------------------
 
                         valid_goal, _ = self.state_valid(
@@ -1294,7 +1294,7 @@ class SequentialPathBuilder(Node):
                             continue
 
                         # -------------------------------------
-                        # 4. 현재 상태에서 목표 상태까지 계획
+                        # 4. Plan from the current state to the target state.
                         # -------------------------------------
 
                         trajectory, plan_status = (
@@ -1310,7 +1310,7 @@ class SequentialPathBuilder(Node):
                             continue
 
                         # -------------------------------------
-                        # 5. 계획된 경로의 중간 상태 충돌검사
+                        # 5. Check intermediate states along the planned path for collisions.
                         # -------------------------------------
 
                         path_ok, checked, path_status = (
@@ -1326,7 +1326,7 @@ class SequentialPathBuilder(Node):
                             continue
 
                         # -------------------------------------
-                        # 6. 모든 검사 성공
+                        # 6. All checks passed.
                         # -------------------------------------
 
                         accepted = True
@@ -1359,11 +1359,11 @@ class SequentialPathBuilder(Node):
 
                         break
 
-                    # 각 단계의 후보 탐색 종료
+                    # End the candidate search for this stage.
                     if stop_requested:
                         break
 
-                # 두 단계의 후보 탐색 종료
+                # End the two-stage search.
                 if stop_requested:
                     self.get_logger().warning(
                         f"Stop requested during waypoint {global_waypoint}; "
