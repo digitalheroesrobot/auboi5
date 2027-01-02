@@ -17,6 +17,7 @@ from app.main_window import (MainWindow, SurfaceSelectionRow, DECISION_PAINT,
     STAGE_SURFACE_IDENTIFICATION, STAGE_SPRAY_TRAJECTORY, STAGE_SPRAY_SIMULATION)
 from core.painting_geometry import assign_robot_area
 from ui.robot_assignments import SurfaceOwners, AssignmentOverview
+from ui.viewer_3d import ProductViewer
 
 
 class RobotAssignment(TestCase):
@@ -51,7 +52,7 @@ class RobotAssignment(TestCase):
             _painting_area_storage=lambda:(self.path,"mesh"), _all_patches_inspected=lambda:True,
             patch_progress_label=QLabel(),status_bar=Mock(),_refresh_workflow_ui=Mock(),
             _show_surface_identification_summary=Mock(),_refresh_stage2_action_visibility=Mock())
-        for name in ("_assign_selected_painting_area","_painting_area_editable","_planning_regions",
+        for name in ("_commit_area_assignments","_assign_selected_painting_area","_painting_area_editable","_planning_regions",
                      "_eligible_painting_areas","_robot_paintable_mask","_save_painting_areas",
                      "_refresh_patch_progress","_refresh_area_display","_filter_area_rows",
                      "_partial_areas","_refresh_area_buttons","_sync_painting_area_completion",
@@ -96,6 +97,20 @@ class RobotAssignment(TestCase):
         w.selected_robot="robot1"
         self.assertFalse(w._planning_regions()[-1].any())
 
+    def test_whole_and_split_colors_match_for_all_memberships(self):
+        from core.painting_geometry import robot_area_color, robot_area_colors
+        from core.plane_regions import display_regions
+
+        robots = ("robot1", "robot2", "robot3")
+        for bits in range(8):
+            members = tuple(r for i, r in enumerate(robots) if bits & (1 << i))
+            owners = {7: members}
+            expected = list(bytes.fromhex(robot_area_color(members)[1:]))
+            np.testing.assert_array_equal(robot_area_colors([7], owners), [expected])
+            *_, rgb = display_regions(self.w.current_mesh, [7], owners, {}, 7,
+                                      (1., 0., 0., 0.), None, "all", set())
+            np.testing.assert_array_equal(rgb, [expected, expected])
+
     def test_linked_siblings_in_any_order(self):
         catalogue=dict(patches=[dict(patch_id=i,attached_to=7) for i in (8,9)])
         owners={p:("robot3",) for p in (7,8,9,10)}
@@ -103,11 +118,8 @@ class RobotAssignment(TestCase):
         self.assertEqual(changed,{7,8,9})
         self.assertEqual(updated,{10:("robot3",)})
 
-    def test_surface_18_shared_focus_and_route_entry(self):
+    def _build_surface_18_row(self):
         from PySide6.QtWidgets import QWidget
-        from vtkmodules.vtkRenderingCore import vtkActor, vtkPolyDataMapper, vtkRenderer
-        from ui.viewer_3d import ProductViewer
-        from core.painting_geometry import robot_area_colors
         w = self.w
         import trimesh
         w.current_mesh = trimesh.Trimesh(w.current_mesh.vertices,w.current_mesh.faces,process=False)
@@ -128,7 +140,12 @@ class RobotAssignment(TestCase):
         owner = w.patch_row_widgets[18]["owner"]
         owner.show()
 
-        # Exercise the production VTK color arrays without an OpenGL window.
+        return owner
+
+    def _configure_surface_viewer(self):
+        """Exercise the production VTK color arrays without an OpenGL window."""
+        from vtkmodules.vtkRenderingCore import vtkActor, vtkPolyDataMapper, vtkRenderer
+        w = self.w
         v = w.viewer
         v.display_mode = "patches"
         v.reference_plane = w.reference_plane
@@ -150,22 +167,9 @@ class RobotAssignment(TestCase):
             setattr(v,name,getattr(ProductViewer,name).__get__(v))
         w._refresh_area_display()
         self.app.processEvents()
-        def focused_colors():
-            return v._filtered_surface_actor.GetMapper().GetInput().cell_data["Assignment RGB"]
-        np.testing.assert_array_equal(focused_colors(),robot_area_colors([18],w.painting_area_assignments))
-        box = owner.boxes["robot3"]
-        self.assertTrue(box.isChecked())
-        QTest.mouseClick(box,Qt.LeftButton,pos=QPoint(7,box.height()//2))
-        self.assertFalse(box.isChecked())
-        self.assertTrue(owner.boxes["robot1"].isChecked())
-        self.assertEqual(json.loads(self.path.read_text())["assignments"],{"18":["robot1"]})
-        self.assertEqual(v._surface_robot_assignments,{18:("robot1",)})
-        self.assertFalse(w.reference_plane.rules)
-        np.testing.assert_array_equal(focused_colors(),robot_area_colors([18],{18:("robot1",)}))
-        v.reference_plane.active = False
-        v._refresh_surface_picker_colors()
-        np.testing.assert_array_equal(v._surface_selection_mesh.cell_data["Surface Selection RGBA"][:,:3],
-                                      robot_area_colors([18],{18:("robot1",)}))
+
+    def _configure_route_viewer(self):
+        w, v = self.w, self.w.viewer
         w._source_unit_ready = lambda:True
         w._get_current_spray_parameters = lambda:dict(standoff_mm=100.,coating_process={},
             sprayer_profile=dict(spray_cone_angle_deg=45.,overlap_percent=10.))
@@ -192,6 +196,31 @@ class RobotAssignment(TestCase):
             setattr(v,name,Mock())
         v._interactive_spray_active = False
         v.finish_interactive_spray_path = Mock(side_effect=lambda:setattr(v,"_interactive_spray_active",False))
+
+    def test_surface_18_shared_focus_and_route_entry(self):
+        from core.painting_geometry import robot_area_colors
+        owner = self._build_surface_18_row()
+        self._configure_surface_viewer()
+        w, v = self.w, self.w.viewer
+
+        def focused_colors():
+            return v._filtered_surface_actor.GetMapper().GetInput().cell_data["Assignment RGB"]
+        np.testing.assert_array_equal(focused_colors(),robot_area_colors([18],w.painting_area_assignments))
+        box = owner.boxes["robot3"]
+        self.assertTrue(box.isChecked())
+        QTest.mouseClick(box,Qt.LeftButton,pos=QPoint(7,box.height()//2))
+        self.assertFalse(box.isChecked())
+        self.assertTrue(owner.boxes["robot1"].isChecked())
+        self.assertEqual(json.loads(self.path.read_text())["assignments"],{"18":["robot1"]})
+        self.assertEqual(v._surface_robot_assignments,{18:("robot1",)})
+        self.assertFalse(w.reference_plane.rules)
+        np.testing.assert_array_equal(focused_colors(),robot_area_colors([18],{18:("robot1",)}))
+        v.reference_plane.active = False
+        v._refresh_surface_picker_colors()
+        np.testing.assert_array_equal(v._surface_selection_mesh.cell_data["Surface Selection RGBA"][:,:3],
+                                      robot_area_colors([18],{18:("robot1",)}))
+
+        self._configure_route_viewer()
         for robot,excluded in (("robot1",False),("robot3",True)):
             w.active_stage = STAGE_SURFACE_IDENTIFICATION
             w.selected_robot = robot

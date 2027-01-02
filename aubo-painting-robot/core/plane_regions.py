@@ -1,6 +1,7 @@
 """Half-space selections in original CAD units. Never mutate the source mesh."""
 import numpy as np
-from core.painting_geometry import ROBOT_AREA_COLORS, assigned_robots
+from core.painting_geometry import (ROBOT_BITS, ROBOT_PALETTE,
+                                    SURFACE_EXCLUDED_RGB, assign_robot_area, assigned_robots)
 
 
 def plane_equation(axis, sign, width_mm, mm_per_unit):
@@ -175,9 +176,30 @@ def edit(vertices, faces, labels, owners, rules, ids, robot, remove, plane):
     return result, updated, changed
 
 
+def assign_regions(owners, rules, selected, eligible, catalogue, robot, *,
+                   remove, plane, sides, mesh, labels):
+    """Return a consistent ownership and plane-rule snapshot without changing the inputs."""
+    updated, changed = assign_robot_area(owners, selected, eligible, catalogue, robot, remove=remove)
+    scoped = changed & sides
+    if remove and plane is None:
+        # Whole-surface removal also drops this robot's cuts on linked features.
+        return updated, restore(rules, updated), changed
+    if not scoped or (plane is None and not rules):
+        return updated, rules, changed
+
+    partial, rules, affected = edit(
+        np.asarray(mesh.vertices), np.asarray(mesh.faces), np.asarray(labels),
+        owners, rules, scoped, robot, remove, plane)
+    for pid in scoped:
+        if pid in partial:
+            updated[pid] = partial[pid]
+        else:
+            updated.pop(pid, None)
+    return updated, rules, (changed - scoped) | affected
+
+
 def display_regions(mesh, labels, owners, rules, focus, plane, visible, scope, excluded, side_ids=None):
     """Compute a non-pickable opaque subset over the original selectable CAD."""
-    from core.painting_geometry import robot_area_color, SURFACE_EXCLUDED_RGB
     side = (np.ones(len(labels), bool) if side_ids is None
             else np.isin(labels, list(side_ids)))
     cuts = planes(rules)
@@ -187,12 +209,11 @@ def display_regions(mesh, labels, owners, rules, focus, plane, visible, scope, e
     ids = np.asarray(labels)[parent]
     mask = np.ones(len(f), bool) if visible is None else np.isin(ids, list(visible))
     bits = np.zeros(len(f), np.uint8)
-    robots = list(ROBOT_AREA_COLORS)
-    for i, robot in enumerate(robots):
+    for robot, bit in ROBOT_BITS.items():
         own = np.isin(ids, [pid for pid, who in owners.items() if robot in assigned_robots(who)])
-        bits[restrict(own, v, f, ids, rules, robot)] |= 1 << i
-    if scope in robots:
-        mask &= (bits & (1 << robots.index(scope))) != 0
+        bits[restrict(own, v, f, ids, rules, robot)] |= bit
+    if scope in ROBOT_BITS:
+        mask &= (bits & ROBOT_BITS[scope]) != 0
     elif scope == 'shared':
         mask &= (bits & (bits-1)) != 0
     elif scope == 'unassigned':
@@ -203,11 +224,7 @@ def display_regions(mesh, labels, owners, rules, focus, plane, visible, scope, e
             mask &= ~side[parent] | (distance(v[f].mean(axis=1), plane) >= -1e-9)
     # Focus and filtering decide visibility only. Keep the ownership of each
     # refined cell visible, including unassigned portions of a split patch.
-    palette = []
-    for code in range(8):
-        color = robot_area_color([r for i,r in enumerate(robots) if code & (1 << i)])
-        palette.append([int(color[i:i+2],16) for i in (1,3,5)])
-    rgb = np.asarray(palette, np.uint8)[bits]
+    rgb = ROBOT_PALETTE[bits]
     rgb[np.isin(ids, list(excluded))] = SURFACE_EXCLUDED_RGB
     return v, f, parent, mask, rgb
 

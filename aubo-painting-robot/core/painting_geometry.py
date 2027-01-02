@@ -513,16 +513,25 @@ def robot_area_color(value):
     return SHARED_AREA_COLORS.get(robots, "#848F9B")
 
 
+# The same membership bits drive whole-patch and split-cell display.
+ROBOT_BITS = {name: 1 << i for i, name in enumerate(ROBOT_AREA_COLORS)}
+ROBOT_PALETTE = np.array([
+    list(bytes.fromhex(robot_area_color([r for r, bit in ROBOT_BITS.items() if code & bit])[1:]))
+    for code in range(1 << len(ROBOT_BITS))
+], dtype=np.uint8)
+ROBOT_PALETTE.setflags(write=False)
+
+
 def robot_area_colors(labels, assignments):
     labels = np.asarray(labels)
-    colors = np.tile(np.array([132, 143, 155], dtype=np.uint8), (len(labels), 1))
-    by_membership = {}
+    bits = np.zeros(len(labels), dtype=np.uint8)
+    by_membership = defaultdict(list)
     for pid, value in assignments.items():
-        by_membership.setdefault(assigned_robots(value), []).append(int(pid))
-    for robots, ids in by_membership.items():
-        color = robot_area_color(robots)
-        colors[np.isin(labels, ids)] = [int(color[i:i+2], 16) for i in (1, 3, 5)]
-    return colors
+        code = sum(ROBOT_BITS[r] for r in assigned_robots(value))
+        by_membership[code].append(int(pid))
+    for code, ids in by_membership.items():
+        bits[np.isin(labels, ids)] = code
+    return ROBOT_PALETTE[bits]
 
 
 def patch_view_colors(base, labels, focused, excluded, owners, visible_ids):
@@ -575,27 +584,34 @@ def surface_ownership(catalogue):
     return sides, whole
 
 
-def assign_robot_area(assignments, selected, eligible, catalogue, robot, *, remove=False):
-    """Change one robot without removing others. Linked small holes follow their flange."""
-    if robot is not None and robot not in ROBOT_AREA_COLORS:
-        raise ValueError("Unknown painting robot.")
-    eligible, selected = set(map(int, eligible)), set(map(int, selected))
-    pairs = [(int(p["patch_id"]), int(p["attached_to"])) for p in catalogue.get("patches", [])
-             if p.get("attached_to") is not None]
-    # Close the selection over linked surfaces, not unrelated members of a group.
+def _linked_surfaces(selected, catalogue):
+    """Include the parent and all siblings regardless of catalogue order."""
     links = defaultdict(set)
-    for child, parent in pairs:
+    for patch in catalogue.get("patches", ()):
+        if patch.get("attached_to") is None:
+            continue
+        child, parent = int(patch["patch_id"]), int(patch["attached_to"])
         links[parent].add(child)
         links[child].add(parent)
-    pending = list(selected)
+    result = set(map(int, selected))
+    pending = list(result)
     while pending:
-        for linked in links[pending.pop()] - selected:
-            selected.add(linked)
-            pending.append(linked)
+        new = links[pending.pop()] - result
+        result.update(new)
+        pending.extend(new)
+    return result
+
+
+def assign_robot_area(assignments, selected, eligible, catalogue, robot, *, remove=False):
+    """Transfer whole features or edit one membership on a shareable surface."""
+    if robot is not None and robot not in ROBOT_AREA_COLORS:
+        raise ValueError("Unknown painting robot.")
+    eligible = set(map(int, eligible))
+    selected = _linked_surfaces(selected, catalogue) & eligible
     updated = {int(p): assigned_robots(members) for p, members in assignments.items()
                if int(p) in eligible and assigned_robots(members)}
     _, whole = surface_ownership(catalogue)
-    for pid in selected & eligible:
+    for pid in selected:
         if robot is None:
             updated.pop(pid, None)
         elif remove:
@@ -608,7 +624,7 @@ def assign_robot_area(assignments, selected, eligible, catalogue, robot, *, remo
             updated[pid] = (robot,)
         else:
             updated[pid] = assigned_robots(updated.get(pid, ()) + (robot,))
-    return updated, selected & eligible
+    return updated, selected
 
 
 def complete_nearest_painting_areas(vertices, faces, labels, eligible, assignments, catalogue):

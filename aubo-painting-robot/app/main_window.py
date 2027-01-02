@@ -3515,77 +3515,69 @@ class MainWindow(QMainWindow):
                     or getattr(self.viewer,"_interactive_spray_stroke_input_poses",[]))
 
     def _assign_selected_painting_area(self, robot, *, remove=False, patch_id=None):
-        if self.current_stage2_result is None or self.active_stage!=STAGE_SURFACE_IDENTIFICATION:
+        if self.current_stage2_result is None or self.active_stage != STAGE_SURFACE_IDENTIFICATION:
             return
         if not self._painting_area_editable():
             self._refresh_area_display()
             QMessageBox.warning(self,"Assign Painting Area","Clear the current spray route before changing its robot assignments.")
             return
-        from core.painting_geometry import assign_robot_area, surface_ownership
-        selected={patch_id} if patch_id is not None else self._visible_area_selection()
+        from core.painting_geometry import surface_ownership
+        from core.plane_regions import assign_regions
+        selected = {patch_id} if patch_id is not None else self._visible_area_selection()
         catalogue = self._effective_geometry_groups()
         sides, whole = surface_ownership(catalogue)
-        updated,changed=assign_robot_area(self.painting_area_assignments,selected,
-            self._eligible_painting_areas(),catalogue,robot,remove=remove)
         panel = getattr(self, "reference_plane", None)
-        rules = getattr(panel, "rules", {})
+        previous_rules = getattr(panel, "rules", {})
         # A row checkbox represents membership across both halves. Only additions
         # and the separate plane editing controls operate on the active side.
         uncheck = patch_id is not None and remove
         if panel is not None and patch_id in sides and not uncheck:
             panel.follow_patch(patch_id)
         plane = panel.equation() if panel is not None and not uncheck else None
-        scoped = changed & sides
-        if uncheck:
-            # Keep assign_robot_area's removal authoritative. A plane edit starts
-            # from the previous memberships and is only needed for scoped edits.
-            from core.plane_regions import restore
-            rules = restore(rules, updated)
-        elif scoped and (plane is not None or rules):
-            from core.plane_regions import edit
-            partial, rules, affected = edit(
-                np.asarray(self.current_mesh.vertices), np.asarray(self.current_mesh.faces),
-                np.asarray(self.current_stage1_result["patch_labels"]), self.painting_area_assignments,
-                rules, scoped, robot, remove, plane)
-            for pid in scoped:
-                if pid in partial:
-                    updated[pid] = partial[pid]
-                else:
-                    updated.pop(pid, None)
-            changed = (changed - scoped) | affected
+        updated, rules, changed = assign_regions(
+            self.painting_area_assignments, previous_rules, selected, self._eligible_painting_areas(),
+            catalogue, robot, remove=remove, plane=plane, sides=sides,
+            mesh=self.current_mesh, labels=self.current_stage1_result["patch_labels"])
         if not changed:
             self._refresh_area_display()
             self.status_bar.showMessage("Select reviewed paintable surfaces on the chosen side." if plane
                                         else "Select reviewed paintable surfaces first.",8000)
             return
-        if updated==self.painting_area_assignments and rules == getattr(panel, "rules", {}):
+        if updated == self.painting_area_assignments and rules == previous_rules:
             self._refresh_area_display()
             self.status_bar.showMessage("The selected surfaces already have this assignment.",8000)
             return
-        if self._f6_plan and set(self._f6_plan["patches"]).intersection(changed):
-            from core.cell_plan import manual_override
-            self._f6_plan = manual_override(self._f6_plan,changed)
-        if panel is not None:
-            panel.rules = rules
-        self._side_seeds = {}
-        self.painting_area_assignments=updated
-        self._partial_area_cache=None
-        self.stage_completed[STAGE_SPRAY_TRAJECTORY]=False
-        self.stage_completed[STAGE_SPRAY_SIMULATION]=False
-        self.stage_completed[STAGE_SURFACE_IDENTIFICATION]=False
-        self._atx_handoff=None
-        self._manual_atx_mesh=None
-        self._save_painting_areas()
-        self._refresh_patch_progress()
-        self._refresh_workflow_ui()
-        self._show_surface_identification_summary()
-        action=f"ADDED TO {robot.upper()}" if robot else "ALL ROBOT ASSIGNMENTS CLEARED"
-        if remove:action=f"REMOVED FROM {robot.upper()}"
+        self._commit_area_assignments(updated, rules, changed)
+        if robot is None:
+            action = "ALL ROBOT ASSIGNMENTS CLEARED"
+        else:
+            verb = "REMOVED FROM" if remove else "ADDED TO"
+            action = f"{verb} {robot.upper()}"
         if changed & whole:
             action += f" · {len(changed & whole)} WHOLE"
         if plane and changed & sides:
             action += f" · {panel.side.currentText()} · {panel.overlap.value():g} mm overlap"
         self.status_bar.showMessage(f"{len(changed)} SURFACES · {action}",8000)
+
+    def _commit_area_assignments(self, updated, rules, changed):
+        """Invalidate dependent plans and publish a single ownership snapshot."""
+        if self._f6_plan and set(self._f6_plan["patches"]).intersection(changed):
+            from core.cell_plan import manual_override
+            self._f6_plan = manual_override(self._f6_plan,changed)
+        panel = getattr(self, "reference_plane", None)
+        if panel is not None:
+            panel.rules = rules
+        self._side_seeds = {}
+        self.painting_area_assignments = updated
+        self._partial_area_cache = None
+        self._atx_handoff = None
+        self._manual_atx_mesh = None
+        for stage in (STAGE_SURFACE_IDENTIFICATION, STAGE_SPRAY_TRAJECTORY, STAGE_SPRAY_SIMULATION):
+            self.stage_completed[stage] = False
+        self._save_painting_areas()
+        self._refresh_patch_progress()
+        self._refresh_workflow_ui()
+        self._show_surface_identification_summary()
 
     def _painting_area_storage(self):
         from core.painting_geometry import painting_area_fingerprint
