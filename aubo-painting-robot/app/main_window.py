@@ -2177,7 +2177,7 @@ class MainWindow(QMainWindow):
         for i,(robot,color) in enumerate(ROBOT_AREA_COLORS.items(),1):
             button=QPushButton(f"Robot {i}")
             button.setStyleSheet(f"QPushButton {{ color: {color}; border: 1px solid {color}; padding: 6px; font-weight: bold; }}")
-            button.setToolTip(f"Add selected surfaces to Robot {i}; keep all existing robot assignments.")
+            button.setToolTip(f"Assign to Robot {i}. Only Curved Surface can be shared. Other types transfer as a whole.")
             button.clicked.connect(lambda checked=False,r=robot:self._assign_selected_painting_area(r))
             buttons.addWidget(button)
             self.robot_area_buttons.append(button)
@@ -2725,6 +2725,9 @@ class MainWindow(QMainWindow):
 
         from core.painting_geometry import INSPECTION_TYPES as TYPES
         catalogue=self._effective_geometry_groups()
+        from core.painting_geometry import surface_ownership
+        if hasattr(self, "reference_plane"):
+            self.reference_plane.side_ids, _ = surface_ownership(catalogue)
         by_id={int(p["patch_id"]):p for p in catalogue.get("patches",[])}
         from ui.robot_assignments import SurfaceOwners
         for patch_id in sorted(self.patch_inspection,
@@ -3055,6 +3058,31 @@ class MainWindow(QMainWindow):
             self.status_bar.showMessage(f"GEOMETRY SURFACE METHOD RESTORE FAILED: {exc}",15000)
             return False
 
+    def _sync_plane_ownership(self):
+        """Apply effective method changes before reusing a stored mask or a robot plan."""
+        from core.painting_geometry import surface_ownership
+        from core.plane_regions import reconcile
+        catalogue = self._effective_geometry_groups()
+        panel = self.reference_plane
+        panel.side_ids, _ = surface_ownership(catalogue)
+        owners, rules, conflicts = reconcile(catalogue, self.painting_area_assignments, panel.rules)
+        if owners == self.painting_area_assignments and rules == panel.rules:
+            return False
+        self.painting_area_assignments = owners
+        panel.rules = rules
+        self._f6_plan = None
+        self._f6_history = []
+        self._atx_handoff = None
+        self._manual_atx_mesh = None
+        self._side_seeds = {}
+        self.stage_completed[STAGE_SURFACE_IDENTIFICATION] = False
+        if conflicts:
+            ids = ", ".join(map(str, sorted(conflicts)))
+            QMessageBox.warning(self, "Whole surface assignment",
+                f"Select one robot for these previously shared surfaces: {ids}. "
+                "They remain unassigned until a robot is chosen.")
+        return True
+
     def _persist_geometry_group_edits(self, changes, *, refresh_view=False):
         if not changes or not self.current_stage1_result:
             return
@@ -3068,6 +3096,10 @@ class MainWindow(QMainWindow):
             self.status_bar.showMessage(f"WARNING: GROUP EDIT SAVE FAILED: {exc}")
         if any("surface_type" in edit for edit in changes.values()):
             self._save_geometry_surface_methods()
+            if self.current_stage2_result is not None:
+                # Stage 2 checkpoints ownership separately on navigation.
+                self._sync_plane_ownership()
+                self._refresh_patch_progress()
         if refresh_view:
             self.viewer.update_painting_catalogue(self._effective_geometry_groups())
 
@@ -3105,6 +3137,8 @@ class MainWindow(QMainWindow):
             return
         focused=getattr(self,"_highlighted_patch_row_id",None)
         group_focused=len(getattr(self,"_highlighted_patch_row_ids",()))>1
+        if self.current_stage2_result is not None and self._sync_plane_ownership():
+            self._save_painting_areas()
         self._build_patch_rows()
         catalogue=self._effective_geometry_groups()
         self.viewer.update_painting_catalogue(catalogue)
@@ -3404,7 +3438,9 @@ class MainWindow(QMainWindow):
     def _painting_area_complete(self):
         from core.painting_geometry import painting_area_counts
         eligible=self._eligible_painting_areas()
-        return bool(eligible) and not self._partial_areas() and self._all_patches_inspected() and painting_area_counts(eligible,self.painting_area_assignments)["unassigned"]==0
+        partial = self._partial_areas() if getattr(self, "reference_plane", None) is not None else set()
+        return (bool(eligible) and not partial and self._all_patches_inspected()
+                and painting_area_counts(eligible,self.painting_area_assignments)["unassigned"]==0)
 
     def _sync_painting_area_completion(self):
         # Partial assignments are ready for planning, but not completed until
@@ -3421,8 +3457,10 @@ class MainWindow(QMainWindow):
         from core.plane_regions import planes, refine, restrict
         rules = self.reference_plane.rules
         mesh = self.current_mesh
-        vertices, faces, parent = refine(mesh.vertices, mesh.faces, planes(rules))
-        labels = np.asarray(self.current_stage1_result["patch_labels"], int)[parent]
+        labels = np.asarray(self.current_stage1_result["patch_labels"], int)
+        vertices, faces, parent = refine(mesh.vertices, mesh.faces, planes(rules),
+                                         splittable=np.isin(labels, list(rules)))
+        labels = labels[parent]
         allowed = np.asarray(self.current_stage2_result["face_status_labels"])[parent] == FACE_PAINTABLE_CANDIDATE
         if combined:
             allowed &= np.isin(labels, list(self._eligible_painting_areas()))
@@ -3475,19 +3513,28 @@ class MainWindow(QMainWindow):
         if not self._painting_area_editable():
             QMessageBox.warning(self,"Assign Painting Area","Clear the current spray route before changing its robot assignments.")
             return
-        from core.painting_geometry import assign_robot_area
+        from core.painting_geometry import assign_robot_area, surface_ownership
         selected={patch_id} if patch_id is not None else self._visible_area_selection()
+        catalogue = self._effective_geometry_groups()
+        sides, whole = surface_ownership(catalogue)
         updated,changed=assign_robot_area(self.painting_area_assignments,selected,
-            self._eligible_painting_areas(),self._effective_geometry_groups(),robot,remove=remove)
+            self._eligible_painting_areas(),catalogue,robot,remove=remove)
         panel = getattr(self, "reference_plane", None)
         rules = getattr(panel, "rules", {})
         plane = panel.equation() if panel is not None else None
-        if changed and (plane is not None or rules):
+        scoped = changed & sides
+        if scoped and (plane is not None or rules):
             from core.plane_regions import edit
-            updated, rules, changed = edit(
+            partial, rules, affected = edit(
                 np.asarray(self.current_mesh.vertices), np.asarray(self.current_mesh.faces),
                 np.asarray(self.current_stage1_result["patch_labels"]), self.painting_area_assignments,
-                rules, changed, robot, remove, plane)
+                rules, scoped, robot, remove, plane)
+            for pid in scoped:
+                if pid in partial:
+                    updated[pid] = partial[pid]
+                else:
+                    updated.pop(pid, None)
+            changed = (changed - scoped) | affected
         if not changed:
             self._refresh_area_display()
             self.status_bar.showMessage("Select reviewed paintable surfaces on the chosen side." if plane
@@ -3513,7 +3560,9 @@ class MainWindow(QMainWindow):
         self._show_surface_identification_summary()
         action=f"ADDED TO {robot.upper()}" if robot else "ALL ROBOT ASSIGNMENTS CLEARED"
         if remove:action=f"REMOVED FROM {robot.upper()}"
-        if plane:
+        if changed & whole:
+            action += f" · {len(changed & whole)} WHOLE"
+        if plane and changed & sides:
             action += f" · {panel.side.currentText()} · {panel.overlap.value():g} mm overlap"
         self.status_bar.showMessage(f"{len(changed)} SURFACES · {action}",8000)
 
@@ -3542,7 +3591,7 @@ class MainWindow(QMainWindow):
                 "schema_version":4,
                 "mesh_sha256":fingerprint,
                 "assignments":self.painting_area_assignments,
-                "plane_regions":self.reference_plane.rules,
+                "plane_regions":getattr(getattr(self, "reference_plane", None), "rules", {}),
                 "patch_inspection":patch_inspection,
                 "f6_plan":getattr(self,"_f6_plan",None),
                 "f6_history":getattr(self,"_f6_history",[]),
@@ -3608,12 +3657,16 @@ class MainWindow(QMainWindow):
                     if pid in self.patch_inspection and robots:
                         restored_assignments[pid]=robots
             from core.plane_regions import restore
-            self.reference_plane.rules = restore(data.get("plane_regions", {}), restored_assignments)
+            saved_rules = restore(data.get("plane_regions", {}), restored_assignments)
+            if saved_rules or hasattr(self, "reference_plane"):
+                self.reference_plane.rules = saved_rules
             self.painting_area_assignments=restored_assignments
             # A saved F6 plan references the old complete target set. Preserve
             # operator review and robot ownership, but force a fresh F6 plan.
             self._f6_plan=None if migrated else data.get("f6_plan")
             self._f6_history=[] if migrated else data.get("f6_history",[])
+            if hasattr(self, "reference_plane"):
+                self._sync_plane_ownership()
 
             if inspection_restored:
                 self._build_patch_rows()
@@ -3676,6 +3729,8 @@ class MainWindow(QMainWindow):
         for pid,widgets in self.patch_row_widgets.items():
             robots=assigned_robots(owners.get(pid)) if pid in eligible else ()
             widgets["owner"].refresh(pid in eligible,robots,editable)
+            if pid in eligible and hasattr(self, "reference_plane") and pid not in self.reference_plane.side_ids:
+                widgets["owner"].setToolTip("Whole surface. Selecting another robot transfers the entire feature.")
         self.area_overview.refresh(self.patch_row_widgets,eligible,owners)
         self._filter_area_rows()
 
@@ -7617,6 +7672,11 @@ class MainWindow(QMainWindow):
                     }
                     if surface_edits:
                         self._persist_geometry_group_edits(surface_edits,refresh_view=True)
+                        # A method change can remove cuts and change triangle indices.
+                        _, _, labels, allowed = self._planning_regions()
+                        target_allowed = independent_painting_targets(labels,allowed,self._effective_geometry_groups())
+                        if not set(dialog.selected()).issubset(set(labels[target_allowed])):
+                            raise ValueError("Surface ownership changed. Assign one robot in Surface Identification and reopen ATXX.")
                     mask=target_allowed & np.isin(labels,list(dialog.selected()))
                     return self._generate_atxx(atxx_mask=mask, bore_views=dialog.selected_hole_entry_views(),
                                                      opening_views=dialog.opening_views)
@@ -8194,6 +8254,11 @@ class MainWindow(QMainWindow):
 
     def _start_side_scope(self,vertices,faces,labels,allowed,selected,methods,product,robot_base,*,flange=False,hole_views=None,cavity_view=None,side_seed=None):
         from core.side_scope import analyse
+        # One-off ATX method overrides must not run a whole-feature method on a fragment.
+        for pid in selected:
+            if (methods.get(pid) in ("flange", "hole", "large_opening")
+                    and (pid in self.reference_plane.rules or len(self.painting_area_assignments.get(pid, ())) > 1)):
+                raise ValueError(f"Surface {pid}: set its type and assign one robot in Surface Identification first.")
         spacing=None
         title="F6 · Curved Surface · Trajectory and IK checks"
         if flange:

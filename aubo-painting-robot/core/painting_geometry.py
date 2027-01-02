@@ -559,6 +559,23 @@ def robot_painting_mask(labels, allowed, assignments, robot):
                                       if robot in assigned_robots(members)])
 
 
+def surface_ownership(catalogue):
+    """Use the displayed F6 method, never a face normal or a numeric group ID."""
+    sides, whole = set(), set()
+    for record in catalogue.get("patches", ()):
+        pid = int(record["patch_id"])
+        kind = record.get("surface_type")
+        if record.get("attached_to") is not None:
+            # Old catalogues may carry only linkage, without a classified method.
+            if kind is not None or record.get("type") is not None:
+                whole.add(pid)
+        elif kind in ("visible_side", "rear_flange") or (kind is None and record.get("type") == "side_surface"):
+            sides.add(pid)
+        elif kind in ("flange", "hole", "large_opening") or record.get("type") in ("circle", "hole", "surface"):
+            whole.add(pid)
+    return sides, whole
+
+
 def assign_robot_area(assignments, selected, eligible, catalogue, robot, *, remove=False):
     """Change one robot without removing others. Linked small holes follow their flange."""
     if robot is not None and robot not in ROBOT_AREA_COLORS:
@@ -572,6 +589,7 @@ def assign_robot_area(assignments, selected, eligible, catalogue, robot, *, remo
             selected.update((child, parent))
     updated = {int(p): assigned_robots(members) for p, members in assignments.items()
                if int(p) in eligible and assigned_robots(members)}
+    _, whole = surface_ownership(catalogue)
     for pid in selected & eligible:
         if robot is None:
             updated.pop(pid, None)
@@ -581,6 +599,8 @@ def assign_robot_area(assignments, selected, eligible, catalogue, robot, *, remo
                 updated[pid] = remaining
             else:
                 updated.pop(pid, None)
+        elif pid in whole:
+            updated[pid] = (robot,)
         else:
             updated[pid] = assigned_robots(updated.get(pid, ()) + (robot,))
     return updated, selected & eligible

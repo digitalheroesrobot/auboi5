@@ -99,3 +99,11 @@ class PlaneTests(unittest.TestCase):
         self.assertFalse(self.panel.accepts([-11,0,0]))
         self.panel.clear()
         self.assertTrue(self.panel.accepts([-11,0,0]))
+
+    def test_negative_half_remains_pickable_for_whole_features(self):
+        self.panel.side_ids = {7}
+        self.panel.plane.setCurrentText("YZ")
+        self.panel.side.setCurrentIndex(0)
+        self.assertFalse(self.panel.accepts([-5,0,0], 7))
+        for pid in (8,9,10):
+            self.assertTrue(self.panel.accepts([-5,0,0], pid))

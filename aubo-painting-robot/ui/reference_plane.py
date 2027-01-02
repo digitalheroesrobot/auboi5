@@ -23,6 +23,7 @@ class ReferencePlane(QWidget):
         self.unit_scale = lambda: 1.0
         self.rules = {}
         self.scope = "all"
+        self.side_ids = set()
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         row = QHBoxLayout()
@@ -40,10 +41,11 @@ class ReferencePlane(QWidget):
         self.auto_button.setToolTip("Pick the plane most directly facing the camera once. Select Off to hide.")
         row.addWidget(self.auto_button)
         self.auto_button.clicked.connect(self.choose)
+        self.plane.setToolTip("Split Curved Surface only. Flange fronts, bores and large openings stay whole.")
         self.options = QWidget()
         controls = QHBoxLayout(self.options)
         controls.setContentsMargins(0, 0, 0, 0)
-        controls.addWidget(QLabel("Side"))
+        controls.addWidget(QLabel("Curved only"))
         self.side = QComboBox()
         controls.addWidget(self.side)
         controls.addWidget(QLabel("Overlap"))
@@ -95,12 +97,15 @@ class ReferencePlane(QWidget):
                               1 if self.side.currentIndex() == 0 else -1,
                               self.overlap.value(), self.unit_scale())
 
-    def accepts(self, point):
+    def accepts(self, point, patch_id=None):
+        if patch_id is not None and patch_id not in self.side_ids:
+            return True
         plane = self.equation()
         return plane is None or np.dot(point, plane[:3]) + plane[3] >= -1e-9
 
     def clear(self):
         self.rules = {}
+        self.side_ids = set()
         self.plane.setCurrentIndex(0)
         self.overlap.setValue(0)
 

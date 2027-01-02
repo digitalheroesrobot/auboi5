@@ -94,3 +94,77 @@ class RegionTests(unittest.TestCase):
             np.testing.assert_array_equal(fr,f)
             np.testing.assert_array_equal(lr,labels)
             self.assertAlmostEqual(area(vr,fr[mask]),2400)
+
+    def test_whole_methods_survive_mixed_plane_selection(self):
+        from core.painting_geometry import surface_ownership
+        from core.plane_regions import reconcile
+        from unittest.mock import Mock
+        catalogue = dict(patches=[
+            dict(patch_id=7, surface_type="visible_side"),
+            dict(patch_id=8, surface_type="flange"),
+            dict(patch_id=9, surface_type="hole"),
+            dict(patch_id=10, surface_type="large_opening"),
+            dict(patch_id=11, surface_type="flange", attached_to=8),
+            dict(patch_id=12, surface_type="visible_side", rear_flange=True)])
+        sides, whole = surface_ownership(catalogue)
+        self.assertEqual(sides, {7,12})
+        self.assertEqual(whole, {8,9,10,11})
+        labels = np.repeat(np.arange(7,13),2)
+        mesh = SimpleNamespace(vertices=self.v, faces=np.tile(self.f, (6,1)))
+        path = Path(__file__).resolve().parents[1]/"app/main_window.py"
+        names = {"_assign_selected_painting_area","_planning_regions","_robot_paintable_mask"}
+        methods = [n for n in ast.walk(ast.parse(path.read_text()))
+                   if isinstance(n,ast.FunctionDef) and n.name in names]
+        env=dict(np=np,MM_PER_UNIT={"mm":1},FACE_PAINTABLE_CANDIDATE=1,STAGE_SURFACE_IDENTIFICATION=2)
+        exec(compile(ast.Module(body=methods,type_ignores=[]),str(path),"exec"),env)
+        ui=type("Main",(),{m.name:env[m.name] for m in methods})()
+        ui.current_stage1_result={"patch_labels":labels}
+        ui.current_stage2_result={"face_status_labels":np.ones(len(labels))}
+        ui.active_stage=2
+        ui.current_mesh=mesh
+        ui.coordinate_unit="mm"
+        ui.stage_completed={}
+        ui._f6_plan=None
+        ui._painting_area_editable=lambda:True
+        ui._eligible_painting_areas=lambda:sides|whole
+        ui._visible_area_selection=lambda:(sides|whole)-{11}
+        ui._effective_geometry_groups=lambda:catalogue
+        ui.painting_area_assignments={}
+        ui.reference_plane=Mock(rules={})
+        ui.reference_plane.overlap.value.return_value=20
+        for attr in ("_save_painting_areas","_refresh_patch_progress","_refresh_workflow_ui",
+                     "_show_surface_identification_summary","status_bar","_refresh_area_display"):
+            setattr(ui,attr,Mock())
+        for sign,robot in [(1,"robot1"),(-1,"robot2")]:
+            plane=(sign,0.,0.,10.)
+            ui.reference_plane.equation.return_value=plane
+            ui._assign_selected_painting_area(robot)
+            rules=ui.reference_plane.rules
+            owners=ui.painting_area_assignments
+            self.assertEqual(set(rules),sides)
+            for pid in whole:
+                self.assertEqual(owners[pid],(robot,))
+            v,f,parent,mask,_=display_regions(mesh,labels,owners,rules,sides|whole,
+                                             plane,None,"all",(),sides)
+            for pid in whole|sides:
+                self.assertAlmostEqual(area(v,f[mask & (labels[parent]==pid)]),2400 if pid in sides else 4000)
+        for robot in ("robot1","robot2"):
+            ui.selected_robot=robot
+            v,f,ids,mask=ui._planning_regions(f6=True)
+            for pid in whole:
+                np.testing.assert_array_equal(f[ids==pid],self.f)
+                self.assertEqual(int(mask[ids==pid].sum()),2 if robot=="robot2" else 0)
+            for pid in sides:
+                self.assertAlmostEqual(area(v,f[mask & (ids==pid)]),2400)
+        ui._assign_selected_painting_area("robot1",patch_id=11)
+        for pid in (8,11):
+            self.assertEqual(ui.painting_area_assignments[pid],("robot1",))
+        ui._assign_selected_painting_area(None,patch_id=9)
+        self.assertNotIn(9,ui.painting_area_assignments)
+        catalogue["patches"][0]["surface_type"]="hole"
+        result,kept,conflicts=reconcile(catalogue,owners,rules)
+        self.assertEqual(conflicts,{7})
+        self.assertNotIn(7,result)
+        self.assertEqual(set(kept),{12})
+        result,kept,conflicts=reconcile(catalogue,{7:("robot1",)},{7:rules[7]})
+        self.assertEqual((result,kept,conflicts),({7:("robot1",)},{},set()))

@@ -16,7 +16,7 @@ def distance(vertices, plane):
     return vertices @ plane[:3] + plane[3]
 
 
-def refine(vertices, faces, planes):
+def refine(vertices, faces, planes, *, splittable=None):
     """Split crossing triangles, sharing edge vertices. Retain both halves and parent IDs."""
     v, f = np.asarray(vertices, float), np.asarray(faces, int)
     parents = np.arange(len(f))
@@ -25,6 +25,8 @@ def refine(vertices, faces, planes):
         d[np.abs(d) < 1e-9] = 0
         df = d[f]
         crossing = (df.min(axis=1) < 0) & (df.max(axis=1) > 0)
+        if splittable is not None:
+            crossing &= splittable[parents]
         if not crossing.any():
             continue
         edges, points, extra, ids = {}, [], [], []
@@ -50,6 +52,28 @@ def refine(vertices, faces, planes):
         f = np.vstack((f[~crossing], extra))
         parents = np.r_[parents[~crossing], ids]
     return v, f, parents
+
+
+def reconcile(catalogue, owners, rules):
+    """Drop obsolete cuts. Never guess the owner of a previously shared whole feature."""
+    from core.painting_geometry import surface_ownership
+    sides, whole = surface_ownership(catalogue)
+    result = owners.copy()
+    conflicts = set()
+    groups = {}
+    for record in catalogue.get("patches", ()):
+        pid = int(record["patch_id"])
+        if pid in whole:
+            parent = record.get("attached_to")
+            groups.setdefault(int(parent) if parent is not None and int(parent) in whole else pid,
+                              set()).add(pid)
+    for members in groups.values():
+        robots = {r for pid in members for r in assigned_robots(owners.get(pid))}
+        if len(robots) > 1:
+            for pid in members.intersection(owners):
+                result.pop(pid)
+                conflicts.add(pid)
+    return result, {pid:g for pid,g in rules.items() if pid in sides and pid in result}, conflicts
 
 
 def restore(raw, owners):
@@ -150,13 +174,15 @@ def edit(vertices, faces, labels, owners, rules, ids, robot, remove, plane):
     return result, updated, changed
 
 
-def display_regions(mesh, labels, owners, rules, focus, plane, visible, scope, excluded):
+def display_regions(mesh, labels, owners, rules, focus, plane, visible, scope, excluded, side_ids=None):
     """Compute a non-pickable opaque subset over the original selectable CAD."""
     from core.painting_geometry import robot_area_color, SURFACE_EXCLUDED_RGB
+    side = (np.ones(len(labels), bool) if side_ids is None
+            else np.isin(labels, list(side_ids)))
     cuts = planes(rules)
     if focus is not None and plane is not None:
         cuts.add(plane)
-    v, f, parent = refine(mesh.vertices, mesh.faces, cuts)
+    v, f, parent = refine(mesh.vertices, mesh.faces, cuts, splittable=side)
     ids = np.asarray(labels)[parent]
     mask = np.ones(len(f), bool) if visible is None else np.isin(ids, list(visible))
     bits = np.zeros(len(f), np.uint8)
@@ -173,7 +199,7 @@ def display_regions(mesh, labels, owners, rules, focus, plane, visible, scope, e
     if focus is not None:
         mask &= np.isin(ids, focus if np.isscalar(focus) else list(focus))
         if plane is not None:
-            mask &= distance(v[f].mean(axis=1), plane) >= -1e-9
+            mask &= ~side[parent] | (distance(v[f].mean(axis=1), plane) >= -1e-9)
         rgb = np.tile(np.array([255, 38, 148], np.uint8), (len(f), 1))
     else:
         palette = []

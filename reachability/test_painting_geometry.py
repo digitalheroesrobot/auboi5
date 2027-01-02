@@ -643,7 +643,7 @@ class TestPaintingGeometry(unittest.TestCase):
             view._last_surface_click=None
         view.set_selected_patch=focus
         convert=Mock(return_value=(100,499))
-        with patch.dict(sys.modules,{"ui.standard_surface_picker":SimpleNamespace(framebuffer_position=convert)}):
+        with patch("ui.standard_surface_picker.framebuffer_position", convert):
             handler=ns["_on_surface_picker_click"]
             handler(view,(50,50))
             view.patch_selected.emit.assert_called_once_with(20)
@@ -659,6 +659,13 @@ class TestPaintingGeometry(unittest.TestCase):
             handler(view,(50,50),shift=True)
             view.surface_shift_clicked.emit.assert_called_once_with(20)
             self.assertEqual(view.patch_selected.emit.call_count,3)
+            # The clicked patch ID must be resolved before filtering the hit.
+            picker.GetMapperPosition.return_value=(-2.,0.,0.)
+            view.reference_plane=Mock()
+            view.reference_plane.accepts.return_value=False
+            handler(view,(50,50),shift=True)
+            view.reference_plane.accepts.assert_called_once_with((-2.,0.,0.),20)
+            view.surface_shift_clicked.emit.assert_called_once_with(20)
             picker.GetActor.return_value=object()
             handler(view,(50,50))
             self.assertIsNone(view._last_surface_click)

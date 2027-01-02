@@ -4979,7 +4979,8 @@ class ProductViewer(QWidget):
             from core.plane_regions import display_regions
             v, f, parents, mask, rgb = display_regions(
                 source, self.patch_labels, self._surface_robot_assignments, panel.rules,
-                focus, panel.equation(), self._surface_filter_ids, panel.scope, self._surface_excluded_ids)
+                focus, panel.equation(), self._surface_filter_ids, panel.scope, self._surface_excluded_ids,
+                getattr(panel, "side_ids", None))
             source = SimpleNamespace(vertices=v, faces=f)
             # The original CAD remains the only pickable actor, even across split cells.
             colors[:] = (117, 134, 149, 0)
@@ -12531,14 +12532,14 @@ class ProductViewer(QWidget):
                     self.surface_background_clicked.emit()
                 return
             panel = getattr(self, "reference_plane", None)
-            if panel is not None and not panel.accepts(picker.GetMapperPosition()):
-                self._last_surface_click = None
-                if not shift:
-                    self.surface_background_clicked.emit()
-                return
             patch_id=surface_click_patch(self.patch_labels,picker.GetCellId())
             if patch_id is None:
                 self._last_surface_click=None
+                return
+            if panel is not None and not panel.accepts(picker.GetMapperPosition(), patch_id):
+                self._last_surface_click = None
+                if not shift:
+                    self.surface_background_clicked.emit()
                 return
             if shift:
                 self._last_surface_click=None
