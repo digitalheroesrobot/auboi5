@@ -5,7 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import TestCase
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import numpy as np
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -102,3 +102,104 @@ class RobotAssignment(TestCase):
         updated,changed=assign_robot_area(owners,{9},owners,catalogue,"robot3",remove=True)
         self.assertEqual(changed,{7,8,9})
         self.assertEqual(updated,{10:("robot3",)})
+
+    def test_surface_18_shared_focus_and_route_entry(self):
+        from PySide6.QtWidgets import QWidget
+        from vtkmodules.vtkRenderingCore import vtkActor, vtkPolyDataMapper, vtkRenderer
+        from ui.viewer_3d import ProductViewer
+        from core.painting_geometry import robot_area_colors
+        w = self.w
+        import trimesh
+        w.current_mesh = trimesh.Trimesh(w.current_mesh.vertices,w.current_mesh.faces,process=False)
+        w.selected_robot = "robot3"
+        w.current_stage1_result["patch_labels"] = np.array([18])
+        w.patch_inspection = {18:w.patch_inspection[7]}
+        w.painting_area_assignments = {18:("robot1","robot3")}
+        w.reference_plane.active = True
+        w.reference_plane.rules = {18:{"robot3":[(True,1.,0.,0.,0.)]}}
+        w._effective_geometry_groups = lambda:dict(patches=[dict(
+            patch_id=18,type="side_surface",surface_type="visible_side",group_id=4,reason="test")])
+        w.patch_inspection_panel = QWidget()
+        self.addCleanup(w.patch_inspection_panel.close)
+        w.patch_rows_layout = QVBoxLayout(w.patch_inspection_panel)
+        w._select_patch_in_viewer = w._on_viewer_surface_reclicked = w._toggle_selected_surface = Mock()
+        w._clear_patch_rows = MainWindow._clear_patch_rows.__get__(w)
+        MainWindow._build_patch_rows(w)
+        owner = w.patch_row_widgets[18]["owner"]
+        owner.show()
+
+        # Exercise the production VTK color arrays without an OpenGL window.
+        v = w.viewer
+        v.display_mode = "patches"
+        v.reference_plane = w.reference_plane
+        v.patch_labels = w.current_stage1_result["patch_labels"]
+        v.selected_patch_id = 18
+        v._surface_excluded_ids = set()
+        v.current_mesh = w.current_mesh
+        v.plotter = SimpleNamespace(renderer=vtkRenderer(), render=Mock())
+        v._to_polydata = ProductViewer._to_polydata
+        v._surface_selection_mesh = v._to_polydata(w.current_mesh)
+        v._surface_selection_mesh.cell_data["Surface Selection RGBA"] = np.zeros((1,4),np.uint8)
+        v._surface_selection_base_rgb = np.zeros((1,3),np.uint8)
+        v._pose_actor = vtkActor()
+        mapper = vtkPolyDataMapper()
+        mapper.SetInputData(v._surface_selection_mesh)
+        v._pose_actor.SetMapper(mapper)
+        for name in ("_refresh_surface_picker_colors","_split_filtered_surface_colors",
+                     "set_surface_robot_assignments"):
+            setattr(v,name,getattr(ProductViewer,name).__get__(v))
+        w._refresh_area_display()
+        self.app.processEvents()
+        def focused_colors():
+            return v._filtered_surface_actor.GetMapper().GetInput().cell_data["Assignment RGB"]
+        np.testing.assert_array_equal(focused_colors(),robot_area_colors([18],w.painting_area_assignments))
+        box = owner.boxes["robot3"]
+        self.assertTrue(box.isChecked())
+        QTest.mouseClick(box,Qt.LeftButton,pos=QPoint(7,box.height()//2))
+        self.assertFalse(box.isChecked())
+        self.assertTrue(owner.boxes["robot1"].isChecked())
+        self.assertEqual(json.loads(self.path.read_text())["assignments"],{"18":["robot1"]})
+        self.assertEqual(v._surface_robot_assignments,{18:("robot1",)})
+        self.assertFalse(w.reference_plane.rules)
+        np.testing.assert_array_equal(focused_colors(),robot_area_colors([18],{18:("robot1",)}))
+        v.reference_plane.active = False
+        v._refresh_surface_picker_colors()
+        np.testing.assert_array_equal(v._surface_selection_mesh.cell_data["Surface Selection RGBA"][:,:3],
+                                      robot_area_colors([18],{18:("robot1",)}))
+        w._source_unit_ready = lambda:True
+        w._get_current_spray_parameters = lambda:dict(standoff_mm=100.,coating_process={},
+            sprayer_profile=dict(spray_cone_angle_deg=45.,overlap_percent=10.))
+        w.robot_settings = dict(waypoint_spacing_mm=5.)
+        w._stage_available = lambda stage:True
+        w._workflow_stage_history = []
+        w._refresh_back_page_button = w._show_stage3_ready_summary = w.analysis_summary = Mock()
+        w._start_interactive_spray_path = MainWindow._start_interactive_spray_path.__get__(w)
+        v.set_recorded_path_page = Mock()
+        # Use the actual recording mesh, exclusion mask and route color calculation.
+        v.start_interactive_spray_path = ProductViewer.start_interactive_spray_path.__get__(v)
+        v._interactive_route_generation_only = True
+        v._interactive_spray_display_mode = "paint_color"
+        v._interactive_selected_paint_rgb = ProductViewer._interactive_selected_paint_rgb.__get__(v)
+        v._interactive_recorded_replay_actor = None
+        v._actor_matrix_array = lambda:np.eye(4)
+        v._get_source_mm_factor = lambda:None
+        v.plotter.iren = Mock()
+        v.plotter.iren.interactor.GetInteractorStyle.return_value = None
+        for name in ("_interactive_remove_selected_point_visuals","_interactive_end_point_edit_mode",
+                     "_render_product","set_transfer_sprayer_profile","_interactive_recorded_replay_timer",
+                     "interactive_recorded_path_panel","clear_transfer_previews","interaction_mode_panel",
+                     "working_distance_spin","_update_interaction_mode_indicators"):
+            setattr(v,name,Mock())
+        v._interactive_spray_active = False
+        v.finish_interactive_spray_path = Mock(side_effect=lambda:setattr(v,"_interactive_spray_active",False))
+        for robot,excluded in (("robot1",False),("robot3",True)):
+            w.active_stage = STAGE_SURFACE_IDENTIFICATION
+            w.selected_robot = robot
+            with patch("app.main_window.QMessageBox.critical") as error:
+                MainWindow._select_workflow_stage(w,STAGE_SPRAY_TRAJECTORY)
+                if error.called:
+                    self.fail(error.call_args.args[-1])
+            np.testing.assert_array_equal(v._interactive_spray_excluded_face_mask,[excluded])
+            rgb = ProductViewer._interactive_paint_rgb(v)
+            np.testing.assert_array_equal(rgb,[[255,48,48]] if excluded else [[168,168,168]])
+        v.finish_interactive_spray_path.assert_called_once()

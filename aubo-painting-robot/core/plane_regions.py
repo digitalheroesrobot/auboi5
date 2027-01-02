@@ -201,14 +201,14 @@ def display_regions(mesh, labels, owners, rules, focus, plane, visible, scope, e
         mask &= np.isin(ids, focus if np.isscalar(focus) else list(focus))
         if plane is not None:
             mask &= ~side[parent] | (distance(v[f].mean(axis=1), plane) >= -1e-9)
-        rgb = np.tile(np.array([255, 38, 148], np.uint8), (len(f), 1))
-    else:
-        palette = []
-        for code in range(8):
-            color = robot_area_color([r for i,r in enumerate(robots) if code & (1 << i)])
-            palette.append([int(color[i:i+2],16) for i in (1,3,5)])
-        rgb = np.asarray(palette, np.uint8)[bits]
-        rgb[np.isin(ids, list(excluded))] = SURFACE_EXCLUDED_RGB
+    # Focus and filtering decide visibility only. Keep the ownership of each
+    # refined cell visible, including unassigned portions of a split patch.
+    palette = []
+    for code in range(8):
+        color = robot_area_color([r for i,r in enumerate(robots) if code & (1 << i)])
+        palette.append([int(color[i:i+2],16) for i in (1,3,5)])
+    rgb = np.asarray(palette, np.uint8)[bits]
+    rgb[np.isin(ids, list(excluded))] = SURFACE_EXCLUDED_RGB
     return v, f, parent, mask, rgb
 
 

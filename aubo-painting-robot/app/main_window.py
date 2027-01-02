@@ -3536,7 +3536,12 @@ class MainWindow(QMainWindow):
             panel.follow_patch(patch_id)
         plane = panel.equation() if panel is not None and not uncheck else None
         scoped = changed & sides
-        if scoped and (plane is not None or rules):
+        if uncheck:
+            # Keep assign_robot_area's removal authoritative. A plane edit starts
+            # from the previous memberships and is only needed for scoped edits.
+            from core.plane_regions import restore
+            rules = restore(rules, updated)
+        elif scoped and (plane is not None or rules):
             from core.plane_regions import edit
             partial, rules, affected = edit(
                 np.asarray(self.current_mesh.vertices), np.asarray(self.current_mesh.faces),
@@ -4721,6 +4726,11 @@ class MainWindow(QMainWindow):
             and previous_stage != STAGE_SPRAY_TRAJECTORY
             and self.interactive_spray_path is None
         ):
+            # An empty recording can still hold the previous robot's mesh
+            # and exclusions. Rebuild both together before accepting input.
+            if (previous_stage == STAGE_SURFACE_IDENTIFICATION
+                    and self.viewer._interactive_spray_active and self._painting_area_editable()):
+                self.viewer.finish_interactive_spray_path()
             self._start_interactive_spray_path()
 
         self._refresh_back_page_button()
