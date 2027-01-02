@@ -22,7 +22,7 @@ class RegionTests(unittest.TestCase):
         self.owners, self.rules = {}, {}
 
     def assign(self, robot, sign, overlap=20, remove=False):
-        plane = plane_equation(np.eye(4),np.eye(4),0,sign,overlap,1) if sign else None
+        plane = plane_equation(0,sign,overlap,1) if sign else None
         self.owners, self.rules, _ = edit(self.v,self.f,self.labels,self.owners,self.rules,
                                           {7},robot,remove,plane)
 
@@ -56,11 +56,9 @@ class RegionTests(unittest.TestCase):
         self.assign(None,None)
         self.assertEqual((self.owners,self.rules),({},{}))
 
-    def test_world_vs_product_and_units(self):
-        pose = np.eye(4)
-        pose[:3,:3] = [[0,-1,0],[1,0,0],[0,0,1]]
-        np.testing.assert_allclose(plane_equation(pose,np.eye(4),0,1,20,1000),(0,-1,0,.01))
-        np.testing.assert_allclose(plane_equation(pose,pose,0,-1,20,1000),(-1,0,0,.01))
+    def test_cad_axes_and_units(self):
+        np.testing.assert_allclose(plane_equation(1,1,20,1000),(0,1,0,.01))
+        np.testing.assert_allclose(plane_equation(0,-1,20,1000),(-1,0,0,.01))
 
     def test_split_along_existing_vertices(self):
         v,f,parent=refine(self.v,self.f,[(.4,1.,0.,0.)])

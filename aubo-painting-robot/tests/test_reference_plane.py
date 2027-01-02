@@ -7,7 +7,7 @@ from PySide6.QtCore import QObject, Signal
 from PySide6.QtWidgets import QApplication
 from vtkmodules.vtkRenderingCore import vtkRenderer, vtkActor, vtkPolyDataMapper
 from vtkmodules.vtkFiltersSources import vtkCubeSource
-from ui.reference_plane import ReferencePlane, facing_plane
+from ui.reference_plane import ReferencePlane
 
 
 class Viewer(QObject):
@@ -40,30 +40,21 @@ class PlaneTests(unittest.TestCase):
         self.panel = ReferencePlane(self.viewer)
         self.panel.set_active(True)
 
-    def test_signed_views_and_tie(self):
-        for axis, name in zip(np.eye(3), ("YZ", "XZ", "XY")):
-            for sign in (1, -1):
-                self.assertEqual(facing_plane(np.eye(3), axis * sign), name)
-        self.assertEqual(facing_plane(np.eye(3), (1, 1, 1)), "XY")
-
-    def test_auto_latches_and_uses_selected_frame(self):
-        self.viewer.pose[:3, :3] = [[0, 0, 1], [0, 1, 0], [-1, 0, 0]]
-        cam = self.viewer.plotter.camera
-        cam.SetPosition(0, 0, 10)
-        self.panel.auto_button.click()
-        self.assertEqual(self.panel.plane.currentText(), "XY")
-        cam.SetPosition(10, 0, 0)
-        self.panel.sync()
-        self.assertEqual(self.panel.plane.currentText(), "XY")
-        self.panel.auto_button.click()
-        self.assertEqual(self.panel.plane.currentText(), "YZ")
-        self.panel.frame.setCurrentText("CAD")
-        self.panel.auto_button.click()
-        self.assertEqual(self.panel.plane.currentText(), "XY")
+    def test_only_three_cad_planes(self):
+        box = self.panel.plane
+        self.assertEqual([box.itemText(i) for i in range(box.count())], ["XY","YZ","XZ"])
+        self.assertEqual(box.currentText(), "YZ")
+        self.assertEqual(self.panel.side.currentText(), "+X")
         self.assertEqual(self.panel.actor.GetBounds()[:2], (0, 0))
 
+    def test_product_rotation_moves_display_but_keeps_cad_cut(self):
+        self.viewer.pose[:3, :3] = [[0, 0, 1], [0, 1, 0], [-1, 0, 0]]
+        self.viewer.pose[:3, 3] = [1,2,3]
+        self.viewer.product_transform_changed.emit(self.viewer.pose)
+        self.assertEqual(self.panel.actor.GetBounds()[4:], (3, 3))
+        self.assertEqual(self.panel.equation(), (1,0,0,0))
+
     def test_manual_pose_and_cleanup(self):
-        self.assertIsNone(self.panel.actor)
         for index, name in enumerate(("YZ", "XZ", "XY")):
             self.panel.plane.setCurrentText(name)
             actor = self.panel.actor
@@ -75,7 +66,6 @@ class PlaneTests(unittest.TestCase):
         renderer.RemoveAllViewProps()
         self.panel.sync()
         self.assertEqual(renderer.GetActors().GetNumberOfItems(), 1)
-        self.panel.frame.setCurrentText("CAD")
         self.viewer.pose[:3, :3] = [[0, 0, 1], [0, 1, 0], [-1, 0, 0]]
         self.viewer.product_transform_changed.emit(self.viewer.pose)
         self.assertEqual(self.panel.actor.GetBounds()[:2], (0, 0))
@@ -83,11 +73,11 @@ class PlaneTests(unittest.TestCase):
         self.assertEqual(renderer.GetActors().GetNumberOfItems(), 0)
         self.panel.set_active(True)
         self.panel.clear()
-        self.assertIsNone(self.panel.actor)
+        self.assertEqual(self.panel.plane.currentText(), "YZ")
 
     def test_side_and_overlap_stay_fixed_after_camera_rotation(self):
         self.viewer.plotter.camera.SetPosition(-10,0,0)
-        self.panel.auto_button.click()
+        self.panel.side.setCurrentIndex(1)
         self.assertEqual(self.panel.side.currentText(), "-X")
         self.panel.overlap.setValue(20)
         self.assertTrue(self.panel.accepts([10,0,0]))
@@ -98,7 +88,8 @@ class PlaneTests(unittest.TestCase):
         self.assertTrue(self.panel.accepts([11,0,0]))
         self.assertFalse(self.panel.accepts([-11,0,0]))
         self.panel.clear()
-        self.assertTrue(self.panel.accepts([-11,0,0]))
+        self.assertFalse(self.panel.accepts([-1,0,0]))
+        self.assertEqual(self.panel.overlap.value(), 0)
 
     def test_negative_half_remains_pickable_for_whole_features(self):
         self.panel.side_ids = {7}

@@ -3,13 +3,14 @@ import numpy as np
 from core.painting_geometry import ROBOT_AREA_COLORS, assigned_robots
 
 
-def plane_equation(pose, frame, axis, sign, width_mm, mm_per_unit):
+def plane_equation(axis, sign, width_mm, mm_per_unit):
     """Positive distance is inside. Each side receives half the total overlap."""
     if not np.isfinite([width_mm, mm_per_unit]).all() or width_mm < 0 or mm_per_unit <= 0:
         raise ValueError("Invalid overlap width or CAD units")
-    normal = sign * frame[:3, axis]
-    return (*map(float, normal @ pose[:3, :3]),
-            float(normal @ (pose[:3, 3] - frame[:3, 3]) + width_mm / (2 * mm_per_unit)))
+    # Picking and planning already use product-local coordinates.
+    normal = np.zeros(3)
+    normal[axis] = sign
+    return (*map(float, normal), float(width_mm / (2 * mm_per_unit)))
 
 
 def distance(vertices, plane):

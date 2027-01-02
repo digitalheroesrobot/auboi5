@@ -1,6 +1,6 @@
-"""Select a half-space of the displayed World or CAD frame."""
+"""Select a half-space of the product CAD frame."""
 import numpy as np
-from PySide6.QtWidgets import QWidget, QHBoxLayout, QLabel, QComboBox, QPushButton, QVBoxLayout, QDoubleSpinBox
+from PySide6.QtWidgets import QWidget, QHBoxLayout, QLabel, QComboBox, QVBoxLayout, QDoubleSpinBox
 from vtkmodules.vtkFiltersSources import vtkPlaneSource
 from vtkmodules.vtkRenderingCore import vtkActor, vtkPolyDataMapper
 
@@ -8,10 +8,7 @@ from vtkmodules.vtkRenderingCore import vtkActor, vtkPolyDataMapper
 AXES = {"XY": (0, 1, 2), "YZ": (1, 2, 0), "XZ": (2, 0, 1)}
 
 
-def facing_plane(rotation, direction):
-    """Pick the most face-on plane from either side. Ties prefer XY, YZ, XZ."""
-    local = np.abs(rotation.T @ direction)
-    return max(AXES, key=lambda name: local[AXES[name][2]])
+DEFAULT_PLANE = "YZ"
 
 
 class ReferencePlane(QWidget):
@@ -29,18 +26,11 @@ class ReferencePlane(QWidget):
         row = QHBoxLayout()
         layout.addLayout(row)
         row.setContentsMargins(0, 0, 0, 0)
-        row.addWidget(QLabel("Plane"))
-        self.frame = QComboBox()
-        self.frame.addItems(["World", "CAD"])
-        self.frame.setToolTip("World stays fixed. CAD follows the product axes.")
-        row.addWidget(self.frame)
+        row.addWidget(QLabel("CAD Plane"))
         self.plane = QComboBox()
-        self.plane.addItems(["Off", *AXES])
+        self.plane.addItems(list(AXES))
+        self.plane.setCurrentText(DEFAULT_PLANE)
         row.addWidget(self.plane)
-        self.auto_button = QPushButton("Auto")
-        self.auto_button.setToolTip("Pick the plane most directly facing the camera once. Select Off to hide.")
-        row.addWidget(self.auto_button)
-        self.auto_button.clicked.connect(self.choose)
         self.plane.setToolTip("Split Curved Surface only. Flange fronts, bores and large openings stay whole.")
         self.options = QWidget()
         controls = QHBoxLayout(self.options)
@@ -56,45 +46,26 @@ class ReferencePlane(QWidget):
         self.overlap.setToolTip("Total shared width. Each side extends by half the entered width.")
         controls.addWidget(self.overlap)
         layout.addWidget(self.options)
-        self.options.hide()
+        self.orient()
         self.side.currentIndexChanged.connect(self.refresh)
         self.overlap.valueChanged.connect(self.refresh)
-        self.frame.currentIndexChanged.connect(self.orient)
         self.plane.currentIndexChanged.connect(self.orient)
         viewer.product_transform_changed.connect(self.refresh)
 
-    def matrix(self):
-        return self.viewer.get_product_transform() if self.frame.currentText() == "CAD" else np.eye(4)
-
-    def choose(self):
-        if self.active and self.viewer._pose_actor is not None:
-            direction = self.viewer.plotter.camera.GetDirectionOfProjection()
-            name = facing_plane(self.matrix()[:3, :3], direction)
-            if self.plane.currentText() == name:
-                self.orient()
-            else:
-                self.plane.setCurrentText(name)
-
     def orient(self):
-        name = self.plane.currentText()
-        self.options.setVisible(name in AXES)
-        if name in AXES:
-            axis = AXES[name][2]
-            direction = self.viewer.plotter.camera.GetDirectionOfProjection()
-            self.side.blockSignals(True)
-            self.side.clear()
-            self.side.addItems(["+" + "XYZ"[axis], "-" + "XYZ"[axis]])
-            self.side.setCurrentIndex(int(self.matrix()[:3, axis] @ direction > 0))
-            self.side.blockSignals(False)
+        axis = AXES[self.plane.currentText()][2]
+        self.side.blockSignals(True)
+        self.side.clear()
+        self.side.addItems(["+" + "XYZ"[axis], "-" + "XYZ"[axis]])
+        self.side.blockSignals(False)
         self.refresh()
 
     def equation(self):
         from core.plane_regions import plane_equation
-        name = self.plane.currentText()
-        if not self.active or name not in AXES:
+        if not self.active:
             return None
-        return plane_equation(self.viewer.get_product_transform(), self.matrix(), AXES[name][2],
-                              1 if self.side.currentIndex() == 0 else -1,
+        axis = AXES[self.plane.currentText()][2]
+        return plane_equation(axis, 1 if self.side.currentIndex() == 0 else -1,
                               self.overlap.value(), self.unit_scale())
 
     def accepts(self, point, patch_id=None):
@@ -106,7 +77,8 @@ class ReferencePlane(QWidget):
     def clear(self):
         self.rules = {}
         self.side_ids = set()
-        self.plane.setCurrentIndex(0)
+        self.plane.setCurrentText(DEFAULT_PLANE)
+        self.side.setCurrentIndex(0)
         self.overlap.setValue(0)
 
     def set_active(self, active):
@@ -115,7 +87,7 @@ class ReferencePlane(QWidget):
             self.refresh()
 
     def refresh(self):
-        if self.plane.currentIndex() == 0 and self.actor is None and not self.rules:
+        if not self.active and self.actor is None:
             return
         self.sync()
         if getattr(self.viewer, "display_mode", None) == "patches":
@@ -132,7 +104,7 @@ class ReferencePlane(QWidget):
             self.actor = None
         if not self.active or name not in AXES or viewer._pose_actor is None:
             return
-        matrix = self.matrix()
+        matrix = viewer.get_product_transform()
         origin = matrix[:3, 3]
         i, j, _ = AXES[name]
         bounds = np.asarray(viewer._pose_actor.GetBounds()).reshape(3, 2)
