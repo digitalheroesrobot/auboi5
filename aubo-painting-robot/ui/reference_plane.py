@@ -37,6 +37,7 @@ class ReferencePlane(QWidget):
         controls.setContentsMargins(0, 0, 0, 0)
         controls.addWidget(QLabel("Curved only"))
         self.side = QComboBox()
+        self.side.setToolTip("Click a curved face to select its side. Overlap keeps the current side.")
         controls.addWidget(self.side)
         controls.addWidget(QLabel("Overlap"))
         self.overlap = QDoubleSpinBox()
@@ -73,6 +74,26 @@ class ReferencePlane(QWidget):
             return True
         plane = self.equation()
         return plane is None or np.dot(point, plane[:3]) + plane[3] >= -1e-9
+
+    def follow_patch(self, patch_id, point=None):
+        """Follow a single pick in CAD coordinates without changing the chosen plane."""
+        if not self.active or patch_id not in self.side_ids:
+            return
+        if point is not None:
+            if self.accepts(point, patch_id):
+                return
+        else:
+            # A list row has no hit position. Keep the side for straddling faces,
+            # but allow a patch touching the plane at only an edge to be picked.
+            mesh = self.viewer.current_mesh
+            faces = np.asarray(mesh.faces)[np.asarray(self.viewer.patch_labels) == patch_id]
+            if not len(faces):
+                return
+            plane = self.equation()
+            d = np.asarray(mesh.vertices)[faces] @ plane[:3] + plane[3]
+            if d.max() > 1e-9 or np.any((d >= -1e-9).all(axis=1)):
+                return
+        self.side.setCurrentIndex(1 - self.side.currentIndex())
 
     def clear(self):
         self.rules = {}

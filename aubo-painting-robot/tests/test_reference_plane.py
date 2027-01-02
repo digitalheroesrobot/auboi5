@@ -98,3 +98,37 @@ class PlaneTests(unittest.TestCase):
         self.assertFalse(self.panel.accepts([-5,0,0], 7))
         for pid in (8,9,10):
             self.assertTrue(self.panel.accepts([-5,0,0], pid))
+
+    def test_click_and_assign_individual_curved_patches_on_both_sides(self):
+        from core.plane_regions import edit, display_regions
+        mesh = SimpleNamespace(vertices=np.array([[-4,0,0],[-1,0,0],[0,1,0],
+                                                 [4,0,0],[1,0,0],[0,1,0]], float),
+                               faces=np.array([[0,1,2],[3,4,5]]))
+        self.viewer.current_mesh = mesh
+        self.viewer.patch_labels = labels = np.array([7,8])
+        self.panel.side_ids = {7,8}
+        owners, rules = {}, {}
+        for pid, x, robot in [(7,-2,"robot1"),(8,2,"robot2")]:
+            self.panel.follow_patch(pid, (x,0,0))
+            plane = self.panel.equation()
+            _,_,parent,mask,_ = display_regions(mesh,labels,owners,rules,pid,plane,
+                                              None,"all",(),self.panel.side_ids)
+            self.assertEqual(labels[parent[mask]].tolist(), [pid])
+            owners,rules,changed = edit(mesh.vertices,mesh.faces,labels,owners,rules,
+                                        {pid},robot,False,plane)
+            self.assertEqual(changed,{pid})
+        self.assertEqual(owners,{7:("robot1",),8:("robot2",)})
+        self.panel.follow_patch(7)
+        self.assertEqual(self.panel.side.currentText(), "-X")
+        self.panel.follow_patch(8)
+        self.assertEqual(self.panel.side.currentText(), "+X")
+
+    def test_overlap_and_whole_features_do_not_flip_side(self):
+        self.panel.side_ids = {7}
+        self.panel.overlap.setValue(20)
+        self.panel.follow_patch(7, (-9,0,0))
+        self.panel.follow_patch(8, (-30,0,0))
+        self.assertEqual(self.panel.side.currentText(), "+X")
+        self.panel.follow_patch(7, (-11,0,0))
+        self.assertEqual(self.panel.side.currentText(), "-X")
+        self.assertEqual(self.panel.overlap.value(), 20)

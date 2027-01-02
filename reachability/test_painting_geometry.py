@@ -624,7 +624,7 @@ class TestPaintingGeometry(unittest.TestCase):
         if not path.exists():path=Path(__file__).resolve().parents[1]/"aubo-painting-robot/ui/viewer_3d.py"
         node=next(n for n in ast.walk(ast.parse(path.read_text()))
                   if isinstance(n,ast.FunctionDef) and n.name=="_on_surface_picker_click")
-        clock=Mock(side_effect=[1.,1.2,2.,3.])
+        clock=Mock(side_effect=[1.,1.2,2.,3.,4.])
         ns=dict(time=SimpleNamespace(monotonic=clock),
                 QApplication=SimpleNamespace(styleHints=lambda:SimpleNamespace(mouseDoubleClickInterval=lambda:400)))
         exec(compile(ast.Module(body=[node],type_ignores=[]),str(path),"exec"),ns)
@@ -666,13 +666,17 @@ class TestPaintingGeometry(unittest.TestCase):
             handler(view,(50,50),shift=True)
             view.reference_plane.accepts.assert_called_once_with((-2.,0.,0.),20)
             view.surface_shift_clicked.emit.assert_called_once_with(20)
+            handler(view,(50,50))
+            view.reference_plane.follow_patch.assert_called_once_with(20,(-2.,0.,0.))
+            view.surface_background_clicked.emit.assert_not_called()
+            self.assertEqual(view.patch_selected.emit.call_count,4)
             picker.GetActor.return_value=object()
             handler(view,(50,50))
             self.assertIsNone(view._last_surface_click)
             view.surface_background_clicked.emit.assert_called_once_with()
             view.display_mode="trajectory"
             handler(view,(50,50))
-            self.assertEqual(view.patch_selected.emit.call_count,3)
+            self.assertEqual(view.patch_selected.emit.call_count,4)
 
     def test_double_click_selects_group_without_editing_decisions(self):
         import ast

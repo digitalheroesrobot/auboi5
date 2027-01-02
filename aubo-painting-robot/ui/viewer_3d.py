@@ -12536,15 +12536,15 @@ class ProductViewer(QWidget):
             if patch_id is None:
                 self._last_surface_click=None
                 return
-            if panel is not None and not panel.accepts(picker.GetMapperPosition(), patch_id):
-                self._last_surface_click = None
-                if not shift:
-                    self.surface_background_clicked.emit()
-                return
             if shift:
+                # A multi-selection shares one explicit side. Do not flip existing picks.
                 self._last_surface_click=None
+                if panel is not None and not panel.accepts(picker.GetMapperPosition(), patch_id):
+                    return
                 self.surface_shift_clicked.emit(patch_id)
                 return
+            if panel is not None:
+                panel.follow_patch(patch_id, picker.GetMapperPosition())
             now=time.monotonic()
             previous=self._last_surface_click
             interval=QApplication.styleHints().mouseDoubleClickInterval()/1000.0

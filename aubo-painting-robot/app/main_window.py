@@ -3285,6 +3285,7 @@ class MainWindow(QMainWindow):
         self.selected_patch_id = int(patch_id)
 
         try:
+            self.reference_plane.follow_patch(self.selected_patch_id)
             self.viewer.select_surface_patch(
                 self.selected_patch_id
             )
@@ -3521,6 +3522,8 @@ class MainWindow(QMainWindow):
             self._eligible_painting_areas(),catalogue,robot,remove=remove)
         panel = getattr(self, "reference_plane", None)
         rules = getattr(panel, "rules", {})
+        if panel is not None and patch_id is not None and patch_id in sides:
+            panel.follow_patch(patch_id)
         plane = panel.equation() if panel is not None else None
         scoped = changed & sides
         if scoped and (plane is not None or rules):
