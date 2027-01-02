@@ -172,6 +172,17 @@ def schedules(curve,product,base,config,model,limits,stop,progress,meter=None,*,
                     break
                 dt*=1.025*stretch
 
+    if cavity and open_orbit and fixed_roll and not hole:
+        from core.cavity_timing import recover
+        # Preserve existing schedules first. Try local time scaling when a
+        # single tight bend makes uniform slowdown exceed the reachable span.
+        starts = tuple(dict.fromkeys(float(np.clip(
+            hi-speed*duration+offset if descending else centre+offset-speed*duration/2,
+            lo,hi-speed*duration)) for offset in offsets))
+        rolls = tuple(dict.fromkeys((90,270,*ROLLS,60,300,30,330)))
+        yield from recover(curve,product,base,config,model,limits,stop,progress,
+                           meter,samples,starts,rolls)
+
 
 def analyse(vertices,faces,labels,allowed,selected,methods,profile,spacing,event,progress,
             *,product,robot_base,vertical_config,robot_name):
