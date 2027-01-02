@@ -55,7 +55,7 @@ class SurfacePickerRegressionTests(unittest.TestCase):
         source = (Path(__file__).resolve().parents[1] / "ui" /
                   "viewer_3d.py").read_text(encoding="utf-8")
         self.assertIn(
-            "same_vtk_object(picker.GetActor(),self._pose_actor)",
+            "same_vtk_object(picker.GetActor(),target)",
             source,
         )
 

@@ -4938,6 +4938,8 @@ class ProductViewer(QWidget):
         self._surface_robot_assignments = None
         self._surface_filter_ids = None
 
+        # Rendering replaces the hook picker. Release its input guard too.
+        self._hook_pick_active = False
         self.display_mode = "patches"
         self._set_trajectory_controls_visible(False)
 
@@ -12604,7 +12606,9 @@ class ProductViewer(QWidget):
                 self._last_surface_click=None
                 self.surface_reclicked.emit(patch_id)
             else:
-                self.set_selected_patch(patch_id, isolate=True)
+                # Keep surrounding CAD pickable for the next click or Shift-click.
+                # Explicit list selections still offer single-surface isolation.
+                self.set_selected_patch(patch_id)
                 self._last_surface_click=(patch_id,now,position)
                 self.patch_selected.emit(patch_id)
         except Exception as exc:

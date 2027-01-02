@@ -26,7 +26,7 @@ class FilteredActorTest(unittest.TestCase):
         view._surface_selection_base_rgb = np.zeros((12,3),np.uint8)
         view.display_mode = "patches"
         view.patch_labels = np.repeat(np.arange(6),2)
-        view.selected_patch_id = None
+        view.selected_patch_id = view._selected_surface_group = view._isolated_patch_id = None
         view._surface_excluded_ids = set()
         view.plotter = Mock(renderer=vtkRenderer())
         view._pose_actor = vtkActor()
@@ -52,7 +52,8 @@ class FilteredActorTest(unittest.TestCase):
         self.assertTrue(selected.GetForceOpaque())
         cells = pv.wrap(selected.GetMapper().GetInput())
         self.assertEqual(cells.n_cells,2)
-        np.testing.assert_array_equal(cells.cell_data["Assignment RGB"][0],[255,38,148])
+        # Focus keeps the robot ownership color.
+        np.testing.assert_array_equal(cells.cell_data["Assignment RGB"][0],[75,168,255])
         np.testing.assert_array_equal(mesh.cell_data[key][:,3],[0]*2+[20]*10)
         view.set_selected_patch(1)
         np.testing.assert_array_equal(mesh.cell_data[key][:,3],[20]*2+[0]*2+[20]*8)
