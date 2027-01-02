@@ -33,7 +33,7 @@ class AuboWindow(MainWindow):
             self._refresh_selected_robot_pose_display()
             self._atx_handoff=None
             self._confirmed_x_export_state=None
-            self.status_bar.showMessage("AUBO installation updated. Verify Robot 1 Y before use. Regenerate ATX–AT5 if mounts changed.",20000)
+            self.status_bar.showMessage("Robot 2 mount Z is 0.600 m. Installation poses are read-only. Regenerate ATX–AT5 for the updated cell.",20000)
         self.product_file_settings = QSettings("DigitalHeroesRobot","AuboI5PaintingRobot")
         # The live simulation profile already applies the requested 5% margin.
         # Migrate the old AUBO defaults once; future explicit user settings
@@ -106,10 +106,8 @@ class AuboWindow(MainWindow):
         if self._operation_running:return
         from PySide6.QtWidgets import QProgressDialog
         from PySide6.QtCore import Qt
-        import copy
         from core.aubo_preview import load_model
         from core.aubo_installation import propose_installation
-        from ui.world_robot_settings import save_world_robot_settings
         progress=QProgressDialog("Preparing CAD-aware installation search…","Cancel",0,0,self)
         progress.setWindowModality(Qt.WindowModal);progress.setMinimumDuration(0);progress.show()
         def stop():
@@ -129,15 +127,8 @@ class AuboWindow(MainWindow):
             for s,pose in proposal["robots"].items():
                 xyz=", ".join(f"{v:.3f}" for v in pose["position"])
                 lines.append(f"{s.upper()}: XYZ ({xyz}) m, yaw {pose['rpy_deg'][2]:.0f}° · {proposal['individual_witnesses'][s]}/{proposal['witnesses']} sampled CAD witnesses")
-            message="\n".join(lines)+f"\n\nCombined sampled axial IK witnesses: {proposal['combined_witnesses']}/{proposal['witnesses']}\nExpanded search: {'yes' if proposal['expanded'] else 'no'}\nRobot 1 parked envelope wall clearance: {1000*proposal['robot1_wall_clearance_m']:.1f} mm\n\nProposal only; confirm physically mountable. Product world pose remains unchanged. All prior ATX–AT5 exports must be regenerated."
-            if QMessageBox.question(self,"Apply candidate installation?",message,QMessageBox.Yes|QMessageBox.No,QMessageBox.No)!=QMessageBox.Yes:return
-            updated=copy.deepcopy(settings);updated["robots"]=proposal["robots"]
-            save_world_robot_settings(self.world_robot_settings_path,updated)
-            self.world_robot_settings=updated
-            self.replay_panel.close_session()
-            self._atx_handoff=None;self._confirmed_x_export_state=None;self._side_optimization_handoff=None
-            self._refresh_selected_robot_pose_display();self._refresh_workflow_ui()
-            self.status_bar.showMessage("Installation proposal applied; regenerate ATX–AT5 and run combined RViz preflight.",15000)
+            message="\n".join(lines)+f"\n\nCombined sampled axial IK witnesses: {proposal['combined_witnesses']}/{proposal['witnesses']}\nExpanded search: {'yes' if proposal['expanded'] else 'no'}\nRobot 1 parked envelope wall clearance: {1000*proposal['robot1_wall_clearance_m']:.1f} mm\n\nPreview only. Installed robot poses are read-only."
+            QMessageBox.information(self,"Installation preview",message)
         except Exception as exc:
             progress.close()
             QMessageBox.warning(self,"Cell installation optimization",str(exc))
@@ -356,37 +347,16 @@ class AuboWindow(MainWindow):
 
     def _checked_replay_snapshot(self):
         from core.aubo_preview import load_model
-        from core.aubo_cell_collision import replay_wall_proposal
-        from ui.world_robot_settings import save_world_robot_settings
+        from core.aubo_workplace import WorkplaceGuard, station_matrix
         workspace,settings,product=self._replay_snapshot()
         model,mesh_path=load_model(workspace)
-        import copy
-        settings=copy.deepcopy(settings)
-        proposal=replay_wall_proposal(model,mesh_path,settings,product)
-        if proposal is None:
-            return workspace,settings,product
-        updated,reason,gap=proposal
-        old=settings["robots"]["robot1"]["position"][1]
-        new=updated["robots"]["robot1"]["position"][1]
-        cad="Current CAD pose screened." if product is not None else "No CAD loaded."
-        message=(f"Robot 1 {reason}.\n\nSave Robot 1 simulation base Y from {old:.6f} to {new:.6f} m? "
-                 f"Parked wall clearance including padding: {gap*1000:.1f} mm. "
-                 f"Other robots and conveyor stay fixed. {cad}\n\n"
-                 "This changes the shared installation. Confirm the mounting location before use. "
-                 "Regenerate ATX–AT5 and CSV files. Motion is unverified.")
-        if QMessageBox.question(self,"Robot 1 wall conflict",message,
-                                QMessageBox.Yes|QMessageBox.No,QMessageBox.No)!=QMessageBox.Yes:
-            raise RuntimeError(f"Robot 1 {reason}. Installation unchanged.")
-        if self._operation_running or self.world_robot_settings!=settings:
-            raise RuntimeError("Station changed during review. Restart replay.")
-        save_world_robot_settings(self.world_robot_settings_path,updated)
-        self.world_robot_settings=updated
-        self._atx_handoff=None
-        self._confirmed_x_export_state=None
-        self._side_optimization_handoff=None
-        self._refresh_selected_robot_pose_display()
-        self._refresh_workflow_ui()
-        return workspace,updated,product
+        guard=WorkplaceGuard(model,mesh_path)
+        parked=[model["initial"][j] for j in model["joints"]]
+        for name,pose in settings["robots"].items():
+            reason=guard.conflict(station_matrix(pose),parked)
+            if reason:
+                raise RuntimeError(f"{name}: {reason}. Replay blocked. Robot mounts are read-only.")
+        return workspace,settings,product
 
     def _replay_snapshot(self):
         if self._operation_running:

@@ -6,7 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
-from core.aubo_workplace import ROBOT3_POSITION
+from core.aubo_workplace import ROBOT2_HEIGHT_M, ROBOT3_POSITION, migrate_settings
 from core.world_pose import world_pose_record_to_matrix
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QKeyEvent
@@ -25,8 +25,8 @@ DEFAULT_WORLD_ROBOT_SETTINGS = {
     "workspace_x_max_m": 5.1,
     "product_world_configured": False,
     "robots": {
-        "robot1": {"position": [0.0, 0.0, 0.0], "rpy_deg": [0.0, 0.0, 0.0]},
-        "robot2": {"position": [0.0, 0.0, 0.0], "rpy_deg": [0.0, 0.0, 0.0]},
+        "robot1": {"position": [0.94, 0.64, 0.8], "rpy_deg": [0.0, 0.0, 0.0]},
+        "robot2": {"position": [0.395, -0.5, ROBOT2_HEIGHT_M], "rpy_deg": [0.0, 0.0, 180.0]},
         "robot3": {"position": list(ROBOT3_POSITION), "rpy_deg": [0.0, 0.0, 180.0]},
     },
     "product_world": {"position": [0.0, 0.0, 0.0], "rpy_deg": [0.0, 0.0, 0.0]},
@@ -98,11 +98,12 @@ def load_world_robot_settings(path: str | Path, product_transform=None) -> dict:
                     payload.get("product_world_configured", "product_world" in payload)
                 )
                 for robot_name in ("robot1", "robot2", "robot3"):
+                    default = settings["robots"][robot_name]
                     pose = payload.get("robots", {}).get(robot_name, {})
                     if isinstance(pose, dict):
                         settings["robots"][robot_name] = {
-                            "position": list(pose.get("position", [0.0] * 3)),
-                            "rpy_deg": list(pose.get("rpy_deg", [0.0] * 3)),
+                            "position": list(pose.get("position", default["position"])),
+                            "rpy_deg": list(pose.get("rpy_deg", default["rpy_deg"])),
                         }
                 product = payload.get("product_world", {})
                 if isinstance(product, dict):
@@ -117,12 +118,19 @@ def load_world_robot_settings(path: str | Path, product_transform=None) -> dict:
         matrix = np.asarray(product_transform, dtype=np.float64)
         if matrix.shape == (4, 4) and np.all(np.isfinite(matrix)):
             settings["product_world"] = _pose_record(matrix)
+    settings["robots"]["robot2"]["position"][2] = ROBOT2_HEIGHT_M
     return settings
 
 
 def save_world_robot_settings(path: str | Path, settings: dict) -> None:
     config = Path(path)
     config.parent.mkdir(parents=True, exist_ok=True)
+    if config.exists():
+        installed = migrate_settings(load_world_robot_settings(config))["robots"]
+        if settings["robots"] != installed:
+            raise ValueError("Robot installation poses are read-only. Reload the station settings.")
+    if settings["robots"]["robot2"]["position"][2] != ROBOT2_HEIGHT_M:
+        raise ValueError("Robot 2 installation height must be 0.600 m.")
     selected_robot = str(settings.get("selected_robot", "robot1")).lower()
     payload = {
         **workspace_motion_settings(settings),
@@ -228,7 +236,7 @@ class WorldRobotSettingsDialog(QDialog):
         body_layout.setContentsMargins(2, 4, 8, 4)
         body_layout.setSpacing(8)
 
-        robot_group = QGroupBox("ROBOT INSTALLATION — WORLD FRAME")
+        robot_group = QGroupBox("ROBOT INSTALLATION — WORLD FRAME (READ-ONLY)")
         robot_layout = QVBoxLayout(robot_group)
         robot_layout.setSpacing(8)
         for index in range(1, 4):
@@ -339,6 +347,9 @@ class WorldRobotSettingsDialog(QDialog):
                           10000.0 if column < 3 else 36000.0)
             spin.setSingleStep(0.01 if column < 3 else 1.0)
             spin.setValue(float(value))
+            if key[0] == "robot":
+                spin.setReadOnly(True)
+                spin.setButtonSymbols(QDoubleSpinBox.ButtonSymbols.NoButtons)
             spin.setKeyboardTracking(True)
             spin.valueChanged.connect(self._refresh_local_poses)
             grid.addWidget(label, 0, column)
@@ -348,6 +359,9 @@ class WorldRobotSettingsDialog(QDialog):
         return wrapper
 
     def _read_pose(self, key):
+        if key[0] == "robot":
+            # Keep full precision even when the display rounds the installed pose.
+            return self.settings["robots"][key[1]]
         values = [float(field.value()) for field in self._input_fields[key]]
         return {"position": values[:3], "rpy_deg": values[3:]}
 

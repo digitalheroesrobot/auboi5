@@ -1679,7 +1679,7 @@ class MainWindow(QMainWindow):
         )
         self.world_robot_settings_button.setObjectName("PrimaryButton")
         self.world_robot_settings_button.setToolTip(
-            "Configure Robot1, Robot2, Robot3 installation poses and the product pose in the World frame."
+            "View fixed robot poses and configure the product pose and conveyor in the World frame."
         )
         self.world_robot_settings_button.clicked.connect(
             self._open_world_robot_settings

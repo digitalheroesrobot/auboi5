@@ -19,14 +19,84 @@ class WorkplaceTests(unittest.TestCase):
     def test_migrate_default_mount_and_preserve_operator_edits(self):
         old=self.settings();new=migrate_settings(old)
         for name,yaw in (("robot1",0),("robot2",180),("robot3",180)):
-            a=old["robots"][name];b=new["robots"][name]
-            self.assertEqual([.94,.64,.8] if name=="robot1" else [1.7,-.55,.8] if name=="robot3" else a["position"],b["position"])
+            b=new["robots"][name]
+            expected={"robot1":[.94,.64,.8],"robot2":[.395,-.5,.6],"robot3":[1.7,-.55,.8]}
+            self.assertEqual(expected[name],b["position"])
             self.assertEqual(b["rpy_deg"],[0,0,yaw])
             # Actual AUBO nominal nozzle local -Y points toward conveyor Y=0.
             direction=station_matrix(b)[:3,:3]@[0.,-1.,0.]
             self.assertLess(direction[1]*b["position"][1],0)
         new["robots"]["robot2"]["rpy_deg"]=[0,0,170]
         self.assertEqual(migrate_settings(new),new)
+
+    def test_v3_only_changes_second_mount_height(self):
+        from copy import deepcopy
+        saved = migrate_settings(self.settings())
+        saved["aubo_workplace_version"] = 3
+        saved["robots"]["robot1"]["position"][1] = .631
+        saved["robots"]["robot2"] = dict(position=[.417,-.48,.5], rpy_deg=[1,2,177])
+        saved["robots"]["robot3"]["position"][1] = -.49
+        expected = deepcopy(saved)
+        expected["aubo_workplace_version"] = 4
+        expected["robots"]["robot2"]["position"][2] = .6
+        self.assertEqual(migrate_settings(saved), expected)
+        self.assertEqual(saved["robots"]["robot2"]["position"][2], .5)
+        self.assertEqual(migrate_settings(expected), expected)
+
+    def test_robot2_mount_from_installed_settings(self):
+        import xml.etree.ElementTree as ET
+        from core.aubo_rviz import station_urdf
+        from core.aubo_workplace import saved_bases
+        workspace = Path(__file__).resolve().parents[2]
+        base = saved_bases(workspace)["robot2"]
+        model = dict(root="base_link", urdf='<robot name="test"><link name="base_link"/></robot>',
+                     joints=[], initial={}, base="base_link")
+        from unittest.mock import patch
+        with patch("core.aubo_rviz.root_matrix", side_effect=lambda model,b:b):
+            xml = station_urdf(model, "robot2", world_base=base)
+        joint = ET.fromstring(xml).find("joint[@name='robot2_cell_mount']")
+        self.assertEqual(joint.get("type"), "fixed")
+        self.assertAlmostEqual(float(joint.find("origin").get("xyz").split()[2]), .6)
+
+    def test_read_only_station_fields_preserve_calibration(self):
+        import json
+        from copy import deepcopy
+        try:
+            from PySide6.QtWidgets import QApplication
+        except ImportError:
+            self.skipTest("Qt unavailable")
+        from ui.world_robot_settings import (WorldRobotSettingsDialog,
+            load_world_robot_settings, save_world_robot_settings)
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)/"world_robot_settings.json"
+            config = migrate_settings(self.settings())
+            config["robots"]["robot1"]["position"][0] = .94001234
+            path.write_text(json.dumps(config))
+            saved = load_world_robot_settings(path)
+            dialog = WorldRobotSettingsDialog(saved)
+            for name in config["robots"]:
+                fields = dialog._input_fields["robot",name]
+                self.assertEqual(len(fields),6)
+                self.assertTrue(all(field.isReadOnly() for field in fields))
+            self.assertEqual(dialog._input_fields["robot","robot2"][2].value(),.6)
+            dialog._input_fields["robot","robot2"][2].setValue(.9)
+            product = dialog._input_fields["product","world"][2]
+            self.assertFalse(product.isReadOnly())
+            product.setValue(1.25)
+            dialog._workspace_motion_fields["workspace_conveyor_speed_mm_s"].setValue(35.)
+            dialog._save()
+            save_world_robot_settings(path,dialog.settings)
+            loaded = load_world_robot_settings(path)
+            self.assertEqual(loaded["robots"],config["robots"])
+            self.assertEqual(loaded["product_world"]["position"][2],1.25)
+            self.assertEqual(loaded["workspace_conveyor_speed_mm_s"],35.)
+            changed = deepcopy(loaded)
+            changed["robots"]["robot3"]["rpy_deg"][2] = 10.
+            with self.assertRaisesRegex(ValueError,"read-only"):
+                save_world_robot_settings(path,changed)
+            self.assertEqual(load_world_robot_settings(path),loaded)
 
     def test_robot3_v2_upgrade_and_urdf_mount(self):
         import xml.etree.ElementTree as ET
@@ -56,7 +126,7 @@ class WorkplaceTests(unittest.TestCase):
         saved["robots"]["robot2"]["rpy_deg"][2]=127.
         saved["product_world"]={"position":[.59,.005,1.2]}
         expected=deepcopy(saved)
-        expected["aubo_workplace_version"]=3
+        expected["aubo_workplace_version"]=4
         expected["robots"]["robot1"]["position"][1]=.640
         self.assertEqual(migrate_settings(saved),expected)
         saved["robots"]["robot1"]["rpy_deg"][2]=20.

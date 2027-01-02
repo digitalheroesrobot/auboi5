@@ -12,7 +12,8 @@ import numpy as np
 from core.world_pose import world_rpy_to_rotation_matrix
 
 VERSION=1  # Geometry signature format. Actual base matrices are signed below.
-SETTINGS_VERSION=3
+SETTINGS_VERSION=4
+ROBOT2_HEIGHT_M=.6
 ROBOT3_POSITION=(1.7,-.55,.8)
 STATIONS=("robot1","robot2","robot3")
 SIDE_X=(0.,5.1)
@@ -36,11 +37,15 @@ def validate_base(value):
     return b
 
 def migrate_settings(settings):
-    """Proposed upright installation, zero-joint nozzle points inward."""
+    """Upgrade legacy station poses without changing existing v3 calibration except Robot 2 Z."""
     result=copy.deepcopy(settings)
     version=result.get("aubo_workplace_version")
-    if version==SETTINGS_VERSION:return result
-    if version not in (None,1,2):raise ValueError("Unknown AUBO workplace settings version")
+    if version not in (None,1,2,3,SETTINGS_VERSION):
+        raise ValueError("Unknown AUBO workplace settings version")
+    result["robots"]["robot2"]["position"][2]=ROBOT2_HEIGHT_M
+    result["aubo_workplace_version"]=SETTINGS_VERSION
+    if version in (3,SETTINGS_VERSION):
+        return result
     first=result["robots"]["robot1"]
     legacy=(version != 2 and list(first["position"])==[.94,.655,.8] and
             list(first["rpy_deg"])==([0.,0.,180.] if version is None else [0.,0.,0.]))
@@ -57,13 +62,12 @@ def migrate_settings(settings):
     if (list(settings["robots"]["robot3"]["rpy_deg"])==[0.,0.,old_yaw]
             and list(third["position"])==[1.7,-.45,.8]):
         third["position"]=list(ROBOT3_POSITION)
-    result["aubo_workplace_version"]=SETTINGS_VERSION
     return result
 
 def saved_bases(workspace):
     path=Path(workspace)/"aubo-painting-robot/config/world_robot_settings.json"
     settings=json.loads(path.read_text())
-    if settings.get("aubo_workplace_version")!=SETTINGS_VERSION:
+    if settings != migrate_settings(settings):
         raise ValueError("Restart AUBO Control Station to initialize the workplace settings")
     return {s:station_matrix(settings["robots"][s]) for s in STATIONS}
 
