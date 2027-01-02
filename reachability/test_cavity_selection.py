@@ -182,3 +182,28 @@ class FaceFirstTests(unittest.TestCase):
         self.assertTrue(merged["spray_on"].all())
         pts,_ = merged["planar_orbit"][1](1.875*length+np.array([-.01,0.,.01]))
         np.testing.assert_allclose(pts,np.tile(route["nozzle_mm"][-1],(3,1)),atol=1e-6)
+
+    def test_face_follows_long_and_narrow_rims_in_either_orientation(self):
+        from core.cavity_selection import opening
+        from core.cavity_contour import fit_rectangle, build
+        from core.cavity_face import face_first
+        for width,height,band in [(90,70,10),(1800,130,6),(80,1000,10),(2400,1600,15)]:
+            with self.subTest(width=width,height=height):
+                v,f,labels = pocket()
+                for j,size in enumerate((width,height)):
+                    old = (240,180)[j]
+                    v[:,j] = np.interp(v[:,j],[-40,0,old,old+40],[-band,0,size,size+band])
+                mouth = opening(v,f,labels==10,VIEW)
+                fit = fit_rectangle(mouth,mouth["ring"]-mouth["center"])
+                route = face_first(mouth,fit,5.,10,50.,lambda:None)
+                inner = build(mouth,fit,5.,{10},lambda:None,tilt_deg=10.)
+                for key in ("nozzle_mm","direction","quat_xyzw"):
+                    np.testing.assert_array_equal(route[key][-len(inner[key]):],inner[key])
+                self.assertTrue(route["spray_on"].all())
+                length = route["face_length_mm"]
+                points,_ = route["planar_orbit"][1](np.linspace(0.,length,int(length*2)+1))
+                x,y,z = points.T
+                np.testing.assert_allclose(z,50.,atol=1e-8)
+                self.assertTrue(np.all((x>=-band)&(x<=width+band)&(y>=-band)&(y<=height+band)))
+                self.assertFalse(np.any((x>0)&(x<width)&(y>0)&(y<height)))
+                np.testing.assert_allclose(np.ptp(points[:,:2],axis=0),[width+band,height+band],atol=.1)

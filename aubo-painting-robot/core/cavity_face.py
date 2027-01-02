@@ -24,21 +24,40 @@ def _radius(loop, directions, stop):
     return result
 
 
-def _face_curve(mouth, fit, d, stop):
+def _perimeter(points, step):
+    """Sample a closed polygon uniformly in millimetres, including long sides."""
+    closed = np.vstack((points, points[0]))
+    arc = np.r_[0., np.cumsum(np.linalg.norm(np.diff(closed, axis=0), axis=1))]
+    if arc[-1] <= 0:
+        raise ValueError("Degenerate opening perimeter")
+    # Bound fitting work only. The final path still uses the requested spacing.
+    count = int(np.clip(np.ceil(arc[-1]/step), 64, MAX_KNOTS))
+    s = np.linspace(0., arc[-1], count, endpoint=False)
+    return np.column_stack([np.interp(s, arc, column) for column in closed.T]), arc[-1]/count
+
+
+def _face_curve(mouth, fit, d, step, stop):
     center, basis, spans = fit[:3]
     axis = mouth["axis"]
     # Match the old start tangent (+local X) and finish slightly upstream.
-    angle = np.linspace(0., 2*np.pi, 1024, endpoint=False)
-    dirs = np.column_stack((np.sin(angle), -np.cos(angle)))
     ring = (mouth["ring"]-center) @ basis.T
     others = [(loop-center) @ basis.T for loop in mouth["loops"] if loop is not mouth["ring"]]
+    # Uniform angles undersample the ends of elongated openings. Include
+    # every CAD corner as well as samples along the physical rim.
+    samples, _ = _perimeter(ring, step)
+    x, y = np.vstack([samples, ring, *others]).T
+    angle = np.unique(np.r_[0., np.arctan2(x, -y) % (2*np.pi)])
+    dirs = np.column_stack((np.sin(angle), -np.cos(angle)))
     inner = _radius(ring, dirs, stop)
     outer = np.minimum.reduce([_radius(loop, dirs, stop) for loop in others])
     if not np.isfinite(outer).all() or not np.all(outer > inner):
         raise ValueError("No continuous face band around the selected opening")
     # Round CAD corners without crossing the selected rim or a bolt hole.
-    for sigma in (12., 6., 3., 1.):
-        xy = gaussian_filter1d(dirs*((inner+outer)/2)[:, None], sigma, axis=0, mode="wrap")
+    width = np.min(outer-inner)
+    mid, pitch = _perimeter(dirs*((inner+outer)/2)[:, None], min(step, width/6))
+    for fraction in (.35, .18, .09, .04):
+        sigma = fraction*width/pitch
+        xy = gaussian_filter1d(mid, sigma, axis=0, mode="wrap")
         radius = np.linalg.norm(xy, axis=1)
         rays = xy/radius[:, None]
         if (np.all(radius > _radius(ring, rays, stop)) and
@@ -57,7 +76,8 @@ def face_first(mouth, fit, spacing, label, standoff, stop):
     """One closed face pass, tangent insertion and unchanged 10° inner orbit."""
     inside = build(mouth, fit, spacing, {label}, stop, tilt_deg=10.)
     inner_length, orbit = inside["planar_orbit"]
-    length, face = _face_curve(mouth, fit, standoff, stop)
+    step = min(2., spacing)
+    length, face = _face_curve(mouth, fit, standoff, step, stop)
     axis = mouth["axis"]
     x = fit[1][0]
     front = Rotation.from_matrix(np.column_stack((x, np.cross(axis, x), axis)))
@@ -95,7 +115,6 @@ def face_first(mouth, fit, spacing, label, standoff, stop):
             quat[inner] = rotations.as_quat()
         return xyz, Rotation.from_quat(quat)
 
-    step = min(2., spacing)
     n, m = int(np.ceil(length/step)), int(np.ceil(arc[-1]/step))
     total = n+m+len(inside["nozzle_mm"])
     if total > MAX_KNOTS:
