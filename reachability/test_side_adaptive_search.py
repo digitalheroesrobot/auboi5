@@ -95,7 +95,7 @@ class AdaptiveSide(TestCase):
         success=dict(scene="CLEAR_AT_SAMPLES",passed=True,stages={"6-9":True},
                      _at4={"checked":True},saved_side_joints=True)
         failure=dict(scene="BLOCKED_BY_CAD",passed=False,stages={},gun_collision=[False,False])
-        for retry in (False,True):
+        for retry in (0,1,2):
             with ExitStack() as stack:
                 def mock(name,value):
                     return stack.enter_context(patch("core."+name,return_value=value))
@@ -113,11 +113,21 @@ class AdaptiveSide(TestCase):
                 mock("side_reschedule.trajectory",dict(path,world_mm=np.zeros((2,3))))
                 mock("side_validation.clearance",None)
                 check=mock("side_validation.validate",None)
-                check.side_effect=[failure.copy(),success.copy()] if retry else [success.copy()]
+                recovery=mock("side_corridor.recover",[])
+                if retry==2:
+                    second=dict(item,start_s=3.,end_s=4.,transfer_s=1.)
+                    larger=dict(plan,schedule=[item,second],seconds=3.,percent=95.)
+                    mock("side_reschedule.schedules",[(larger,dict(path,world_mm=np.zeros((2,3))))])
+                    mock("side_fast.recover_local",[])
+                    recovery.return_value=[(larger,dict(path,world_mm=np.ones((2,3))))]
+                    check.side_effect=[failure.copy(),dict(failure,scene="INCOMPLETE_IK"),success.copy()]
+                else:
+                    check.side_effect=[failure.copy(),success.copy()] if retry else [success.copy()]
                 result=analyse(vertices,[[0,1,2]],[1],[True],[1],{1:"visible_side"},
                                dict(spray_cone_angle_deg=50.),None,Event(),lambda _:None,
                                product=np.eye(4),robot_base=base,vertical_config=({},100.,300.),
                                side_seed="proposal.npz")
                 self.assertTrue(result["at4"]["checked"])
-                self.assertEqual(fresh.call_count,int(retry))
+                self.assertEqual(recovery.call_count,int(retry==2))
+                self.assertEqual(fresh.call_count,int(bool(retry)))
                 self.assertEqual(check.call_count,1+int(retry))

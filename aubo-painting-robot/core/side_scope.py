@@ -200,7 +200,21 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,view,event,pr
                                 except (ValueError,RuntimeError,OSError,ImportError) as exc:
                                     stop()
                                     progress(f"[F6] Roll proposal unavailable · {exc}")
-                    options=with_roll_retries(options)
+                    # Exhaust the original search first. A successful route must
+                    # never be displaced by the more expensive IK recovery.
+                    incomplete=[]
+                    def last_resort():
+                        if not incomplete or (best and best[0]):
+                            return
+                        from core.side_corridor import recover
+                        seed=max(incomplete,key=lambda p:p["percent"])
+                        try:
+                            yield from recover(seed,result["vertical"],speed,frame,base,workspace,
+                                               v,f,robot_name,event,stop,progress,vertical_config[2])
+                        except (ValueError,RuntimeError,OSError,ImportError) as exc:
+                            stop()
+                            progress(f"[F6] Roll corridor unavailable · {exc}")
+                    options=chain(with_roll_retries(options),last_resort())
                     history=[]
                     best=None
                     for index,(plan,candidate) in enumerate(options):
@@ -223,6 +237,12 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,view,event,pr
                         meter.cause=six.get("collision_cause")
                         retries.record(plan,candidate,six)
                         reason=six["scene"]
+                        if (reason in ("INCOMPLETE_IK","BLOCKED_NO_CONTINUOUS_IK")
+                                and plan.get("relative_speed")==0 and not plan.get("turn_strength")
+                                and not plan.get("contact_retry") and candidate.get("met")
+                                and 2<=len(plan.get("schedule",()))<=50
+                                and all("section" in s and "offset_x" in s for s in plan["schedule"])):
+                            incomplete.append(plan)
                         if (reason=="BLOCKED_BY_CAD" and plan.get("relative_speed")==0
                                 and plan.get("order_change")!="CAD-clear stroke run" and len(tried_cad)<3
                                 and np.any(six.get("gun_collision",()))):

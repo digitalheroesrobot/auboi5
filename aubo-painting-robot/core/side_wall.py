@@ -37,6 +37,10 @@ class WallScreen:
 
     def margin(self, q, stop):
         """Minimum signed sampled bounding-box gap in metres, in world axes."""
+        return float(self.margins(q, stop).min())
+
+    def margins(self, q, stop):
+        """Return one wall gap per independent wrist probe."""
         frames = {self.root: np.eye(4)[None]}
         for parent,child,origin,idx,axis in self.steps:
             pose = frames[parent] @ origin
@@ -45,7 +49,7 @@ class WallScreen:
                 pose[:,:3,:3] = pose[:,:3,:3] @ Rotation.from_rotvec(q[:,idx,None]*axis).as_matrix()
             frames[child] = pose
         world = self.base @ np.linalg.inv(frames[self.reference])
-        gap = np.inf
+        gap = np.full(len(q), np.inf)
         for link,origin,kind,data in self.geometry:
             stop()
             pose = world @ frames[link] @ origin
@@ -62,13 +66,13 @@ class WallScreen:
                     axis = np.abs(r[:,:,2])
                     extent = radius*np.sqrt(np.maximum(0.,1-axis**2))+half*axis
                 lo,hi = p-extent,p+extent
-            gap = min(gap, CEILING_Z-hi[:,2].max())
+            gap = np.minimum(gap, CEILING_Z-hi[:,2])
             active = (hi[:,0]>=SIDE_X[0]) & (lo[:,0]<=SIDE_X[1]) & (hi[:,2]>=0) & (lo[:,2]<=CEILING_Z)
             if active.any():
-                gap = min(gap, SIDE_Y-hi[active,1].max())
-        if not np.isfinite(gap):
+                gap = np.minimum(gap, np.where(active, SIDE_Y-hi[:,1], np.inf))
+        if not np.isfinite(gap).all():
             raise ValueError("Invalid Side wall margin")
-        return float(gap)
+        return gap
 
 
 def sampled_gap(walls, q, stop, edges=()):
