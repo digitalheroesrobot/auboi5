@@ -115,22 +115,24 @@ def solve(plan, roll, label, ctx, *, repair=False):
         plan = rebuild(plan, centre, factors)
 
 
-def screened(result, screen, ctx):
+def screened(result, screen, ctx, *, remaining=2, previous=None):
     """Repair a blocked transfer with smooth axial rotation, keeping the spray axis."""
     plan, path, spin = result
     t = path["time_s"]
     def blocked(p):
-        ids = np.arange(0, len(p["time_s"]), 6)
+        ids = np.unique(np.r_[np.arange(0, len(p["time_s"]), 6), len(p["time_s"])-1])
         return ids[~screen(p["_atx_joints"][ids], p["origin_x_mm"][ids])]
-    collisions = blocked(path)
+    collisions = blocked(path) if previous is None else previous
     if not len(collisions):
         yield plan, path
         return
     edges = knots(plan)
     phases = np.searchsorted(edges, t[collisions], side="right")-1
+    phases = np.clip(phases, 0, len(edges)-2)
     phase = int(np.bincount(phases).argmax())
     centre = (edges[phase]+edges[phase+1])/2
     width = np.clip(.9*(edges[phase+1]-edges[phase]), 1.2, 3.)
+    partial = None
     for angle in (-45, 45, -60, 60):
         def corrected(clock, new_edges):
             mapped = np.interp(clock, new_edges, edges)
@@ -138,18 +140,32 @@ def screened(result, screen, ctx):
             delta = np.deg2rad(angle)*u**3*(10-15*u+6*u*u)
             return smooth_roll(clock, clock, np.interp(mapped, t, spin)+delta, .08)
         fixed = solve(plan, corrected, path["roll_family"], ctx, repair=True)
-        if fixed and not len(blocked(fixed[1])):
+        if not fixed:
+            continue
+        hits = blocked(fixed[1])
+        if not len(hits):
             yield fixed[:2]
             return
+        # Continue from the best partial repair only if it clears the
+        # targeted phase without introducing contact in any new phase.
+        if remaining and len(hits) < len(collisions):
+            other = np.searchsorted(knots(fixed[0]), fixed[1]["time_s"][hits], side="right")-1
+            other = np.clip(other, 0, len(edges)-2)
+            if (phase not in other and np.isin(other, phases).all()
+                    and (partial is None or len(hits) < len(partial[1]))):
+                partial = fixed, hits
+    if partial:
+        yield from screened(partial[0], screen, ctx, remaining=remaining-1, previous=partial[1])
 
 
-def candidates(plan, ctx, screen, progress):
+def candidates(plan, ctx, screen, progress, *, centred_only=False):
     vertical, speed, frame, base, model, _, _, walls, stop = ctx
     for trial in placements(plan, vertical, base, speed):
         stop()
         path = trajectory(vertical, trial, speed, frame, stop)
         progress(f"[F6] Searching axial roll corridors at X {path['origin_x_mm'][0]:.1f} mm")
         for label, phases, angles in rolls(path, trial, model, base, walls, screen, stop):
+            progress(f"[F6] Connected roll family {label} across {len(phases)} anchors")
             for width in (.25, .4):
                 def profile(t, edges):
                     times = np.interp(phases, np.arange(len(edges)), edges)
@@ -157,6 +173,8 @@ def candidates(plan, ctx, screen, progress):
                 result = solve(trial, profile, label, ctx)
                 if result:
                     yield from screened(result, screen, ctx)
+        if centred_only:
+            break
 
 
 def recover(plan, vertical, speed, frame, base, workspace, vertices, faces,
@@ -170,8 +188,22 @@ def recover(plan, vertical, speed, frame, base, workspace, vertices, faces,
 
     spec, mesh = load_model(workspace)
     model = AxialIK(spec["urdf"], spec["base"], spec["tip"], spec["joints"])
-    report = dict(workplace_sha256=signature(name, base, saved_bases(workspace)))
-    screen = make_screen(spec, report, frame, base, workspace, vertices, faces, name, event, stop, progress)
     ctx = (vertical, speed, frame, base, model, limits(spec), min(maximum, vertical["max_speed"], 350.),
            WallScreen(spec, mesh, base), stop)
+    # An independent proposal generator. Sparse MoveIt probes can reject
+    # an entire family even when the smoothed, retimed path would be clear.
+    try:
+        from core.side_mesh_probe import local_screen
+        progress("[F6] Local STL search for a continuous roll sequence")
+        local = local_screen(spec, mesh, ctx[-2], frame, vertices, faces, stop)
+        for trial, path in candidates(plan, ctx, local, progress, centred_only=True):
+            progress(f"[F6] Local STL candidate with {len(path['time_s'])} knots")
+            yield dict(trial, order_change="Local STL roll corridor"), path
+    except (ValueError, RuntimeError, OSError, ImportError) as exc:
+        stop()
+        progress(f"[F6] Local STL search unavailable · {exc}")
+    progress("[F6] Searching roll alternatives with MoveIt")
+    report = dict(workplace_sha256=signature(name, base, saved_bases(workspace)))
+    screen = make_screen(spec, report, frame, base, workspace, vertices, faces, name, event, stop, progress)
     yield from candidates(plan, ctx, screen, progress)
+    progress("[F6] Roll search exhausted")

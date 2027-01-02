@@ -78,3 +78,43 @@ class CorridorTests(TestCase):
         gaps = self.walls.margins(poses, self.stop)
         np.testing.assert_allclose(gaps, [self.walls.margin(q[None],self.stop) for q in poses])
         self.assertAlmostEqual(gaps.min(), self.walls.margin(poses,self.stop))
+
+    def test_separate_contacts_and_last_knot(self):
+        t = np.linspace(0,3,20)
+        def result(level):
+            path = dict(time_s=t, origin_x_mm=t*10, roll_family=4,
+                        _atx_joints=np.full((len(t),6), level))
+            return self.plan, path, np.zeros_like(t)
+        def probe(q, x):
+            return ((x>0) | (q[:,0]>=1)) & ((x<30) | (q[:,0]>=2))
+        with patch("core.side_corridor.solve", side_effect=[result(1)]*4+[result(2)]) as retry:
+            _, path = next(screened(result(0), probe, self.ctx))
+            self.assertEqual(retry.call_count,5)
+            self.assertEqual(path["_atx_joints"][-1,0],2)
+
+    def test_local_mesh_probe_tracks_conveyor_and_scale(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from core.side_mesh_probe import local_screen
+        from vtkmodules.vtkFiltersSources import vtkCubeSource
+        from vtkmodules.vtkIOGeometry import vtkSTLWriter
+        from vtkmodules.vtkFiltersCore import vtkTriangleFilter
+        with TemporaryDirectory() as folder:
+            filename = Path(folder)/"cube.STL"
+            source = vtkCubeSource()
+            triangles = vtkTriangleFilter()
+            triangles.SetInputConnection(source.GetOutputPort())
+            writer = vtkSTLWriter()
+            writer.SetInputConnection(triangles.GetOutputPort())
+            writer.SetFileName(str(filename))
+            self.assertTrue(writer.Write())
+            spec = robot('<mesh filename="cube.STL" scale=".02 .02 .02"/>')
+            spec["srdf"] = "<robot/>"
+            walls = WallScreen(robot('<sphere radius=".04"/>'), None, np.eye(4))
+            vertices = np.array([[0,-40,-40],[0,40,-40],[0,0,40]])
+            probe = local_screen(spec, lambda _:filename, walls, np.eye(4),
+                                 vertices, np.array([[0,1,2]]), self.stop)
+            q = np.zeros((4,6))
+            q[-1,0] = np.pi/2
+            np.testing.assert_array_equal(probe(q, np.array([120.,200.,240.,200.])),
+                                          [True,False,True,True])

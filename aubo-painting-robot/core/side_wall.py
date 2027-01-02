@@ -39,8 +39,8 @@ class WallScreen:
         """Minimum signed sampled bounding-box gap in metres, in world axes."""
         return float(self.margins(q, stop).min())
 
-    def margins(self, q, stop):
-        """Return one wall gap per independent wrist probe."""
+    def transforms(self, q):
+        """Batched URDF link poses in world coordinates."""
         frames = {self.root: np.eye(4)[None]}
         for parent,child,origin,idx,axis in self.steps:
             pose = frames[parent] @ origin
@@ -49,10 +49,15 @@ class WallScreen:
                 pose[:,:3,:3] = pose[:,:3,:3] @ Rotation.from_rotvec(q[:,idx,None]*axis).as_matrix()
             frames[child] = pose
         world = self.base @ np.linalg.inv(frames[self.reference])
+        return {k: world @ v for k,v in frames.items()}
+
+    def margins(self, q, stop):
+        """Return one wall gap per independent wrist probe."""
+        frames = self.transforms(q)
         gap = np.full(len(q), np.inf)
         for link,origin,kind,data in self.geometry:
             stop()
-            pose = world @ frames[link] @ origin
+            pose = frames[link] @ origin
             p, r = pose[:,:3,3], pose[:,:3,:3]
             if kind == "vertices":
                 # Project the convex support of the actual scaled collision mesh.

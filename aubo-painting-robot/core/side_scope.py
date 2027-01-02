@@ -203,6 +203,11 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,view,event,pr
                     # Exhaust the original search first. A successful route must
                     # never be displaced by the more expensive IK recovery.
                     incomplete=[]
+                    corridor_log=[]
+                    def corridor_progress(message):
+                        if message.startswith("[F6]"):
+                            corridor_log.append(message[:500])
+                        progress(message)
                     def last_resort():
                         if not incomplete or (best and best[0]):
                             return
@@ -210,10 +215,10 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,view,event,pr
                         seed=max(incomplete,key=lambda p:p["percent"])
                         try:
                             yield from recover(seed,result["vertical"],speed,frame,base,workspace,
-                                               v,f,robot_name,event,stop,progress,vertical_config[2])
+                                               v,f,robot_name,event,stop,corridor_progress,vertical_config[2])
                         except (ValueError,RuntimeError,OSError,ImportError) as exc:
                             stop()
-                            progress(f"[F6] Roll corridor unavailable · {exc}")
+                            corridor_progress(f"[F6] Roll corridor unavailable · {exc}")
                     options=chain(with_roll_retries(options),last_resort())
                     history=[]
                     best=None
@@ -272,6 +277,9 @@ def analyse(vertices,faces,labels,allowed,selected,methods,profile,view,event,pr
                             start_x_mm=float(candidate["origin_x_mm"][0]),
                             branches=six.get("branch_history",[]),passed=six["passed"]))
                         six["schedule_history"]=history
+                        six["corridor_diagnostics"]=corridor_log
+                        if candidate.get("roll_search") and corridor_log:
+                            corridor_progress(f"[F6] {plan.get('order_change')} validation · {reason}")
                         score=validation_rank(plan,candidate,six)
                         valid=score[0]
                         if reason=="UNAVAILABLE":
