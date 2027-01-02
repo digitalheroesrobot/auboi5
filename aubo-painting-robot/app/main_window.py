@@ -3453,7 +3453,7 @@ class MainWindow(QMainWindow):
             )
         )
 
-    def _planning_regions(self, *, combined=False, f6=False):
+    def _planning_regions(self, *, combined=False, f6=False, recording=False):
         """All stations use identical product topology, with independent region masks."""
         from core.plane_regions import planes, refine, restrict
         rules = self.reference_plane.rules
@@ -3468,6 +3468,9 @@ class MainWindow(QMainWindow):
         else:
             allowed = self._robot_paintable_mask(labels, allowed & (labels >= 0), f6=f6, refined=True)
             allowed = restrict(allowed, vertices, faces, labels, rules, self.selected_robot)
+        if recording:
+            from core.plane_regions import recording_mesh
+            return recording_mesh(mesh, vertices, faces, parent), allowed
         return vertices * MM_PER_UNIT[self.coordinate_unit], faces.copy(), labels, allowed
 
     def _robot_paintable_mask(self, labels, allowed, *, f6=False, refined=False):
@@ -6782,11 +6785,7 @@ class MainWindow(QMainWindow):
         if grouped_analysis:
             try:
                 from core.trajectory_x_search import search, cad_signature
-                factor=float(MM_PER_UNIT[self.coordinate_unit])
-                vertices=np.asarray(self.current_mesh.vertices,float).copy()*factor
-                faces=np.asarray(self.current_mesh.faces,int).copy()
-                labels=np.asarray(self.current_stage1_result["patch_labels"],int)
-                allowed=self._robot_paintable_mask(labels,(np.asarray(self.current_stage2_result["face_status_labels"])==FACE_PAINTABLE_CANDIDATE)&(labels>=0))
+                vertices, faces, labels, allowed = self._planning_regions()
                 profile=dict(self._get_current_spray_parameters()["sprayer_profile"])
                 footprint=_calculate_spray_footprint(profile,float(profile["standoff_mm"]))
                 profile["spray_cone_angle_deg"]=float(footprint["included_angle_deg"])
@@ -7635,16 +7634,8 @@ class MainWindow(QMainWindow):
                 raise ValueError("Confirm the product World pose in World Robot Settings first.")
             motion=workspace_motion_settings(self.world_robot_settings)
             factor=float(MM_PER_UNIT[self.coordinate_unit])
-            if manual_records is None:
-                vertices, faces, labels, allowed = self._planning_regions()
-            else:
-                # Recorded picks and their signatures refer to original CAD triangle IDs.
-                vertices = np.asarray(self.current_mesh.vertices, float) * factor
-                faces = np.asarray(self.current_mesh.faces, int).copy()
-                labels = np.asarray(self.current_stage1_result["patch_labels"], int).copy()
-                allowed = self._robot_paintable_mask(labels,
-                    (np.asarray(self.current_stage2_result["face_status_labels"]) == FACE_PAINTABLE_CANDIDATE)
-                    & (labels >= 0))
+            # Mouse picks and automatic controls share the same split cell IDs.
+            vertices, faces, labels, allowed = self._planning_regions()
             actor=self.viewer.get_product_transform().copy()
             product=self._product_world_transform_m(actor)
             robot=_pose_matrix(self.world_robot_settings["robots"][self.selected_robot])
@@ -7955,13 +7946,10 @@ class MainWindow(QMainWindow):
         product[0,3]=handoff["product"][0,3]
         settings=copy.deepcopy(self.world_robot_settings)
         settings["product_world"]=handoff["world_settings"]["product_world"]
-        factor=float(MM_PER_UNIT[self.coordinate_unit])
-        labels=np.asarray(self.current_stage1_result["patch_labels"],int)
-        allowed=self._robot_paintable_mask(labels,(np.asarray(self.current_stage2_result["face_status_labels"])==FACE_PAINTABLE_CANDIDATE)&(labels>=0))
+        vertices, faces, labels, allowed = self._planning_regions()
         profile=dict(self._get_current_spray_parameters()["sprayer_profile"])
         profile["spray_cone_angle_deg"]=float(_calculate_spray_footprint(profile,float(profile["standoff_mm"]))["included_angle_deg"])
-        signature=context_signature(np.asarray(self.current_mesh.vertices,float)*factor,
-            np.asarray(self.current_mesh.faces,int),labels,allowed,profile,
+        signature=context_signature(vertices,faces,labels,allowed,profile,
             float(self.robot_settings["waypoint_spacing_mm"]),fixed_x_tilt_limit(self.robot_settings))
         if (settings!=handoff["world_settings"] or self.robot_settings!=handoff["robot_settings"]
                 or not np.allclose(product,handoff["product"],atol=1e-9,rtol=0)
@@ -8776,6 +8764,7 @@ class MainWindow(QMainWindow):
             float(parameters["standoff_mm"]),
         )
         try:
+            route_mesh, allowed = self._planning_regions(recording=True)
             self.viewer.start_interactive_spray_path(
                 standoff=float(parameters["standoff_mm"]) / mm_per_unit,
                 cone_angle_deg=float(footprint["included_angle_deg"]),
@@ -8784,33 +8773,16 @@ class MainWindow(QMainWindow):
                 ),
                 sprayer_profile=parameters["sprayer_profile"],
                 coating_process=parameters["coating_process"],
-                excluded_face_mask=(
-                    ~self._robot_paintable_mask(
-                        np.asarray(self.current_stage1_result["patch_labels"]),
-                        np.asarray(self.current_stage2_result["face_status_labels"]) == FACE_PAINTABLE_CANDIDATE)
-                    if isinstance(self.current_stage2_result, dict)
-                    and self.current_stage2_result.get("face_status_labels") is not None
-                    else None
-                ),
+                route_mesh=route_mesh,
+                excluded_face_mask=~allowed,
                 resume_existing=bool(resume_existing),
             )
         except Exception as exc:
             QMessageBox.critical(self, "Interactive Spray Path Error", str(exc))
             return
         self._refresh_workflow_ui()
-        stage2_labels = np.asarray(
-            self.current_stage2_result.get("face_status_labels", [])
-            if isinstance(self.current_stage2_result, dict)
-            else []
-        )
-        excluded_count = (
-            int(np.count_nonzero(~self._robot_paintable_mask(
-                np.asarray(self.current_stage1_result["patch_labels"]),
-                stage2_labels == FACE_PAINTABLE_CANDIDATE)))
-            if stage2_labels.shape == (len(self.current_mesh.faces),)
-            else len(self.current_mesh.faces)
-        )
-        paintable_count = max(len(self.current_mesh.faces) - excluded_count, 0)
+        paintable_count = int(np.count_nonzero(allowed))
+        excluded_count = len(allowed) - paintable_count
         action_text = (
             "CONTINUE SPRAYING"
             if resume_existing
@@ -9538,8 +9510,7 @@ class MainWindow(QMainWindow):
             profile=dict(self._get_current_spray_parameters()["sprayer_profile"])
             footprint=_calculate_spray_footprint(profile,float(profile["standoff_mm"]))
             profile["spray_cone_angle_deg"]=float(footprint["included_angle_deg"])
-            labels=np.asarray(self.current_stage1_result["patch_labels"],int)
-            allowed=self._robot_paintable_mask(labels,(np.asarray(self.current_stage2_result["face_status_labels"])==FACE_PAINTABLE_CANDIDATE)&(labels>=0))
+            vertices, faces, labels, allowed = self._planning_regions()
             motion=workspace_motion_settings(self.world_robot_settings)
             def hole_sample_validator(point,quaternion):
                 nonlocal hole_checks
@@ -9555,8 +9526,7 @@ class MainWindow(QMainWindow):
                         and not self.viewer._interactive_check_gun_collision(gun)
                         and not self.viewer._interactive_hole_spray_plume_touches_wall(nozzle,direction))
             records=finish_sparse_groups(records,
-                np.asarray(self.current_mesh.vertices,float)*factor,np.asarray(self.current_mesh.faces,int),
-                labels,allowed,profile,float(self.robot_settings["waypoint_spacing_mm"]),
+                vertices,faces,labels,allowed,profile,float(self.robot_settings["waypoint_spacing_mm"]),
                 fixed_x_tilt_limit(self.robot_settings),factor,self.viewer.get_product_transform(),
                 motion["workspace_conveyor_speed_mm_s"]/1000.,
                 float(self.robot_settings["at2_min_paint_speed_mm_s"]),

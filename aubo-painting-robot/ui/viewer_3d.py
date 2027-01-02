@@ -5090,6 +5090,7 @@ class ProductViewer(QWidget):
         sprayer_profile=None, coating_process=None,
         excluded_face_mask=None,
         resume_existing=False,
+        route_mesh=None,
     ):
         """Start a spray session, optionally continuing the existing coated route.
 
@@ -5110,6 +5111,13 @@ class ProductViewer(QWidget):
         sampling_spacing = float(sampling_spacing)
         if self._interactive_spray_active:
             return
+
+        # Render, pick and test spray footprints on identical cells. The main
+        # window retains the original CAD for returning to surface selection.
+        if route_mesh is not None:
+            if np.shape(excluded_face_mask) != (len(route_mesh.faces),):
+                raise ValueError("Route mask must match the recording mesh.")
+            self.current_mesh = route_mesh
 
         # Entering route recording ends any post-FINISH single-point edit.
         self._interactive_selected_spray_point_index = None
@@ -5214,7 +5222,7 @@ class ProductViewer(QWidget):
                 "target_dry_film_thickness_um"
             ]
         self._render_product(reset_camera=False)
-        # The original CAD actor carries the route exclusion colors. STEP UV
+        # The recording mesh carries the route exclusion colors. STEP UV
         # coating textures are created later, in the simulation page.
 
         self._interactive_spray_standoff = float(standoff)

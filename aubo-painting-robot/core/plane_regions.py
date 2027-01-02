@@ -228,3 +228,38 @@ def incomplete(mesh, labels, rules, owners):
         if not np.logical_or.reduce([evaluate(points, group[r]) for r in members]).all():
             pending.add(pid)
     return pending
+
+
+def recording_mesh(source, vertices, faces, parent):
+    """Keep planner cell order and CAD units, including STEP surface coordinates."""
+    if len(faces) == len(source.faces):
+        return source
+    import trimesh
+    mesh = trimesh.Trimesh(vertices=vertices, faces=faces, process=False,
+                           metadata=dict(getattr(source, "metadata", {})))
+    context = getattr(source, "_step_brep_context", None)
+    if context is None:
+        return mesh
+
+    # Reuse the live Open CASCADE objects. Only child triangles need new UVs.
+    ids = np.asarray(context["triangle_face_ids"])[parent]
+    uv = np.asarray(context["triangle_uvs"], float)[parent]
+    valid = np.asarray(context["triangle_uv_valid"], bool)[parent]
+    original = np.asarray(source.faces)[parent]
+    changed = np.flatnonzero(valid & np.any(faces != original, axis=1))
+    if len(changed):
+        a, b, c = vertices[original[changed]].transpose(1, 0, 2)
+        normal = np.cross(b-a, c-a)
+        norm2 = np.einsum("ij,ij->i", normal, normal)
+        good = norm2 > 0
+        valid[changed[~good]] = False
+        # Project each new corner onto the two original triangle axes.
+        offset = vertices[faces[changed]] - a[:, None, :]
+        dual = normal / np.where(good, norm2, 1)[:, None]
+        u = np.einsum("ijk,ik->ij", offset, np.cross(c-a, dual))
+        v = np.einsum("ijk,ik->ij", offset, np.cross(dual, b-a))
+        uv[changed] = np.stack((1-u-v, u, v), axis=-1) @ uv[changed]
+    mesh.metadata["triangle_face_ids"] = ids
+    mesh._step_brep_context = dict(context, triangle_face_ids=ids,
+                                   triangle_uvs=uv, triangle_uv_valid=valid)
+    return mesh

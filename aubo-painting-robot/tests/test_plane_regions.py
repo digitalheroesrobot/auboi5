@@ -92,6 +92,61 @@ class RegionTests(unittest.TestCase):
             np.testing.assert_array_equal(fr,f)
             np.testing.assert_array_equal(lr,labels)
             self.assertAlmostEqual(area(vr,fr[mask]),2400)
+            route, active = ui._planning_regions(recording=True)
+            np.testing.assert_array_equal(route.faces, fr)
+            np.testing.assert_array_equal(route.vertices, vr)
+            np.testing.assert_array_equal(active, mask)
+
+    def test_trajectory_entry_refreshes_robot_colors_at_zero_overlap(self):
+        from unittest.mock import Mock
+        from core.painting_geometry import route_exclusion_rgb
+        self.assign("robot1", 1, 0)
+        self.assign("robot2", -1, 0)
+        path = Path(__file__).resolve().parents[1] / "app/main_window.py"
+        methods = [n for n in ast.walk(ast.parse(path.read_text()))
+                   if isinstance(n, ast.FunctionDef) and n.name in
+                   ("_planning_regions", "_robot_paintable_mask", "_start_interactive_spray_path")]
+        env = dict(np=np, MM_PER_UNIT={"mm": 1}, FACE_PAINTABLE_CANDIDATE=1,
+                   _calculate_spray_footprint=lambda *_: dict(included_angle_deg=30))
+        exec(compile(ast.Module(body=methods, type_ignores=[]), str(path), "exec"), env)
+        ui = type("Main", (), {m.name: env[m.name] for m in methods})()
+        ui.current_mesh = self.mesh
+        ui.coordinate_unit = "mm"
+        ui._operation_running = False
+        ui.viewer = Mock(_interactive_spray_active=False)
+        ui.reference_plane = SimpleNamespace(rules=self.rules)
+        ui.painting_area_assignments = self.owners
+        ui._source_unit_ready = lambda: True
+        ui._eligible_painting_areas = lambda: {7}
+        ui.current_stage1_result = dict(patch_labels=self.labels)
+        ui.current_stage2_result = dict(face_status_labels=[1, 1])
+        ui.robot_settings = dict(waypoint_spacing_mm=1)
+        ui._get_current_spray_parameters = lambda: dict(sprayer_profile={}, standoff_mm=100, coating_process={})
+        ui._refresh_workflow_ui, ui.status_bar, ui.analysis_summary = Mock(), Mock(), Mock()
+        for robot, sign in (("robot1", 1), ("robot2", -1)):
+            ui.selected_robot = robot
+            ui._start_interactive_spray_path()
+            args = ui.viewer.start_interactive_spray_path.call_args.kwargs
+            mesh, excluded = args["route_mesh"], args["excluded_face_mask"]
+            rgb = route_exclusion_rgb(np.zeros((len(mesh.faces), 3)), excluded)
+            red = (rgb == [255, 48, 48]).all(axis=1)
+            self.assertAlmostEqual(mesh.area_faces[~red].sum(), 2000)
+            self.assertTrue((sign * mesh.triangles[~red, :, 0] >= 0).all())
+            self.assertIs(ui.current_mesh, self.mesh)
+
+    def test_recording_preserves_step_face_and_interpolates_uv(self):
+        from core.plane_regions import recording_mesh
+        self.assign("robot1", 1, 0)
+        self.assign("robot2", -1, 0)
+        v, f, parent = refine(self.v, self.f, planes(self.rules))
+        self.mesh._step_brep_context = dict(triangle_face_ids=np.array([10, 11]),
+            triangle_uv_valid=np.ones(2, bool), triangle_uvs=self.v[self.f, :2])
+        route = recording_mesh(self.mesh, v, f, parent)
+        context = route._step_brep_context
+        np.testing.assert_array_equal(context["triangle_face_ids"], 10 + parent)
+        np.testing.assert_allclose(context["triangle_uvs"], v[f, :2], atol=1e-10)
+        self.assertEqual(len(self.mesh.faces), 2)
+        self.assertIs(recording_mesh(self.mesh, self.v, self.f, np.arange(2)), self.mesh)
 
     def test_whole_methods_survive_mixed_plane_selection(self):
         from core.painting_geometry import surface_ownership
