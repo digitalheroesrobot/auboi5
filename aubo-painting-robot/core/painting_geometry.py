@@ -584,9 +584,15 @@ def assign_robot_area(assignments, selected, eligible, catalogue, robot, *, remo
     pairs = [(int(p["patch_id"]), int(p["attached_to"])) for p in catalogue.get("patches", [])
              if p.get("attached_to") is not None]
     # Close the selection over linked surfaces, not unrelated members of a group.
+    links = defaultdict(set)
     for child, parent in pairs:
-        if child in selected or parent in selected:
-            selected.update((child, parent))
+        links[parent].add(child)
+        links[child].add(parent)
+    pending = list(selected)
+    while pending:
+        for linked in links[pending.pop()] - selected:
+            selected.add(linked)
+            pending.append(linked)
     updated = {int(p): assigned_robots(members) for p, members in assignments.items()
                if int(p) in eligible and assigned_robots(members)}
     _, whole = surface_ownership(catalogue)

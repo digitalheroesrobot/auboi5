@@ -238,6 +238,9 @@ class SurfaceSelectionRow(QFrame):
             self.groupFocused.emit(self.surface_id)
             return True
         if event.type()==QEvent.MouseButtonPress and event.button()==Qt.LeftButton:
+            # A row focus may scroll or restyle the checkbox during its press.
+            if isinstance(watched, QCheckBox) and watched.property("robotAssignment"):
+                return False
             self.surfaceFocused.emit(self.surface_id)
         return False
 
@@ -3515,6 +3518,7 @@ class MainWindow(QMainWindow):
         if self.current_stage2_result is None or self.active_stage!=STAGE_SURFACE_IDENTIFICATION:
             return
         if not self._painting_area_editable():
+            self._refresh_area_display()
             QMessageBox.warning(self,"Assign Painting Area","Clear the current spray route before changing its robot assignments.")
             return
         from core.painting_geometry import assign_robot_area, surface_ownership
@@ -3525,9 +3529,12 @@ class MainWindow(QMainWindow):
             self._eligible_painting_areas(),catalogue,robot,remove=remove)
         panel = getattr(self, "reference_plane", None)
         rules = getattr(panel, "rules", {})
-        if panel is not None and patch_id is not None and patch_id in sides:
+        # A row checkbox represents membership across both halves. Only additions
+        # and the separate plane editing controls operate on the active side.
+        uncheck = patch_id is not None and remove
+        if panel is not None and patch_id in sides and not uncheck:
             panel.follow_patch(patch_id)
-        plane = panel.equation() if panel is not None else None
+        plane = panel.equation() if panel is not None and not uncheck else None
         scoped = changed & sides
         if scoped and (plane is not None or rules):
             from core.plane_regions import edit
@@ -3557,6 +3564,9 @@ class MainWindow(QMainWindow):
             panel.rules = rules
         self._side_seeds = {}
         self.painting_area_assignments=updated
+        self._partial_area_cache=None
+        self.stage_completed[STAGE_SPRAY_TRAJECTORY]=False
+        self.stage_completed[STAGE_SPRAY_SIMULATION]=False
         self.stage_completed[STAGE_SURFACE_IDENTIFICATION]=False
         self._atx_handoff=None
         self._manual_atx_mesh=None

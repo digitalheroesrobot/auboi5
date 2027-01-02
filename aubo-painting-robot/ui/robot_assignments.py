@@ -1,5 +1,5 @@
 """Surface assignment controls for the painting area panel."""
-from PySide6.QtCore import Qt, QRectF, Signal
+from PySide6.QtCore import Qt, QRectF, Signal, QSignalBlocker
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QFrame, QGridLayout,
                                QHBoxLayout, QLabel, QLineEdit, QVBoxLayout, QWidget)
@@ -139,6 +139,12 @@ class AssignmentOverview(QFrame):
                 (key == "other" and not eligible)) and query in f"surface {pid} {label}".casefold()
 
 
+class RobotCheckBox(QCheckBox):
+    """The entire visible robot column toggles its assignment."""
+    def hitButton(self, position):
+        return self.rect().contains(position)
+
+
 class SurfaceOwners(QWidget):
     changed = Signal(int, str, bool)
 
@@ -150,7 +156,8 @@ class SurfaceOwners(QWidget):
         self.robots = ()
         self.boxes = {}
         for robot, color in ROBOT_AREA_COLORS.items():
-            box = QCheckBox(LABELS[robot])
+            box = RobotCheckBox(LABELS[robot])
+            box.setProperty("robotAssignment", True)
             box.setAccessibleName(f"Surface {pid}, {LABELS[robot]}")
             box.setStyleSheet(f"""
                 QCheckBox {{ color: {color}; font-weight: 600; spacing: 5px; }}
@@ -163,7 +170,7 @@ class SurfaceOwners(QWidget):
                 QCheckBox::indicator:unchecked:hover {{ border-color: {color}; }}
                 QCheckBox::indicator:unchecked:disabled {{ border-color: #587080; }}
             """)
-            box.clicked.connect(lambda checked, r=robot: self.changed.emit(pid, r, checked))
+            box.toggled.connect(lambda checked, r=robot: self.changed.emit(pid, r, checked))
             layout.addWidget(box, 1)
             self.boxes[robot] = box
 
@@ -171,7 +178,8 @@ class SurfaceOwners(QWidget):
         self.eligible = eligible
         self.robots = robots
         self.setEnabled(eligible and editable)
-        self.setToolTip("Check one or more robots. Linked features follow their parent."
+        self.setToolTip("Uncheck to remove this robot from the entire surface. Linked features follow their parent."
                         if eligible else "Review this surface and choose Paint to assign robots.")
         for robot, box in self.boxes.items():
-            box.setChecked(robot in robots)
+            with QSignalBlocker(box):
+                box.setChecked(robot in robots)
